@@ -1,5 +1,12 @@
 # Mission: owner-initiated agent-to-agent (ATA) messaging for Tars
 
+> **Corrections (2026-12-06, verified on bee1 and stark; the brief below is otherwise verbatim):**
+> - `src/swarm/*` was deleted by `0fd90f0` (#131), and `context/skills/swarm-ops` by `abff91f` (#136), not by `7bd51b0`. Recover the source with `git show 0fd90f0^:src/swarm/<file>.ts`; `7bd51b0^` has no `src/swarm`.
+> - The owner conversation is `Supervisor.run()` (`dist/supervisor/supervisor.js:51`). `executeTask` (`:184`) is the ephemeral background path.
+> - `local-profile.json` now also has `"lifetimeSeconds": 120`.
+> - `git fetch` brought in a new remote branch, `origin/fix/local-worker-crucible-key`.
+> - `machine exec` limits: argv ≤ 1536 bytes total, env 16 × 512 bytes, output 2 KiB head + 4 KiB tail, inline only up to a 25 s timeout. See `docs/ata-research.md` §6.
+
 You are on **bee1** in the `tars` workspace (`/home/bee1/src/tars`). You have two jobs, in this order:
 
 1. **Plan.** Write an implementation plan. Do not write feature code until the plan is saved and reviewed.
