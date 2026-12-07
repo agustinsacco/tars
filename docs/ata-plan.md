@@ -11,7 +11,7 @@ A new CLI, `tars relay <op>`, speaks to that socket. Lanes on other hosts call t
 `phosphor machine exec --host stark`. Phosphor pairing plus the socket's file mode are the only
 authentication, so no key is needed anywhere. Each inbound message is stored durably with a first-class
 `origin` record, then enters the normal `wireMessageRouting` pipeline when Tars is idle. It runs in the
-owner's main session under a restricted tool policy. Every reply is stored in a per-thread journal
+owner's main session with Tars' full tools, and is mirrored to Discord. Every reply is stored in a per-thread journal
 with a monotonic `seq` that callers read with a `since` cursor. The relay copies the worker broker's
 patterns (strict zod union, newline JSON, idempotent client ids, crash means "unknown, never rerun"),
 but it does not share the broker's socket, ops or database. The feature is off until
@@ -123,9 +123,15 @@ the owner's Discord id, which would forge the owner.
 
 ### 4. Reply retrieval
 
+**Decision (owner, 2026-12-07):** fire and forget. `send` returns ids at once and the lane does not
+wait. When the user asks what Tars is doing, the lane runs `status`, which returns the state and the
+last few items, paged with a cursor. `wait` exists only for when the user explicitly asks the lane
+to wait.
+
 **Recommendation:** a per-thread journal in `relay/state.sqlite`. The `items(thread_id, seq, …)` table
-has `seq` monotonic per thread, and callers read with `replies --thread <id> --since <seq>`. A bounded
-blocking `wait` returns as soon as items past `since` exist, or when its timeout expires.
+has `seq` monotonic per thread. Callers read with `status` (latest first, `--before <seq>` to page
+back) or `replies --since <seq>` (oldest first). The optional `wait` returns as soon as items past
+`since` exist, or when its timeout expires.
 
 - Item kinds: `state` (queued, working, completed, failed, interrupted, rejected, canceled), `reply`
   (assistant text from a `message.reply` call) and `error`.
@@ -136,11 +142,13 @@ blocking `wait` returns as soon as items past `since` exist, or when its timeout
   change event with no polling. It returns `{items, nextSince, state, more, timedOut}`.
 - Reply text longer than one page is split into several items, each at most 4,000 bytes. A page
   holds whole items only, and `more: true` tells the caller to read again from `nextSince`.
-- **A short answer:** `send`, then up to 3 short waits (about 1 minute in total).
-- **A 15-minute task:** `send` returns `{messageId, threadId, position}` at once.
-  1. The skill starts one long `wait` as a Phosphor job (exec `--timeout 900`).
-  2. The lane carries on with other work and reads the result with `phosphor job status`.
-  3. If the wait times out, the lane runs `replies --since`.
+- **Default flow:** `send` → report the ids to the user → done. Replies also reach the user in
+  Discord (Q3), so the lane does not need to fetch them.
+- **"What is Tars doing?":** `status [--thread <id>]` returns the message state, whether Tars is busy,
+  and the last 5 items. `status --before <seq>` pages back.
+- **"Wait for the answer":** only on request. A short `wait` (exec `--timeout 25`) returns inline. A
+  longer one runs as a Phosphor job (exec `--timeout 900`), and the lane reads it with
+  `phosphor job status`.
 
   Nothing is lost, because the journal is durable and any lane can resume from the ids.
 - Retention: keep threads for 30 days or 2,000 items, whichever comes first. Pruning is a later stage
@@ -159,28 +167,31 @@ blocking `wait` returns as soon as items past `since` exist, or when its timeout
 **Recommendation:** `tars relay context` returns one bounded JSON object. It defaults to **4 KiB**
 and has a hard ceiling of **5,500 bytes** (about 1.4k tokens). The ceiling comes from Phosphor's
 measured 2 KiB + 4 KiB output capture, and it also suits a lane with a small window. A lane that
-needs more pages through `replies`.
+needs more pages through `replies` (relay threads) or `history` (main conversation).
 
 ```json
 { "tars": {"version","online":true,"busy":true,"busySinceSec":42,"queueDepth":1},
   "thread": {"threadId","messages":[{"messageId","state","sentAt","origin":{"host","laneRef"}}]},
   "lastReplies": [{"seq","messageId","text≤600 chars","at"}],
   "myRecentThreads": [{"threadId","lastState","updatedAt"}],
-  "conversationTail": null,
+  "conversationTail": [{"turn","role","text≤400 chars","at"}],
+  "historyCursor": "<turn>",
   "truncated": false }
 ```
 
 - Scope by default: this thread (or the latest thread from this `laneRef`), the last 3 replies, and
   up to 5 recent threads from the same host.
-- `--include-conversation` adds the last 4 user and assistant **text** turns of the main session. It
-  excludes tool calls and outputs, each turn is cut to 400 chars, and the text is DLP-scrubbed. It
-  works only when `channels.laneRelay.exposeConversationTail` is true, which is **off by default**,
-  because the main session holds the owner's private Discord chat.
+- **Decision (owner):** lanes may read the main conversation. `context` includes the last 4 user and
+  assistant **text** turns, each cut to 400 chars and DLP-scrubbed.
+- To go further, `history --before <cursor>` pages back through the main session, newest first. Each
+  page is at most 5,500 bytes and returns the next cursor. Turns longer than a page are split into
+  parts. `--tools` also includes tool-call names and short scrubbed results; the default is text only.
+- `channels.laneRelay.exposeConversation` (default `true`) lets the owner switch this off later.
 - Trimming is deterministic: the oldest items go first, and `truncated: true` is set when anything
   was dropped.
 
-**Rejected:** a full session dump (too large for small windows, and it leaks private chat); tool
-outputs (they carry email and Drive content).
+**Rejected:** a full session dump in one response (too large for small windows and for Phosphor's
+output capture); full tool outputs by default (large, and they carry raw email and Drive content).
 
 ### 6. Auth and secrets
 
@@ -205,26 +216,24 @@ reasons; they would add a rotation burden with no gain over pairing.
 | Control | Default | Where enforced |
 |---|---|---|
 | Enabled | `false` | `RelayChannel.isEnabled` |
-| Host allowlist | `allowHosts: []` (none), set explicitly e.g. `["bee1","ultron"]` | relay `send`; `origin.host` is asserted, so this filters honest mistakes, not attacks |
+| Who may send | **any lane on any paired host**, attended or unattended (owner decision). Optional `denyHosts` for later | relay `send` |
 | Text size | ≤ 8000 chars | zod |
 | Queue | ≤ 8 submitted messages total, ≤ 3 per host | store, `BEGIN IMMEDIATE` |
 | Rate | 20 messages per host per hour, 40 globally | store (sliding window over `messages.sent_at`) |
 | Owner priority | dispatch only when the supervisor is idle **and** the owner has been quiet in Discord for 120 s | dispatcher |
-| Tool policy | `toolPolicy: "read_and_notify"` | new `options` passed from `Supervisor.run` to `TarsEngine.run` (`allowedToolNames`) |
+| Tool policy | **full**: a relay turn may do anything Tars can do, including mail, Drive and pi subagents (owner decision) | unchanged engine path |
 | Audit | one row per op in `audit(at, op, host, laneRef, messageId, result, bytes)`, kept 90 days; one supervisor log line per message with ids and lengths, **no body** | store, logger |
 | Visibility | every relay message and reply mirrored to Discord, with origin (see Q3) | dispatcher → `notifyTo('discord')` |
 
-Tool policy detail:
-- `read_and_notify` allows the memory **read** tools, search, `send_notification` (which only reaches
-  the owner), `manage_tasks` (reminders) and the GSuite MCP tools whose names match a reviewed
-  read-only list.
-- It denies sending mail, Drive, Docs or Sheets writes, `manage_workers`, `manage_tars` and shell.
-- For a denied consequential action, Tars drafts it and posts the draft to Discord. The owner's own
-  Discord reply is then an ordinary owner turn that can carry it out. This approval path needs no new
-  infrastructure, because Discord is already the authenticated owner channel.
-- `toolPolicy: "full"` exists, but only if the owner sets it.
+**Accepted risk (owner decision, 2026-12-07):** any paired lane can make Tars act with the owner's
+GSuite credentials, with no confirmation step. What limits the damage:
+- Only a paired Phosphor host can reach the socket.
+- Every message and reply is mirrored to Discord with its origin, so the owner sees it as it happens.
+- The audit table records every op.
+- Rate and queue limits stop a runaway lane.
+- The owner keeps priority over relay turns.
 
-Open question 2 decides the default.
+A `toolPolicy` setting is left out for now. It can be added later as an additive config key.
 
 ### 8. Loop control
 
@@ -238,7 +247,7 @@ and stores both.
   for any message sent during a relay-originated turn. The current turn's relay metadata is available
   from `ChannelMessage.metadata.relay`. This is a hard rule in the plan for that future tool.
 - Mirror Phosphor's own limit: reject an `origin.lineage >= 2`. Phosphor refuses create-tier ops at
-  that depth. Record `unattended` (routine lanes) and refuse it unless `allowUnattended` is true.
+  that depth. Record `unattended` (routine lanes) for the audit, but accept it.
 - Lanes can lie about `hops`, because it is asserted. The backstop is the per-host and global rate limit
   and the queue cap in Q7, which stop a ping-pong that keeps resetting the counter.
 - The skill tells lanes to pass `--hops <n+1>` when the lane itself was prompted by a Tars reply.
@@ -256,10 +265,9 @@ and stores both.
 - With `enabled` absent or false, nothing changes: no socket, no DB file, no dispatcher, and the CLI
   prints "relay disabled" with exit 3.
 - Shared code changes are small and default to today's behavior:
-  1. `Supervisor.run(…, options?)` passes `EngineRunOptions` through. Existing callers pass nothing.
-  2. `ChannelManager`: channels can declare `tracksActivity = false`. The relay sets it so it never
+  1. `ChannelManager`: channels can declare `tracksActivity = false`. The relay sets it so it never
      becomes `lastActiveChannelId`, which keeps reminders and status on Discord. The default is true.
-  3. `wireMessageRouting`: when `metadata.relay` is set, it skips status edits and the context footer.
+  2. `wireMessageRouting`: when `metadata.relay` is set, it skips status edits and the context footer.
 - Stale skill: ship `context/skills/swarm-ops/SKILL.md` as a **tombstone** that says "removed in 2026-06
   (#131); use `lane-relay`". `installSkills` overwrites the stale copy on the next start. Nothing is
   deleted.
@@ -279,15 +287,16 @@ sections:
    swarm and Tars swarm are different, and `tars swarm` does not exist.
 3. **Steps.**
    - `phosphor whoami` gives the origin.
-   - `send`, then `wait` (three tries at most), then report the ids.
-   - Use `replies --since` to resume and `context` before acting.
+   - `send`, report the ids to the user, and stop. Do not wait unless the user asks.
+   - When the user asks what Tars is doing: `status`, paging with `--before`.
+   - When the lane needs background: `context`, then `history --before <cursor>` if needed.
 4. **Exact commands.** Each is shown with `phosphor machine exec --host stark --timeout <n> -- tars relay …`.
    Include a long-text example with `--env TARS_RELAY_TEXT_01=…` chunks of at most 500 bytes.
 5. **Output handling.**
    - Output comes inline (`--timeout` 25 s or less) or as a job id (longer).
    - Never use `--json` on exec.
    - Responses are at most 5,500 bytes; page with `--since` when `more` is true.
-   - Never poll in a loop: at most 3 short waits, then one long wait as a job.
+   - Never poll in a loop. Wait only when the user asks, and then once.
 6. **Failure table.**
 
    | Code | Meaning | Action |
@@ -295,7 +304,7 @@ sections:
    | 3 | disabled | tell the user, stop |
    | 4 | Tars down or socket missing | tell the user; **never** run `tars start` or `tars restart` |
    | 5 | rejected (allowlist, rate, hops, queue) | report the reason, do not retry in a loop |
-   | 6 | wait timed out | report the ids, resume later |
+   | 6 | wait timed out (only when asked to wait) | report the ids, check `status` later |
    | 127, or "unknown command" | Tars too old | ask the user to upgrade |
 
    Every call has an exec `--timeout`, so nothing hangs.
@@ -320,7 +329,8 @@ members:
 |---|---|---|
 | `hello` | — | `{protocol:1, tarsVersion, enabled, busy, queueDepth}` |
 | `send` | `messageId` (client UUID, idempotency key), `threadId?`, `kind: task|note`, `text`, `origin`, `hops`, `via` | `{messageId, threadId, state, position}`; same id with same body returns the original; with a different body, `conflict` |
-| `status` | `messageId` | message record |
+| `status` | `threadId?` or `messageId?` (default: latest thread from this lane), `before?`, `limit≤10` | `{message, busy, queueDepth, items (newest first), nextBefore}` |
+| `history` | `before?` (cursor), `limit≤10`, `tools=false` | main-session turns, newest first, ≤ 5,500 bytes, `nextBefore` |
 | `replies` | `threadId`, `since=0`, `limit≤20`, `maxBytes≤5000` | `{items, nextSince, state, more}` |
 | `wait` | `threadId`, `since`, `timeoutMs≤1_700_000`, `maxBytes≤5000` | same as `replies`, plus `timedOut` |
 | `context` | `threadId?`, `laneRef?`, `maxBytes≤5500`, `includeConversation` | Q5 shape |
@@ -340,7 +350,7 @@ Each stage is one or two small commits with tests. Each stage starts with `npm r
 | 1 | `src/relay/protocol.ts`: zod schemas, limits, error codes | unit: valid/invalid frames, `.strict()` rejects extra keys, size limits, hops ≥ 3 rejected |
 | 2 | `src/relay/relay-store.ts`: SQLite (own file, `user_version` 1), messages, items, audit, idempotent send, state machine, rate/queue limits, crash recovery (`working → interrupted`) | unit on a temp dir: idempotency, conflicts, illegal transitions, rate window, restart recovery, seq monotonic, symlink refusal, file modes 0600/0700 |
 | 3 | `src/relay/relay-server.ts` + `relay-client.ts`: socket, framing, `wait` parking, backpressure | unit with a real socket in a temp dir: round trip, oversized frame, bad JSON gets an error reply, `wait` wakes on insert and times out, no fd leak |
-| 4 | `ChannelManager.tracksActivity`, `Supervisor.run` options passthrough, `wireMessageRouting` relay branch | unit: existing tests unchanged; relay message does not change `lastActiveChannelId`; tool list filtered by policy; status edits skipped |
+| 4 | `ChannelManager.tracksActivity`, `wireMessageRouting` relay branch, read-only session history reader for `history`/`context` | unit: existing tests unchanged; relay message does not change `lastActiveChannelId`; status edits skipped; history pages are bounded, scrubbed and cursor-stable |
 | 5 | `src/relay/relay-channel.ts` + `relay-dispatcher.ts`: idle-gated drain, owner-quiet gate, header render, forgery escape, reply capture, Discord mirror, `interrupted` on restart | unit with a fake supervisor and a stub engine (no model): order, busy deferral, owner-priority, crash → interrupted (never rerun), mirror content carries origin |
 | 6 | `tars relay` CLI: ops, env text chunks `TARS_RELAY_TEXT_01..14`, `--text` ≤ 400 bytes, single-line JSON with `& < >` escaped, 5,500-byte output cap, exit codes, connect/request timeouts | unit: exit code per failure (no socket → 4, disabled → 3), chunk join, gap and U+FFFD rejection, escaping, output never over 5,500 bytes, argv for a max-size send stays under 1,536 bytes |
 | 7 | Bootstrap wiring behind `channels.laneRelay.enabled` | integration with `TARS_HOME` temp dir, `skipDiscord`, stub model: send → completed → replies; disabled → no socket file |
@@ -365,7 +375,7 @@ Every step after merge needs the user's go-ahead. This lane never deploys and ne
 
 1. Draft PR (only when asked), review, merge, then release-please publishes the release.
 2. The **user** upgrades stark (`tars update`) and restarts Tars himself.
-3. The user adds `channels.laneRelay = {enabled:true, allowHosts:[…], toolPolicy:"read_and_notify"}`
+3. The user adds `channels.laneRelay = {enabled:true}`
    with `tars` config tooling, then restarts.
 4. A read-only check from bee1: `phosphor machine exec --host stark -- tars relay hello`.
 5. One owner-approved live message, a `note` kind, using Crucible (local, no cloud quota).
@@ -376,7 +386,17 @@ Every step after merge needs the user's go-ahead. This lane never deploys and ne
 7. Later and optional: an MCP wrapper over `tars relay`, and an outbound lane tool for Tars that
    follows the Q8 stamping rule.
 
-## Open questions for the user
+## Owner decisions (2026-12-07)
+
+1. Any lane on any host may send, including unattended routine lanes.
+2. A relay turn may do anything Tars can do. No confirmation step.
+3. Mirror relay messages and replies to Discord.
+4. Fire and forget. Wait only when the user asks; `status` gives the state and last items, paged.
+5. No A2A server. The interface is the `tars` CLI, and the skill documents it.
+6. Main conversation. Tars can delegate long work to pi subagents.
+7. Lanes may read the conversation, paged with a cursor through `history`.
+
+## Original open questions (answered above)
 
 1. **Who may send?** Every lane on every paired host, or an allowlist by host? Plan default: host
    allowlist. Lane names are only asserted, so a lane allowlist would be advisory. Also: may
