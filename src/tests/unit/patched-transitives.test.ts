@@ -8,9 +8,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 const roots: string[] = [];
 const versions = {
     'brace-expansion': ['5.0.9', '5.0.12'],
-    protobufjs: ['7.5.0', '7.6.5'],
+    protobufjs: ['7.6.5', '7.6.6'],
     undici: ['8.9.0', '8.12.4'],
-    minimatch: ['10.2.5', '11.0.2']
+    minimatch: ['10.2.5', '11.0.13'],
+    'cross-spawn': ['7.0.6', '7.1.2'],
+    ws: ['8.21.0', '8.23.2']
 };
 const script = pathToFileURL(path.resolve('scripts/enforce-patched-transitives.mjs')).href;
 

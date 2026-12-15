@@ -9,9 +9,11 @@ const packageRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 // with the registry-verified copies installed by this project's lockfile.
 const repairs = [
     { minimumVersion: [5, 0, 12], name: 'brace-expansion' },
-    { minimumVersion: [7, 6, 5], name: 'protobufjs' },
+    { minimumVersion: [7, 6, 6], name: 'protobufjs' },
     { minimumVersion: [8, 12, 4], name: 'undici' },
-    { minimumVersion: [11, 0, 2], name: 'minimatch' }
+    { minimumVersion: [11, 0, 13], name: 'minimatch' },
+    { minimumVersion: [7, 1, 2], name: 'cross-spawn' },
+    { minimumVersion: [8, 23, 2], name: 'ws' }
 ];
 
 function readVersion(directory) {
