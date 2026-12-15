@@ -153,6 +153,33 @@ describe('ChannelManager', () => {
             expect(ch1.mockNotify).toHaveBeenCalledWith('fallback notification', undefined);
         });
 
+        it('never falls back to a channel that is not owner-facing', async () => {
+            const relay = Object.assign(createMockChannel('lane-relay'), {
+                tracksActivity: false
+            });
+            const owner = createMockChannel('owner');
+            manager.registerChannel(relay);
+            manager.registerChannel(owner);
+
+            await manager.notify('reminder');
+            await manager.sendStatus('working');
+
+            expect(relay.mockNotify).not.toHaveBeenCalled();
+            expect(relay.mockSendStatus).not.toHaveBeenCalled();
+            expect(owner.mockNotify).toHaveBeenCalledWith('reminder', undefined);
+            expect(owner.mockSendStatus).toHaveBeenCalledWith('working');
+        });
+
+        it('reports failure instead of dropping a notification when only agent channels exist', async () => {
+            const relay = Object.assign(createMockChannel('lane-relay'), {
+                tracksActivity: false
+            });
+            manager.registerChannel(relay);
+
+            await expect(manager.notify('reminder')).rejects.toThrow(/No active channels/);
+            expect(relay.mockNotify).not.toHaveBeenCalled();
+        });
+
         it('redacts structured secrets at the outbound channel boundary', async () => {
             // ARRANGE
             const channel = createMockChannel('first');

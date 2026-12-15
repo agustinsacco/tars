@@ -12,6 +12,7 @@ import {
 } from '../../relay/relay-dispatcher.js';
 import { RelayStore, type RelaySendInput } from '../../relay/relay-store.js';
 import type { RelayMessage } from '../../relay/protocol.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../../supervisor/execution-busy-error.js';
 
 const origin = {
     kind: 'agent_for_owner' as const,
@@ -304,9 +305,7 @@ describe('RelayDispatcher', () => {
 
         // ACT
         start(async (channelMessage) => {
-            channelMessage.reportError?.(
-                "I'm currently working on a task. Please retry in a moment."
-            );
+            channelMessage.reportError?.(SUPERVISOR_BUSY_MESSAGE);
         });
         await settle();
 

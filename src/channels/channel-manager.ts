@@ -110,6 +110,11 @@ export class ChannelManager {
         return this.ownerMessageAt;
     }
 
+    /** First owner-facing channel; agent channels such as the lane relay are never a fallback. */
+    private fallbackChannel(): CommunicationChannel | undefined {
+        return Array.from(this.channels.values()).find((c) => c.tracksActivity !== false);
+    }
+
     /**
      * Register a global handler for messages from any channel
      */
@@ -130,7 +135,7 @@ export class ChannelManager {
             await channel.notify(safeContent, attachments);
         } else {
             // Fallback to the first available channel if primary is not found
-            const fallback = Array.from(this.channels.values())[0];
+            const fallback = this.fallbackChannel();
             if (fallback) {
                 await fallback.notify(safeContent, attachments);
             } else {
@@ -160,7 +165,7 @@ export class ChannelManager {
             return;
         }
 
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             await fallback.sendStatus(safeContent);
             return;
@@ -183,7 +188,7 @@ export class ChannelManager {
             return channel.editStatus(safeContent);
         }
         // Fallback to the first available channel
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             return fallback.editStatus(safeContent);
         }
@@ -203,7 +208,7 @@ export class ChannelManager {
             channel.clearStatus();
             return;
         }
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             fallback.clearStatus();
         }

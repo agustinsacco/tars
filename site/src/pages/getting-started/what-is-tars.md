@@ -7,13 +7,15 @@ section: Get Started
 
 Tars is a personal AI assistant that runs as a plain Node.js process on hardware you control. A
 PM2-managed supervisor connects one active agent to Discord, a foreground terminal chat, or a
-loopback voice relay. Everything it knows and everything it did lives under `~/.tars/`, in files you
+loopback voice relay. Agents on the owner's other machines can also hand it tasks through the
+[lane relay](/cli/lane-relay). Everything it knows and everything it did lives under `~/.tars/`, in files you
 can open with any editor.
 
 ## What makes it different
 
 - **It answers to one person.** The Discord bot only accepts messages from the preconfigured owner.
-  Nothing anyone types in a chat can claim ownership.
+  Nothing anyone types in a chat can claim ownership. Relayed agent messages are labelled as sent
+  for the owner by an agent, never as the owner, and are mirrored to the owner in Discord.
 - **Bring the model you already pay for.** Sign in with Claude Pro or Max, ChatGPT Plus or Pro, or
   GitHub Copilot through native OAuth, use an API key for any other provider in the pi model
   registry, or point Tars at a local OpenAI-compatible endpoint.

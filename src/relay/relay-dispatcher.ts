@@ -1,6 +1,7 @@
 import { type EventEmitter } from 'node:events';
 import type { ChannelMessage } from '../channels/types.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../supervisor/execution-busy-error.js';
 import type { RelayMessage, RelayTurnMetadata } from './protocol.js';
 import type { RelayStore } from './relay-store.js';
 
@@ -31,8 +32,6 @@ export const RELAY_CHANNEL_ID = 'lane-relay';
 export const DEFAULT_OWNER_QUIET_MS = 60_000;
 const MIRROR_TEXT_CHARS = 1500;
 const MIRROR_REPLY_CHARS = 1800;
-/** Supervisor.run rejects a second turn with this text. */
-const SUPERVISOR_BUSY_TEXT = "I'm currently working";
 
 function cutChars(text: string, maxChars: number): string {
     const chars = Array.from(text);
@@ -216,7 +215,7 @@ export class RelayDispatcher {
                 );
             },
             reportError: (error) => {
-                const busy = error.includes(SUPERVISOR_BUSY_TEXT);
+                const busy = error.includes(SUPERVISOR_BUSY_MESSAGE);
                 failure = busy ? 'Tars was busy; resend' : DLPService.scrub(error);
                 store.appendError(messageId, failure);
             },
