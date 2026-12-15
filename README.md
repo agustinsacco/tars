@@ -189,6 +189,7 @@ anything sensitive.
 | `tars doctor` / `tars repair plan` | Read-only diagnostics and registered safe repairs.           |
 | `tars extensions audit`            | Inspect custom MCP environment and working-directory policy. |
 | `tars memory search QUERY`         | Search the local knowledge index.                            |
+| `tars relay send` / `status`       | Let agent lanes message Tars for you (one JSON line out).    |
 | `tars export` / `tars import FILE` | Back up or restore the workspace.                            |
 | `tars update`                      | Stage, validate, install, and restart an available update.   |
 

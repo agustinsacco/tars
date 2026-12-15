@@ -71,6 +71,12 @@ export const NAV_SECTIONS = [
                 summary: 'Store provider and channel credentials with the Tars CLI.'
             },
             {
+                title: 'Lane Relay',
+                href: '/cli/lane-relay',
+                summary: 'Let agent lanes on paired machines message Tars on your behalf.',
+                keywords: ['relay', 'phosphor', 'agent', 'lane', 'tars relay']
+            },
+            {
                 title: 'Extension Policy Audit',
                 href: '/cli/extensions',
                 summary: 'Audit and migrate custom MCP extension security policies.',

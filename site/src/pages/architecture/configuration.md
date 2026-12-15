@@ -35,6 +35,7 @@ schema, and numeric intervals, context sizes, thresholds, and rate limits are bo
 | `preflightCompressionThreshold`     | `PREFLIGHT_COMPRESSION_THRESHOLD`   | Before-request trigger     |
 | `channels.discord.enabled`          | —                                   | Explicit channel toggle    |
 | `channels.discord.ownerId`          | `DISCORD_OWNER_ID`                  | Authorized Discord owner   |
+| `channels.laneRelay.enabled`        | —                                   | Lane relay (default on)    |
 
 Provider credentials belong in `~/.tars/auth.json` through `tars model` or `tars auth login`
 (OAuth tokens and API keys), or in `.env` through `tars secret set` for legacy environment
