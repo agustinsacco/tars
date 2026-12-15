@@ -9,13 +9,13 @@ Each section separates **Ran** (commands run and output seen) from **Inferred** 
 
 ## 1. Brief corrections
 
-| Brief claim | Finding | Evidence |
-|---|---|---|
-| `7bd51b0` deleted `src/swarm/*` and the skill | Wrong. `0fd90f0` (#131, pi SDK migration) deleted the code; `abff91f` (#136) deleted `context/skills/swarm-ops`. `7bd51b0` (#138) only names it in the squash message | `git log --diff-filter=D -- src/swarm context/skills/swarm-ops` |
-| Recover source with `git show 7bd51b0^:src/swarm/swarm-service.ts` | Fails: path does not exist at `7bd51b0^`. Use `git show 0fd90f0^:src/swarm/<file>.ts` | ran both |
-| `executeTask` is the function any inbound message must reach | Partly wrong. `executeTask` runs in a fixed ephemeral background session (`BACKGROUND_SESSION_ID`) with no history. The conversation the owner sees is `Supervisor.run()` (`dist/supervisor/supervisor.js:51`), which Discord uses via `wireMessageRouting` | `src/supervisor/supervisor.ts`, `bootstrap.ts:816-1017` |
-| `local-profile.json` reads `{"modelId":"crucible"}` | Now also has `"lifetimeSeconds": 120` | stark read |
-| Only `main` exists | True locally; `git fetch` also brought in `origin/fix/local-worker-crucible-key` (`d8905c0`, touches `src/workers/worker-lifecycle.ts`) | `git fetch origin` |
+| Brief claim                                                        | Finding                                                                                                                                                                                                                                                     | Evidence                                                        |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `7bd51b0` deleted `src/swarm/*` and the skill                      | Wrong. `0fd90f0` (#131, pi SDK migration) deleted the code; `abff91f` (#136) deleted `context/skills/swarm-ops`. `7bd51b0` (#138) only names it in the squash message                                                                                       | `git log --diff-filter=D -- src/swarm context/skills/swarm-ops` |
+| Recover source with `git show 7bd51b0^:src/swarm/swarm-service.ts` | Fails: path does not exist at `7bd51b0^`. Use `git show 0fd90f0^:src/swarm/<file>.ts`                                                                                                                                                                       | ran both                                                        |
+| `executeTask` is the function any inbound message must reach       | Partly wrong. `executeTask` runs in a fixed ephemeral background session (`BACKGROUND_SESSION_ID`) with no history. The conversation the owner sees is `Supervisor.run()` (`dist/supervisor/supervisor.js:51`), which Discord uses via `wireMessageRouting` | `src/supervisor/supervisor.ts`, `bootstrap.ts:816-1017`         |
+| `local-profile.json` reads `{"modelId":"crucible"}`                | Now also has `"lifetimeSeconds": 120`                                                                                                                                                                                                                       | stark read                                                      |
+| Only `main` exists                                                 | True locally; `git fetch` also brought in `origin/fix/local-worker-crucible-key` (`d8905c0`, touches `src/workers/worker-lifecycle.ts`)                                                                                                                     | `git fetch origin`                                              |
 
 ## 2. Load-bearing claims: verified
 
@@ -74,27 +74,27 @@ Shape (`63fda4c`, 2026-03-24, +1776 lines):
 
 ### Ops (all `.strict()`, discriminated on `op`)
 
-| op | Store effect | Read-only |
-|---|---|---|
-| `register` | new worker, state `registered`; max 32 | no |
-| `import_legacy` | reference-only import, `dryRun` | no |
-| `list`, `get` | — | yes |
-| `remove` | tombstone, release labels; requires stopped and reconciled | no |
-| `process_stopped` | pending→rejected, sending→delivery_unknown; worker→`awaiting_direction` or `stopped` | no |
-| `send` | idempotent by `commandId`; queue ≤ 16 pending; blocked while any `delivery_unknown` | no |
-| `messages` | last 20 events | yes |
-| `trace` | worker, 20 runs, 20 events+decisions, 32 commands, 20 delivery receipts | yes |
-| `reconcile_command` | `delivery_unknown`→accepted/rejected with ≥ 20-char evidence | no |
-| `begin_run` | idempotent run identity | no |
-| `publish` | idempotent by id or (worker, run, sequence); stale sequence rejected; inbox ≤ 256 undecided | no |
-| `next` | oldest undecided event + attempts | yes |
-| `begin_inference` | attempts+1, max 3 | no |
-| `defer_inference` | attempts−1 | no |
-| `decide` | commit decision + delivery row atomically; `continue` queues a follow_up | no |
-| `deliveries` | ≤ 20 undelivered | yes |
-| `delivered` | mark delivered | no |
-| `commands` | pending/sending/unknown + last 32 | yes |
-| `command_state` | guarded transition | no |
+| op                  | Store effect                                                                                | Read-only |
+| ------------------- | ------------------------------------------------------------------------------------------- | --------- |
+| `register`          | new worker, state `registered`; max 32                                                      | no        |
+| `import_legacy`     | reference-only import, `dryRun`                                                             | no        |
+| `list`, `get`       | —                                                                                           | yes       |
+| `remove`            | tombstone, release labels; requires stopped and reconciled                                  | no        |
+| `process_stopped`   | pending→rejected, sending→delivery_unknown; worker→`awaiting_direction` or `stopped`        | no        |
+| `send`              | idempotent by `commandId`; queue ≤ 16 pending; blocked while any `delivery_unknown`         | no        |
+| `messages`          | last 20 events                                                                              | yes       |
+| `trace`             | worker, 20 runs, 20 events+decisions, 32 commands, 20 delivery receipts                     | yes       |
+| `reconcile_command` | `delivery_unknown`→accepted/rejected with ≥ 20-char evidence                                | no        |
+| `begin_run`         | idempotent run identity                                                                     | no        |
+| `publish`           | idempotent by id or (worker, run, sequence); stale sequence rejected; inbox ≤ 256 undecided | no        |
+| `next`              | oldest undecided event + attempts                                                           | yes       |
+| `begin_inference`   | attempts+1, max 3                                                                           | no        |
+| `defer_inference`   | attempts−1                                                                                  | no        |
+| `decide`            | commit decision + delivery row atomically; `continue` queues a follow_up                    | no        |
+| `deliveries`        | ≤ 20 undelivered                                                                            | yes       |
+| `delivered`         | mark delivered                                                                              | no        |
+| `commands`          | pending/sending/unknown + last 32                                                           | yes       |
+| `command_state`     | guarded transition                                                                          | no        |
 
 ### State machines
 
@@ -141,23 +141,23 @@ Per-run JSONL, fsync per append, ≤ 1 MiB, refuses symlinks and a torn last lin
 - `machine exec [--cwd] [--target <lane-ref>] [--env NAME=value] [--timeout 1–1800] -- <program> [args…]`.
 - A command that finishes fast returns its output inline ("Exit code 0 after 7 ms"). A slower one returns "Started… Check it with: `phosphor job status <id> --host stark`". Callers must handle both shapes.
 - The remote process runs as `stark` (uid 1000) in `/home/stark`. **stdin is `/dev/null`**, so message text must travel in argv or `--env`.
-- The remote environment carries **no caller-identity variables**: `env | grep -iE 'phosphor|lane|caller|origin|principal'` printed nothing. Tars therefore cannot verify which lane called it. Phosphor pairing proves only that *a paired Phosphor host of this owner* ran the command.
+- The remote environment carries **no caller-identity variables**: `env | grep -iE 'phosphor|lane|caller|origin|principal'` printed nothing. Tars therefore cannot verify which lane called it. Phosphor pairing proves only that _a paired Phosphor host of this owner_ ran the command.
 - `phosphor whoami` on the caller gives `{machine, principal:{kind:"agent", sessionId, laneRef, lineage, unattended}}`. The skill can attach this, but it is caller-asserted.
 - `lane message` sends "attributed agent text" and asks the user first for another lane.
-- `skill create <name> --scope user --host all --content …` installs a user skill on every *other* machine (`--host all` never includes this one).
+- `skill create <name> --scope user --host all --content …` installs a user skill on every _other_ machine (`--host all` never includes this one).
 
 **Ran (limits measured on stark, 2026-12-06):**
 
-| Probe | Result |
-|---|---|
-| one argv item of 1400 bytes | accepted |
-| one argv item of 3000 bytes | refused: "argv: expected at most 1536 UTF-8 bytes in all" |
-| `--env` value of 500 bytes | accepted |
-| 400 lines × 50 bytes (≈ 20 KB) stdout | first ≈ 2 KiB and last ≈ 4 KiB kept, "[… 13856 bytes dropped …]" between |
-| `--timeout 30` | returns a job id immediately; `job status` gave the output |
-| `--timeout 10` | inline |
-| `--json` | metadata only (`exitCode`, `truncated`, `droppedBytes`, `durationMs`), **no stdout** |
-| output text | `&`, `<` and `>` are HTML-escaped by the tool wrapper |
+| Probe                                 | Result                                                                               |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| one argv item of 1400 bytes           | accepted                                                                             |
+| one argv item of 3000 bytes           | refused: "argv: expected at most 1536 UTF-8 bytes in all"                            |
+| `--env` value of 500 bytes            | accepted                                                                             |
+| 400 lines × 50 bytes (≈ 20 KB) stdout | first ≈ 2 KiB and last ≈ 4 KiB kept, "[… 13856 bytes dropped …]" between             |
+| `--timeout 30`                        | returns a job id immediately; `job status` gave the output                           |
+| `--timeout 10`                        | inline                                                                               |
+| `--json`                              | metadata only (`exitCode`, `truncated`, `droppedBytes`, `durationMs`), **no stdout** |
+| output text                           | `&`, `<` and `>` are HTML-escaped by the tool wrapper                                |
 
 **From a scout subagent's read of the Phosphor 0.2.135 bundle** (`lib/phosphor.mjs`, minified, so line refs are approximate; readable parts under `lib/pi-ext/`). I confirmed the starred numbers above by measurement; the rest is the scout's reading:
 

@@ -1,6 +1,7 @@
 # Mission: owner-initiated agent-to-agent (ATA) messaging for Tars
 
 > **Corrections (2026-12-06, verified on bee1 and stark; the brief below is otherwise verbatim):**
+>
 > - `src/swarm/*` was deleted by `0fd90f0` (#131), and `context/skills/swarm-ops` by `abff91f` (#136), not by `7bd51b0`. Recover the source with `git show 0fd90f0^:src/swarm/<file>.ts`; `7bd51b0^` has no `src/swarm`.
 > - The owner conversation is `Supervisor.run()` (`dist/supervisor/supervisor.js:51`). `executeTask` (`:184`) is the ephemeral background path.
 > - `local-profile.json` now also has `"lifetimeSeconds": 120`.
@@ -42,13 +43,13 @@ All of this was measured on `stark` against the **installed** Tars 1.52.0, not r
 
 ### No supported way to send a message today
 
-| Path | Result |
-|---|---|
-| `tars chat` | Interactive only. No `--message` or stdin mode. Refuses to start a second engine against a live Tars home |
-| Dashboard `POST /api/tars/command` | Accepts only `restart` and `secret set`. Every other action returns 400. Basic-auth gated on port 3000 |
-| Discord | Dead end for automation. `handleIncomingMessage` returns early when `message.author.bot` is true, so no bot can drive Tars. Only authorized human senders pass |
-| Supervisor HTTP | None. The supervisor opens no inbound port. Only the dashboard listens |
-| CLI | No `tars send`, `tars task`, or `tars message`. Tasks come only from the agent's own `manage_tasks` tool |
+| Path                               | Result                                                                                                                                                         |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tars chat`                        | Interactive only. No `--message` or stdin mode. Refuses to start a second engine against a live Tars home                                                      |
+| Dashboard `POST /api/tars/command` | Accepts only `restart` and `secret set`. Every other action returns 400. Basic-auth gated on port 3000                                                         |
+| Discord                            | Dead end for automation. `handleIncomingMessage` returns early when `message.author.bot` is true, so no bot can drive Tars. Only authorized human senders pass |
+| Supervisor HTTP                    | None. The supervisor opens no inbound port. Only the dashboard listens                                                                                         |
+| CLI                                | No `tars send`, `tars task`, or `tars message`. Tasks come only from the agent's own `manage_tasks` tool                                                       |
 
 ### Three unsafe workarounds exist
 
