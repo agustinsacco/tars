@@ -32,6 +32,29 @@ function isAtLeast(version, minimum) {
     return true;
 }
 
+const RETIRED_PREFIX = '.tars-retired-';
+
+function retiredPath(nestedPath) {
+    const suffix = `${process.pid}-${Date.now()}`;
+    return path.join(
+        path.dirname(nestedPath),
+        `${RETIRED_PREFIX}${path.basename(nestedPath)}-${suffix}`
+    );
+}
+
+/** Removes copies retired by an earlier run; their install scripts have long finished. */
+function removeRetired(directory) {
+    if (!fs.existsSync(directory)) return;
+    for (const entry of fs.readdirSync(directory)) {
+        if (!entry.startsWith(RETIRED_PREFIX)) continue;
+        const retired = path.join(directory, entry);
+        const stat = fs.lstatSync(retired);
+        // Unlinking a retired symlink never touches its target.
+        if (stat.isSymbolicLink()) fs.unlinkSync(retired);
+        else if (stat.isDirectory()) fs.rmSync(retired, { recursive: true, force: true });
+    }
+}
+
 export function enforcePatchedTransitives(root, { repairLockfile = false } = {}) {
     const lockPath = path.join(root, 'package-lock.json');
     const lock = repairLockfile ? JSON.parse(fs.readFileSync(lockPath, 'utf8')) : undefined;
@@ -53,14 +76,19 @@ export function enforcePatchedTransitives(root, { repairLockfile = false } = {})
         return { ...repair, patchedPath, version, nestedKey, replacement };
     });
 
+    removeRetired(path.join(root, 'node_modules/@earendil-works/pi-coding-agent/node_modules'));
     for (const repair of planned) {
         const nestedPath = path.join(root, repair.nestedKey);
         if (
             fs.existsSync(nestedPath) &&
             !isAtLeast(readVersion(nestedPath), repair.minimumVersion)
         ) {
-            // Removing a symlink never traverses or deletes its target.
-            fs.rmSync(nestedPath, { force: false, recursive: true });
+            // npm may still be starting this package's own install script in this directory
+            // (it schedules our postinstall concurrently with nested ones). Deleting it would
+            // leave that script with a missing cwd (ENOENT uv_cwd) and fail the whole install.
+            // Rename it aside instead: a running script keeps its directory, and npm ignores
+            // dot-directories. The next run of this script removes the leftovers.
+            fs.renameSync(nestedPath, retiredPath(nestedPath));
             const target =
                 process.platform === 'win32'
                     ? repair.patchedPath

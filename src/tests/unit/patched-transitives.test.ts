@@ -117,4 +117,57 @@ describe('pinned Pi transitive dependency repairs', () => {
         expect(version(nested)).toBe('8.12.4');
         expect(version(oldTarget)).toBe('8.9.0');
     });
+
+    it('renames a vulnerable copy aside so a nested install script keeps its directory', () => {
+        // npm can start a nested package's own postinstall while this script runs; deleting
+        // that directory failed `npm install --global` with ENOENT uv_cwd.
+        const { root, pi } = fixture();
+        const nested = path.join(pi, 'node_modules/protobufjs');
+        const inode = fs.statSync(nested).ino;
+        run(root);
+        expect(version(nested)).toBe('7.6.6');
+        const retired = fs
+            .readdirSync(path.join(pi, 'node_modules'))
+            .filter((entry) => entry.startsWith('.tars-retired-protobufjs-'));
+        expect(retired).toHaveLength(1);
+        expect(fs.statSync(path.join(pi, 'node_modules', retired[0])).ino).toBe(inode);
+    });
+
+    it('keeps a running nested install script working (no ENOENT uv_cwd)', async () => {
+        const { root, pi } = fixture();
+        const nested = path.join(pi, 'node_modules/protobufjs');
+        // Stands in for protobufjs' own postinstall, started by npm in that directory.
+        const { spawn } = await import('node:child_process');
+        // npm runs `sh -c node scripts/postinstall`; node starts after the shell, so it reads
+        // the cwd only once the repair may already have run.
+        const child = spawn(
+            'sh',
+            ['-c', `read go; "${process.execPath}" -e "process.cwd(); console.log('ok')" 2>&1`],
+            { cwd: nested, stdio: ['pipe', 'pipe', 'inherit'] }
+        );
+        let out = '';
+        child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()));
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        run(root);
+        child.stdin.end('go\n');
+        await exited;
+        expect(out).toContain('ok');
+        expect(out).not.toContain('uv_cwd');
+    });
+
+    it('removes copies retired by an earlier run without touching symlink targets', () => {
+        const { root, pi } = fixture();
+        const oldTarget = path.join(root, 'old-undici');
+        writePackage(oldTarget, '8.9.0');
+        const nested = path.join(pi, 'node_modules/undici');
+        fs.rmSync(nested, { recursive: true });
+        fs.symlinkSync(oldTarget, nested, process.platform === 'win32' ? 'junction' : 'dir');
+        run(root);
+        expect(run(root)).toBe('');
+        const left = fs
+            .readdirSync(path.join(pi, 'node_modules'))
+            .filter((entry) => entry.startsWith('.tars-retired-'));
+        expect(left).toEqual([]);
+        expect(version(oldTarget)).toBe('8.9.0');
+    });
 });
