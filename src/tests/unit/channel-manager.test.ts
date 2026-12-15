@@ -153,6 +153,33 @@ describe('ChannelManager', () => {
             expect(ch1.mockNotify).toHaveBeenCalledWith('fallback notification', undefined);
         });
 
+        it('never falls back to a channel that is not owner-facing', async () => {
+            const relay = Object.assign(createMockChannel('lane-relay'), {
+                tracksActivity: false
+            });
+            const owner = createMockChannel('owner');
+            manager.registerChannel(relay);
+            manager.registerChannel(owner);
+
+            await manager.notify('reminder');
+            await manager.sendStatus('working');
+
+            expect(relay.mockNotify).not.toHaveBeenCalled();
+            expect(relay.mockSendStatus).not.toHaveBeenCalled();
+            expect(owner.mockNotify).toHaveBeenCalledWith('reminder', undefined);
+            expect(owner.mockSendStatus).toHaveBeenCalledWith('working');
+        });
+
+        it('reports failure instead of dropping a notification when only agent channels exist', async () => {
+            const relay = Object.assign(createMockChannel('lane-relay'), {
+                tracksActivity: false
+            });
+            manager.registerChannel(relay);
+
+            await expect(manager.notify('reminder')).rejects.toThrow(/No active channels/);
+            expect(relay.mockNotify).not.toHaveBeenCalled();
+        });
+
         it('redacts structured secrets at the outbound channel boundary', async () => {
             // ARRANGE
             const channel = createMockChannel('first');
@@ -317,5 +344,65 @@ describe('ChannelManager', () => {
             expect(globalHandler.mock.calls[0][0].content).toBe('from tui');
             expect(globalHandler.mock.calls[1][0].content).toBe('from discord');
         });
+    });
+});
+
+describe('ChannelManager owner activity', () => {
+    function message(channelId: string): ChannelMessage {
+        return {
+            content: 'hi',
+            senderId: 'someone',
+            senderName: 'someone',
+            channelId,
+            reply: vi.fn(),
+            startTyping: vi.fn(),
+            stopTyping: vi.fn()
+        };
+    }
+
+    it('records owner messages but ignores channels that do not track activity', async () => {
+        // ARRANGE
+        const manager = new ChannelManager();
+        const discord = createMockChannel('discord');
+        const relay = { ...createMockChannel('lane-relay'), tracksActivity: false };
+        let relayHandler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+        relay.onMessage = (handler) => {
+            relayHandler = handler;
+        };
+        manager.registerChannel(discord);
+        manager.registerChannel(relay);
+        const handler = vi.fn().mockResolvedValue(undefined);
+        manager.onMessage(handler);
+        await manager.start();
+        expect(manager.lastOwnerMessageAt).toBeUndefined();
+
+        // ACT
+        await relayHandler?.(message('lane-relay'));
+
+        // ASSERT: delivered, but neither the activity clock nor the notification target moved
+        expect(handler).toHaveBeenCalledOnce();
+        expect(manager.lastOwnerMessageAt).toBeUndefined();
+        await manager.notify('reminder');
+        expect(discord.mockNotify).toHaveBeenCalledWith('reminder', undefined);
+        expect(relay.mockNotify).not.toHaveBeenCalled();
+
+        // ACT: the owner speaks
+        const before = Date.now();
+        await discord.triggerMessage(message('discord'));
+
+        // ASSERT
+        expect(manager.lastOwnerMessageAt).toBeGreaterThanOrEqual(before);
+    });
+
+    it('keeps a relay-only start from masking a failed owner channel', async () => {
+        // ARRANGE
+        const manager = new ChannelManager();
+        const discord = createMockChannel('discord');
+        discord.mockStart.mockRejectedValue(new Error('invalid token'));
+        manager.registerChannel(discord);
+        manager.registerChannel({ ...createMockChannel('lane-relay'), tracksActivity: false });
+
+        // ACT / ASSERT
+        await expect(manager.start()).rejects.toThrow(/No configured communication channel/);
     });
 });

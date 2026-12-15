@@ -17,6 +17,7 @@ export class ChannelManager {
     private readonly config: Config;
     private messageHandler?: (message: ChannelMessage) => Promise<void>;
     private lastActiveChannelId?: string;
+    private ownerMessageAt?: number;
 
     constructor(options: ChannelManagerOptions = {}) {
         this.config = Config.getInstance();
@@ -65,14 +66,19 @@ export class ChannelManager {
         for (const channel of this.channels.values()) {
             try {
                 channel.onMessage(async (message) => {
-                    this.lastActiveChannelId = channel.id;
+                    if (channel.tracksActivity !== false) {
+                        this.lastActiveChannelId = channel.id;
+                        this.ownerMessageAt = Date.now();
+                    }
                     if (this.messageHandler) {
                         await this.messageHandler(message);
                     }
                 });
 
                 await channel.start();
-                startedChannels++;
+                // Only owner-facing channels make Tars reachable; an agent relay must not mask a
+                // failed Discord login.
+                if (channel.tracksActivity !== false) startedChannels++;
             } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : String(error);
                 const safeMessage = DLPService.scrub(message);
@@ -99,6 +105,21 @@ export class ChannelManager {
         }
     }
 
+    /** Epoch ms of the last inbound message from an owner-facing channel, if any. */
+    public get lastOwnerMessageAt(): number | undefined {
+        return this.ownerMessageAt;
+    }
+
+    /** Whether a channel with this id is registered. */
+    public hasChannel(id: string): boolean {
+        return this.channels.has(id);
+    }
+
+    /** First owner-facing channel; agent channels such as the lane relay are never a fallback. */
+    private fallbackChannel(): CommunicationChannel | undefined {
+        return Array.from(this.channels.values()).find((c) => c.tracksActivity !== false);
+    }
+
     /**
      * Register a global handler for messages from any channel
      */
@@ -119,7 +140,7 @@ export class ChannelManager {
             await channel.notify(safeContent, attachments);
         } else {
             // Fallback to the first available channel if primary is not found
-            const fallback = Array.from(this.channels.values())[0];
+            const fallback = this.fallbackChannel();
             if (fallback) {
                 await fallback.notify(safeContent, attachments);
             } else {
@@ -149,7 +170,7 @@ export class ChannelManager {
             return;
         }
 
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             await fallback.sendStatus(safeContent);
             return;
@@ -172,7 +193,7 @@ export class ChannelManager {
             return channel.editStatus(safeContent);
         }
         // Fallback to the first available channel
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             return fallback.editStatus(safeContent);
         }
@@ -192,7 +213,7 @@ export class ChannelManager {
             channel.clearStatus();
             return;
         }
-        const fallback = Array.from(this.channels.values())[0];
+        const fallback = this.fallbackChannel();
         if (fallback) {
             fallback.clearStatus();
         }

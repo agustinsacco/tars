@@ -18,6 +18,8 @@ import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
+import { createLaneRelayChannel } from '../relay/relay-channel.js';
+import { pkg } from '../utils/version.js';
 import { CronService } from './cron-service.js';
 import { DashboardService } from './dashboard-service.js';
 import { HeartbeatService } from './heartbeat-service.js';
@@ -723,6 +725,11 @@ export interface BootstrapOptions {
     skipDiscord?: boolean;
     /** Skip dashboard installation/hydration */
     skipDashboard?: boolean;
+    /**
+     * Host the lane relay channel (socket and store) when config allows it. Only the PM2
+     * supervisor sets this; `tars chat` must never serve the relay.
+     */
+    laneRelay?: boolean;
 }
 
 /**
@@ -773,6 +780,20 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
 
     // 4. Initialize Multi-Channel Interface
     const channelManager = new ChannelManager({ skipDiscord: options.skipDiscord });
+    if (options.laneRelay) {
+        const relayChannel = createLaneRelayChannel({
+            home: config.homeDir,
+            configFilePath: config.configFilePath,
+            sessionFilePath: config.sessionFilePath,
+            sessionManager,
+            supervisor,
+            channelManager,
+            tarsVersion: String(pkg.version),
+            warn: (message) => logger.warn(message),
+            info: (message) => logger.info(message)
+        });
+        if (relayChannel) channelManager.registerChannel(relayChannel);
+    }
 
     const workers = new WorkerRuntime(config.homeDir, supervisor, channelManager, (message) =>
         logger.warn(message)
@@ -823,8 +844,11 @@ export function wireMessageRouting(
 ): void {
     channelManager.onMessage(async (message: ChannelMessage) => {
         const rawPrompt = message.content.trim();
+        // Relay text is written by an agent: it never runs slash commands, never edits the owner's
+        // live status message and never carries the context footer.
+        const isLaneRelay = Boolean(message.metadata?.relay);
 
-        if (rawPrompt.startsWith('/')) {
+        if (!isLaneRelay && rawPrompt.startsWith('/')) {
             const parts = rawPrompt.split(' ');
             const command = parts[0].toLowerCase();
 
@@ -917,7 +941,7 @@ export function wireMessageRouting(
 
             let finalContent = text;
 
-            if (isDone && !isVoiceRelay) {
+            if (isDone && !isVoiceRelay && !isLaneRelay) {
                 const stats = sessionManager.getStats();
                 if (stats && stats.lastInputTokens > 0) {
                     const limit = config.contextWindowTokens;
@@ -933,7 +957,7 @@ export function wireMessageRouting(
         };
 
         // Clear any previous status message for a fresh start
-        channelManager.clearStatus();
+        if (!isLaneRelay) channelManager.clearStatus();
         liveStatus.initialized = false;
 
         // Feature flag: status updates are per-backend
@@ -977,6 +1001,7 @@ export function wireMessageRouting(
                         }
                         await flush();
                         await message.reply(`❌ **Error:** ${event.error}`);
+                        message.reportError?.(event.error ?? 'Unknown error');
                     } else if (event.type === 'done') {
                         if (isTui) {
                             // TUI: text was already streamed, just print footer
@@ -1004,12 +1029,13 @@ export function wireMessageRouting(
                 },
                 undefined,
                 message.attachments,
-                statusEnabled ? updateStatus : undefined
+                statusEnabled && !isLaneRelay ? updateStatus : undefined
             );
         } catch (error: unknown) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.error(`Routing error: ${errorMsg}`);
             await message.reply(`❌ **Supervisor Error:** ${errorMsg}`);
+            message.reportError?.(DLPService.scrub(errorMsg));
         } finally {
             message.stopTyping();
         }

@@ -13,6 +13,13 @@ boundary.
 
 - **Discord ownership:** every accepted message must match the preconfigured owner ID. With no owner
   ID, all Discord messages are ignored; inbound messages never establish or replace trust.
+- **Lane relay:** on by default when Discord is configured. Agents on the owner's paired machines can send Tars messages that
+  run with the owner's full authority. The only gate is the OS: the socket is mode 0600 in a 0700
+  directory, so only the Tars user can connect. Remote lanes reach it through Phosphor
+  `machine exec`. Origin fields are asserted by the caller and recorded, not verified. Every relay
+  message and reply is mirrored to Discord, each operation is audited without message text, and
+  hop, loop, queue and rate limits apply. Turn it off with `channels.laneRelay.enabled: false` in
+  `config.json`. See [Lane relay](/cli/lane-relay).
 - **Attachments:** the Discord CDN source, filename, declared and streamed size, download time, and
   local destination are constrained.
 - **Configuration:** external data is schema-validated; numeric values are bounded; exported

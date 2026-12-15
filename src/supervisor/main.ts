@@ -17,7 +17,7 @@ async function main(): Promise<void> {
             cron,
             dashboard,
             workers
-        } = await bootstrap();
+        } = await bootstrap({ laneRelay: true });
 
         // Wire message routing (shared slash commands + event handling)
         wireMessageRouting(channelManager, supervisor, sessionManager, tarsEngine, config);

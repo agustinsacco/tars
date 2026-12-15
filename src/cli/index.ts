@@ -46,6 +46,20 @@ program
     });
 
 program
+    .command('relay')
+    .description(
+        'Message Tars for the owner from an agent lane: hello, send, status, replies, wait, context, history, cancel (prints one JSON line)'
+    )
+    .argument('[args...]', 'Operation and its flags')
+    .helpOption(false)
+    .allowUnknownOption()
+    .allowExcessArguments()
+    .action(async (args: string[]) => {
+        const { relay } = await import('./commands/relay.js');
+        process.exitCode = await relay(args);
+    });
+
+program
     .command('restart')
     .description('Restart active assistant processes without installing updates')
     .action(async () => {

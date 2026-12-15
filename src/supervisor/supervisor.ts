@@ -1,4 +1,4 @@
-import { ExecutionBusyError } from './execution-busy-error.js';
+import { ExecutionBusyError, SUPERVISOR_BUSY_MESSAGE } from './execution-busy-error.js';
 import { EventEmitter } from 'node:events';
 import { type TarsEngine, type StatusUpdateHandler } from './tars-engine.js';
 import { type SessionManager } from './session-manager.js';
@@ -62,9 +62,7 @@ export class Supervisor extends EventEmitter {
         onStatus?: StatusUpdateHandler
     ): Promise<void> {
         if (this.processingSince !== null) {
-            throw new Error(
-                "I'm currently working on a task. Please retry in a moment — I should be free within 30-60 seconds."
-            );
+            throw new Error(SUPERVISOR_BUSY_MESSAGE);
         }
 
         logger.info(`🤖 Supervisor processing request (${content.length} characters)`);
