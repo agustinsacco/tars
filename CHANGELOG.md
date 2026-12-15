@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.53.0](https://github.com/agustinsacco/tars/compare/v1.52.0...v1.53.0) (2026-12-15)
+
+
+### Features
+
+* lane relay for agent-to-Tars messaging ([#198](https://github.com/agustinsacco/tars/issues/198)) ([701d0da](https://github.com/agustinsacco/tars/commit/701d0da78518f6f8383c539334da82a6c653c34d))
+
+
+### Bug Fixes
+
+* patch vulnerable transitive dependencies ([#199](https://github.com/agustinsacco/tars/issues/199)) ([55b8028](https://github.com/agustinsacco/tars/commit/55b8028eea875376507fb680c63259e73988a2ec))
+
 ## [1.52.0](https://github.com/agustinsacco/tars/compare/v1.51.1...v1.52.0) (2026-11-08)
 
 
