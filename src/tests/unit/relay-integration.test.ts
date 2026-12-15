@@ -271,11 +271,13 @@ describe('loadLaneRelaySettings', () => {
         // ACT / ASSERT
         expect(loadLaneRelaySettings(missing.configFilePath)).toEqual({
             enabled: true,
+            explicit: false,
             ownerQuietMs: 60_000,
             exposeConversation: true
         });
         expect(loadLaneRelaySettings(partial.configFilePath)).toEqual({
             enabled: true,
+            explicit: false,
             ownerQuietMs: 30_000,
             exposeConversation: true
         });
@@ -307,7 +309,12 @@ describe('RelayChannel as a channel', () => {
         const { home } = tempHome();
         const channel = new RelayChannel({
             home,
-            settings: { enabled: false, ownerQuietMs: 0, exposeConversation: true },
+            settings: {
+                enabled: false,
+                explicit: false,
+                ownerQuietMs: 0,
+                exposeConversation: true
+            },
             supervisor: new ScriptedSupervisor(),
             notifier: { notifyTo: vi.fn() },
             ownerActivity: { lastOwnerMessageAt: undefined },
@@ -325,5 +332,44 @@ describe('RelayChannel as a channel', () => {
         expect(channel.isEnabled).toBe(false);
         expect(await channel.editStatus()).toBe(false);
         expect(fs.readdirSync(home)).toEqual([]);
+    });
+});
+
+describe('createLaneRelayChannel without Discord', () => {
+    function deps(configFilePath: string, home: string, warn = vi.fn()) {
+        return {
+            home,
+            configFilePath,
+            sessionFilePath: path.join(home, 'data', 'session.json'),
+            sessionManager: { getStats: () => null },
+            supervisor: new ScriptedSupervisor(),
+            channelManager: new ChannelManager({ skipDiscord: true }),
+            tarsVersion: '9.9.9',
+            warn
+        };
+    }
+
+    it('keeps the default-on relay off when no Discord channel can mirror it', () => {
+        // ARRANGE
+        const { home, configFilePath } = tempHome();
+        const warn = vi.fn();
+
+        // ACT
+        const relay = createLaneRelayChannel(deps(configFilePath, home, warn));
+
+        // ASSERT
+        expect(relay).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('no Discord channel'));
+    });
+
+    it('runs without Discord when the owner enables it explicitly', () => {
+        // ARRANGE
+        const { home, configFilePath } = tempHome({ channels: { laneRelay: { enabled: true } } });
+
+        // ACT
+        const relay = createLaneRelayChannel(deps(configFilePath, home));
+
+        // ASSERT
+        expect(relay?.id).toBe('lane-relay');
     });
 });

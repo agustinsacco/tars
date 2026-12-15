@@ -13,7 +13,7 @@ boundary.
 
 - **Discord ownership:** every accepted message must match the preconfigured owner ID. With no owner
   ID, all Discord messages are ignored; inbound messages never establish or replace trust.
-- **Lane relay:** on by default. Agents on the owner's paired machines can send Tars messages that
+- **Lane relay:** on by default when Discord is configured. Agents on the owner's paired machines can send Tars messages that
   run with the owner's full authority. The only gate is the OS: the socket is mode 0600 in a 0700
   directory, so only the Tars user can connect. Remote lanes reach it through Phosphor
   `machine exec`. Origin fields are asserted by the caller and recorded, not verified. Every relay

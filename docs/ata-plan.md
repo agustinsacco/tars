@@ -433,3 +433,14 @@ Every step after merge needs the user's go-ahead. This lane never deploys and ne
   already read `~/.tars`.
 - **Wire limits** are fixed in `src/relay/protocol.ts` (`RelayLimits`): 7,000-byte text, 64 KiB
   frames, 5,500-byte CLI output, 4,000-byte reply parts.
+
+## Changes after review (2026-12-15)
+
+- The default-on relay starts only when a Discord channel is registered, because Discord mirroring
+  is how the owner sees relay turns. `enabled: true` runs it without Discord.
+- Owner priority: the quiet window (60 s, `ownerQuietSec`) restarts when an owner turn ends, not
+  only when the owner's message arrives.
+- Replies are DLP-scrubbed before they are stored and served to lanes.
+- Discord mirrors carry the full relay text and reply; Discord splits long messages.
+- The Q7 table above predates the owner decisions: the code uses 7,000-byte text and a 60 s quiet
+  window, and has no host allowlist or tool policy.

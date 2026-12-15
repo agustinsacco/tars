@@ -17,7 +17,9 @@ network listener and no key: the supervisor serves an owner-only Unix socket at
 
 ## Enable or disable
 
-The relay is on by default when the supervisor runs under PM2 (`tars start`). `tars chat` never
+The relay is on by default when the supervisor runs under PM2 (`tars start`) and Discord is
+configured, so the owner sees every relay turn. Without Discord it starts only when
+`channels.laneRelay.enabled` is `true`. `tars chat` never
 starts it. Settings live only in `config.json`; environment variables are ignored.
 
 ```json

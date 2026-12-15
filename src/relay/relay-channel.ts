@@ -114,7 +114,7 @@ export interface LaneRelayDependencies {
     sessionFilePath: string;
     sessionManager: Pick<SessionManager, 'getStats'>;
     supervisor: RelaySupervisor;
-    channelManager: RelayNotifier & OwnerActivity;
+    channelManager: RelayNotifier & OwnerActivity & { hasChannel(id: string): boolean };
     tarsVersion: string;
     warn?: (message: string) => void;
     info?: (message: string) => void;
@@ -124,6 +124,14 @@ export interface LaneRelayDependencies {
 export function createLaneRelayChannel(deps: LaneRelayDependencies): RelayChannel | undefined {
     const settings = loadLaneRelaySettings(deps.configFilePath, deps.warn);
     if (!settings.enabled) return undefined;
+    // Discord mirroring is what lets the owner see relay turns. Without it, the default-on relay
+    // stays off; an owner who sets `enabled: true` explicitly accepts running without mirrors.
+    if (!settings.explicit && !deps.channelManager.hasChannel('discord')) {
+        deps.warn?.(
+            'Lane relay not started: no Discord channel to mirror relay turns. Set channels.laneRelay.enabled to true to run it anyway.'
+        );
+        return undefined;
+    }
     return new RelayChannel({
         home: deps.home,
         settings,

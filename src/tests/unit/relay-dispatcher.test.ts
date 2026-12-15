@@ -250,7 +250,8 @@ describe('RelayDispatcher', () => {
         // ARRANGE
         const message = input();
         const { threadId } = store.send(message);
-        const reply = 'r'.repeat(5000);
+        // Prose, so the DLP scrub (which redacts long token-like runs) leaves it intact.
+        const reply = 'Tars read the calendar and found nothing new. '.repeat(110);
 
         // ACT
         start(async (channelMessage) => {
@@ -275,7 +276,72 @@ describe('RelayDispatcher', () => {
         expect(
             outbound.startsWith(`↪ **Tars → bee1** (msg ${message.messageId.slice(0, 8)})\n`)
         ).toBe(true);
-        expect(outbound.length).toBeLessThan(1900);
+        // The owner sees the whole reply; Discord itself splits long notifications.
+        expect(outbound.endsWith(reply)).toBe(true);
+    });
+
+    it('scrubs secrets from stored replies but keeps the turn complete', async () => {
+        // ARRANGE
+        const message = input();
+        const { threadId } = store.send(message);
+        const token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8';
+
+        // ACT
+        start(async (channelMessage) => {
+            await channelMessage.reply(`Found it: ${token}`);
+        });
+        await settle();
+
+        // ASSERT
+        const reply = store.replies(threadId, 0, 20, 5500).items.find((i) => i.kind === 'reply');
+        expect(reply?.text).toContain('Found it:');
+        expect(reply?.text).not.toContain(token);
+        expect(store.get(message.messageId)?.state).toBe('completed');
+    });
+
+    it('restarts the quiet window when a long owner turn ends', async () => {
+        // ARRANGE: the owner spoke 5 minutes ago and that turn is still running
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        owner.lastOwnerMessageAt = Date.now() - 300_000;
+        supervisor.busy = true;
+        const message = input();
+        store.send(message);
+        const deliver = vi.fn().mockResolvedValue(undefined);
+
+        // ACT: the owner's turn ends
+        start(deliver);
+        await settle();
+        supervisor.busy = false;
+        supervisor.emit('idle');
+        await settle();
+
+        // ASSERT: the owner gets the quiet window to read the reply and answer
+        expect(deliver).not.toHaveBeenCalled();
+
+        // ACT
+        await vi.advanceTimersByTimeAsync(60_000);
+        await settle();
+
+        // ASSERT
+        expect(deliver).toHaveBeenCalledOnce();
+    });
+
+    it('does not restart the quiet window for idle events without a new owner message', async () => {
+        // ARRANGE: the owner's turn ended, and its quiet window has passed
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        owner.lastOwnerMessageAt = Date.now() - 300_000;
+        const deliver = vi.fn().mockResolvedValue(undefined);
+        start(deliver);
+        supervisor.emit('idle');
+        await vi.advanceTimersByTimeAsync(61_000);
+
+        // ACT: a background task (no new owner message) ends, then a relay message arrives
+        supervisor.emit('idle');
+        store.send(input());
+        await settle();
+
+        // ASSERT: dispatched at once; background idles never delay relay turns
+        expect(deliver).toHaveBeenCalledOnce();
     });
 
     it('marks the message failed when routing reports an error', async () => {

@@ -110,6 +110,11 @@ export class ChannelManager {
         return this.ownerMessageAt;
     }
 
+    /** Whether a channel with this id is registered. */
+    public hasChannel(id: string): boolean {
+        return this.channels.has(id);
+    }
+
     /** First owner-facing channel; agent channels such as the lane relay are never a fallback. */
     private fallbackChannel(): CommunicationChannel | undefined {
         return Array.from(this.channels.values()).find((c) => c.tracksActivity !== false);

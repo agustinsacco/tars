@@ -4,6 +4,8 @@ import { DEFAULT_OWNER_QUIET_MS } from './relay-dispatcher.js';
 
 export interface LaneRelaySettings {
     enabled: boolean;
+    /** True only when config.json sets `enabled: true`; the default-on case is false. */
+    explicit: boolean;
     ownerQuietMs: number;
     exposeConversation: boolean;
 }
@@ -32,6 +34,7 @@ export function loadLaneRelaySettings(
 ): LaneRelaySettings {
     const defaults: LaneRelaySettings = {
         enabled: true,
+        explicit: false,
         ownerQuietMs: DEFAULT_OWNER_QUIET_MS,
         exposeConversation: true
     };
@@ -53,6 +56,7 @@ export function loadLaneRelaySettings(
     }
     return {
         enabled: parsed.data.enabled !== false,
+        explicit: parsed.data.enabled === true,
         ownerQuietMs:
             parsed.data.ownerQuietSec === undefined
                 ? defaults.ownerQuietMs

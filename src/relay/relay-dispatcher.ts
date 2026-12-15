@@ -30,13 +30,7 @@ export interface RelayDispatcherOptions {
 
 export const RELAY_CHANNEL_ID = 'lane-relay';
 export const DEFAULT_OWNER_QUIET_MS = 60_000;
-const MIRROR_TEXT_CHARS = 1500;
-const MIRROR_REPLY_CHARS = 1800;
 
-function cutChars(text: string, maxChars: number): string {
-    const chars = Array.from(text);
-    return chars.length <= maxChars ? text : chars.slice(0, maxChars).join('') + '…';
-}
 function shortId(id: string): string {
     return id.slice(0, 8);
 }
@@ -85,12 +79,27 @@ export class RelayDispatcher {
     private retry?: NodeJS.Timeout;
     private quietTimer?: NodeJS.Timeout;
     private failures = 0;
+    /** When the owner's last turn ended, and which owner message that turn answered. */
+    private ownerTurnEndedAt?: number;
+    private ownerMessageStamped?: number;
     private mirrors: Promise<void> = Promise.resolve();
     private readonly ownerQuietMs: number;
     private readonly warn: (message: string) => void;
     private readonly info: (message: string) => void;
     private readonly wake = (): void => {
         void this.drain();
+    };
+    /**
+     * On idle after an owner message, the owner's turn has just ended: the quiet window restarts
+     * here so the owner can read the reply and answer before a relay turn takes the supervisor.
+     */
+    private readonly onIdle = (): void => {
+        const ownerAt = this.ownerActivity.lastOwnerMessageAt;
+        if (ownerAt !== undefined && ownerAt !== this.ownerMessageStamped) {
+            this.ownerMessageStamped = ownerAt;
+            this.ownerTurnEndedAt = Date.now();
+        }
+        this.wake();
     };
     constructor(
         private readonly source: RelayDispatchSource,
@@ -113,13 +122,13 @@ export class RelayDispatcher {
                     `(lane ${shortLane(message.origin.laneRef)}) was interrupted by a Tars restart and was not rerun.`
             );
         this.source.events.on('changed', this.wake);
-        this.supervisor.on('idle', this.wake);
+        this.supervisor.on('idle', this.onIdle);
         this.wake();
     }
     stop(): void {
         this.active = false;
         this.source.events.off('changed', this.wake);
-        this.supervisor.off('idle', this.wake);
+        this.supervisor.off('idle', this.onIdle);
         if (this.retry) clearTimeout(this.retry);
         if (this.quietTimer) clearTimeout(this.quietTimer);
         this.retry = undefined;
@@ -131,8 +140,11 @@ export class RelayDispatcher {
     }
 
     private ownerQuietRemaining(): number {
-        const last = this.ownerActivity.lastOwnerMessageAt;
-        return last === undefined ? 0 : last + this.ownerQuietMs - Date.now();
+        const last = Math.max(
+            this.ownerActivity.lastOwnerMessageAt ?? -Infinity,
+            this.ownerTurnEndedAt ?? -Infinity
+        );
+        return last === -Infinity ? 0 : last + this.ownerQuietMs - Date.now();
     }
     private async drain(): Promise<void> {
         if (!this.active || this.retry) return;
@@ -209,10 +221,9 @@ export class RelayDispatcher {
             channelId: RELAY_CHANNEL_ID,
             metadata: { relay },
             reply: async (content) => {
-                store.appendReply(messageId, content);
-                this.mirror(
-                    `↪ **Tars → ${origin.host}** (msg ${shortId(messageId)})\n${cutChars(content, MIRROR_REPLY_CHARS)}`
-                );
+                // Replies leave this machine in the lane's exec output: scrub like Discord does.
+                store.appendReply(messageId, DLPService.scrubTextOrJson(content));
+                this.mirror(`↪ **Tars → ${origin.host}** (msg ${shortId(messageId)})\n${content}`);
             },
             reportError: (error) => {
                 const busy = error.includes(SUPERVISOR_BUSY_MESSAGE);
@@ -232,7 +243,7 @@ export class RelayDispatcher {
         );
         this.mirror(
             `↪ **Relay** from ${origin.agent ?? 'an agent'} on ${origin.host} (lane ${shortLane(origin.laneRef)}) · msg ${shortId(messageId)}\n` +
-                quote(cutChars(text, MIRROR_TEXT_CHARS))
+                quote(text)
         );
         try {
             await this.deliver(channelMessage);
