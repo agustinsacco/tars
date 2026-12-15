@@ -97,6 +97,10 @@ describe('foreground chat safety', () => {
 
         // ASSERT
         expect(workers.start).toHaveBeenCalledOnce();
+        // The foreground chat never serves the lane relay socket.
+        expect(chatMocks.bootstrap).toHaveBeenCalledWith(
+            expect.not.objectContaining({ laneRelay: true })
+        );
         expect(chatMocks.acquireForegroundChatLease).toHaveBeenCalledOnce();
         expect(chatMocks.releaseLease).not.toHaveBeenCalled();
         const registeredChannel: unknown = channelManager.registerChannel.mock.calls[0]?.[0];

@@ -18,6 +18,8 @@ import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
+import { createLaneRelayChannel } from '../relay/relay-channel.js';
+import { pkg } from '../utils/version.js';
 import { CronService } from './cron-service.js';
 import { DashboardService } from './dashboard-service.js';
 import { HeartbeatService } from './heartbeat-service.js';
@@ -723,6 +725,11 @@ export interface BootstrapOptions {
     skipDiscord?: boolean;
     /** Skip dashboard installation/hydration */
     skipDashboard?: boolean;
+    /**
+     * Host the lane relay channel (socket and store) when config allows it. Only the PM2
+     * supervisor sets this; `tars chat` must never serve the relay.
+     */
+    laneRelay?: boolean;
 }
 
 /**
@@ -773,6 +780,20 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
 
     // 4. Initialize Multi-Channel Interface
     const channelManager = new ChannelManager({ skipDiscord: options.skipDiscord });
+    if (options.laneRelay) {
+        const relayChannel = createLaneRelayChannel({
+            home: config.homeDir,
+            configFilePath: config.configFilePath,
+            sessionFilePath: config.sessionFilePath,
+            sessionManager,
+            supervisor,
+            channelManager,
+            tarsVersion: String(pkg.version),
+            warn: (message) => logger.warn(message),
+            info: (message) => logger.info(message)
+        });
+        if (relayChannel) channelManager.registerChannel(relayChannel);
+    }
 
     const workers = new WorkerRuntime(config.homeDir, supervisor, channelManager, (message) =>
         logger.warn(message)
