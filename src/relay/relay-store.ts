@@ -445,18 +445,21 @@ export class RelayStore {
         return message;
     }
     /** A turn interrupted by a restart may already have acted (sent mail). Never rerun it. */
-    recoverInterrupted(): number {
-        const count = this.transaction(() => {
-            const ids = this.db
+    recoverInterrupted(): RelayMessage[] {
+        const recovered = this.transaction(() =>
+            this.db
                 .prepare("SELECT id FROM messages WHERE state='working' ORDER BY rowid")
                 .all()
-                .map((row) => z.object({ id: z.string() }).parse(row).id);
-            for (const id of ids)
-                this.changeState(id, 'interrupted', 'Tars restarted during this turn; not rerun');
-            return ids.length;
-        });
-        if (count) this.changed();
-        return count;
+                .map((row) =>
+                    this.changeState(
+                        z.object({ id: z.string() }).parse(row).id,
+                        'interrupted',
+                        'Tars restarted during this turn; not rerun'
+                    )
+                )
+        );
+        if (recovered.length) this.changed();
+        return recovered;
     }
     appendReply(messageId: string, text: string): ThreadItem[] {
         const parts = splitText(text, RelayLimits.itemBytes);

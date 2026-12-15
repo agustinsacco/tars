@@ -189,10 +189,10 @@ describe('RelayStore state machine', () => {
             queued = store.send(input());
         store.transition(working.messageId, 'working');
         reopen();
-        expect(store.recoverInterrupted()).toBe(1);
+        expect(store.recoverInterrupted()).toHaveLength(1);
         expect(store.get(working.messageId)?.state).toBe('interrupted');
         expect(store.nextSubmitted()?.message.messageId).toBe(queued.messageId);
-        expect(store.recoverInterrupted()).toBe(0);
+        expect(store.recoverInterrupted()).toHaveLength(0);
         expect(code(() => store.transition(working.messageId, 'working'))).toBe('conflict');
     });
     it('returns the oldest submitted message with its text', () => {

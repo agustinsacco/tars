@@ -6,6 +6,7 @@ import {
     RELAY_PROTOCOL_VERSION,
     RelayError,
     RelayLimits,
+    type RelayMessage,
     type RelayOperation
 } from './protocol.js';
 
@@ -50,6 +51,7 @@ export class RelayService {
     private unsubscribe?: () => void;
     private readonly waiters = new Set<() => void>();
     private readonly warn: (message: string) => void;
+    private recovered: RelayMessage[] = [];
     constructor(
         home: string,
         private readonly options: RelayServiceOptions
@@ -57,6 +59,10 @@ export class RelayService {
         this.socketPath = path.join(home, 'run', 'relay', 'relay.sock');
         this.databasePath = path.join(home, 'data', 'relay', 'state.sqlite');
         this.warn = options.warn ?? (() => undefined);
+    }
+    /** Messages marked `interrupted` by the last start, so they can be reported once. */
+    get interrupted(): readonly RelayMessage[] {
+        return this.recovered;
     }
     get store(): RelayStore {
         if (!this.relayStore) throw new Error('Relay service is not started');
@@ -79,10 +85,10 @@ export class RelayService {
         try {
             // Recover only after the socket proves no other live relay owns this home.
             await this.server.start();
-            const interrupted = store.recoverInterrupted();
-            if (interrupted)
+            this.recovered = store.recoverInterrupted();
+            if (this.recovered.length)
                 this.warn(
-                    `Relay: ${interrupted} message(s) were mid-turn at shutdown and are marked interrupted; none were rerun.`
+                    `Relay: ${this.recovered.length} message(s) were mid-turn at shutdown and are marked interrupted; none were rerun.`
                 );
         } catch (error) {
             await this.stop();
