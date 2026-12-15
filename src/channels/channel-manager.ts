@@ -17,6 +17,7 @@ export class ChannelManager {
     private readonly config: Config;
     private messageHandler?: (message: ChannelMessage) => Promise<void>;
     private lastActiveChannelId?: string;
+    private ownerMessageAt?: number;
 
     constructor(options: ChannelManagerOptions = {}) {
         this.config = Config.getInstance();
@@ -65,14 +66,19 @@ export class ChannelManager {
         for (const channel of this.channels.values()) {
             try {
                 channel.onMessage(async (message) => {
-                    this.lastActiveChannelId = channel.id;
+                    if (channel.tracksActivity !== false) {
+                        this.lastActiveChannelId = channel.id;
+                        this.ownerMessageAt = Date.now();
+                    }
                     if (this.messageHandler) {
                         await this.messageHandler(message);
                     }
                 });
 
                 await channel.start();
-                startedChannels++;
+                // Only owner-facing channels make Tars reachable; an agent relay must not mask a
+                // failed Discord login.
+                if (channel.tracksActivity !== false) startedChannels++;
             } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : String(error);
                 const safeMessage = DLPService.scrub(message);
@@ -97,6 +103,11 @@ export class ChannelManager {
                 .stop()
                 .catch((e) => logger.error(`Error stopping ${channel.id}: ${e.message}`));
         }
+    }
+
+    /** Epoch ms of the last inbound message from an owner-facing channel, if any. */
+    public get lastOwnerMessageAt(): number | undefined {
+        return this.ownerMessageAt;
     }
 
     /**

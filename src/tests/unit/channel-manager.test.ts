@@ -319,3 +319,63 @@ describe('ChannelManager', () => {
         });
     });
 });
+
+describe('ChannelManager owner activity', () => {
+    function message(channelId: string): ChannelMessage {
+        return {
+            content: 'hi',
+            senderId: 'someone',
+            senderName: 'someone',
+            channelId,
+            reply: vi.fn(),
+            startTyping: vi.fn(),
+            stopTyping: vi.fn()
+        };
+    }
+
+    it('records owner messages but ignores channels that do not track activity', async () => {
+        // ARRANGE
+        const manager = new ChannelManager();
+        const discord = createMockChannel('discord');
+        const relay = { ...createMockChannel('lane-relay'), tracksActivity: false };
+        let relayHandler: ((msg: ChannelMessage) => Promise<void>) | undefined;
+        relay.onMessage = (handler) => {
+            relayHandler = handler;
+        };
+        manager.registerChannel(discord);
+        manager.registerChannel(relay);
+        const handler = vi.fn().mockResolvedValue(undefined);
+        manager.onMessage(handler);
+        await manager.start();
+        expect(manager.lastOwnerMessageAt).toBeUndefined();
+
+        // ACT
+        await relayHandler?.(message('lane-relay'));
+
+        // ASSERT: delivered, but neither the activity clock nor the notification target moved
+        expect(handler).toHaveBeenCalledOnce();
+        expect(manager.lastOwnerMessageAt).toBeUndefined();
+        await manager.notify('reminder');
+        expect(discord.mockNotify).toHaveBeenCalledWith('reminder', undefined);
+        expect(relay.mockNotify).not.toHaveBeenCalled();
+
+        // ACT: the owner speaks
+        const before = Date.now();
+        await discord.triggerMessage(message('discord'));
+
+        // ASSERT
+        expect(manager.lastOwnerMessageAt).toBeGreaterThanOrEqual(before);
+    });
+
+    it('keeps a relay-only start from masking a failed owner channel', async () => {
+        // ARRANGE
+        const manager = new ChannelManager();
+        const discord = createMockChannel('discord');
+        discord.mockStart.mockRejectedValue(new Error('invalid token'));
+        manager.registerChannel(discord);
+        manager.registerChannel({ ...createMockChannel('lane-relay'), tracksActivity: false });
+
+        // ACT / ASSERT
+        await expect(manager.start()).rejects.toThrow(/No configured communication channel/);
+    });
+});

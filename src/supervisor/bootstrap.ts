@@ -823,8 +823,11 @@ export function wireMessageRouting(
 ): void {
     channelManager.onMessage(async (message: ChannelMessage) => {
         const rawPrompt = message.content.trim();
+        // Relay text is written by an agent: it never runs slash commands, never edits the owner's
+        // live status message and never carries the context footer.
+        const isLaneRelay = Boolean(message.metadata?.relay);
 
-        if (rawPrompt.startsWith('/')) {
+        if (!isLaneRelay && rawPrompt.startsWith('/')) {
             const parts = rawPrompt.split(' ');
             const command = parts[0].toLowerCase();
 
@@ -917,7 +920,7 @@ export function wireMessageRouting(
 
             let finalContent = text;
 
-            if (isDone && !isVoiceRelay) {
+            if (isDone && !isVoiceRelay && !isLaneRelay) {
                 const stats = sessionManager.getStats();
                 if (stats && stats.lastInputTokens > 0) {
                     const limit = config.contextWindowTokens;
@@ -933,7 +936,7 @@ export function wireMessageRouting(
         };
 
         // Clear any previous status message for a fresh start
-        channelManager.clearStatus();
+        if (!isLaneRelay) channelManager.clearStatus();
         liveStatus.initialized = false;
 
         // Feature flag: status updates are per-backend
@@ -977,6 +980,7 @@ export function wireMessageRouting(
                         }
                         await flush();
                         await message.reply(`❌ **Error:** ${event.error}`);
+                        message.reportError?.(event.error ?? 'Unknown error');
                     } else if (event.type === 'done') {
                         if (isTui) {
                             // TUI: text was already streamed, just print footer
@@ -1004,12 +1008,13 @@ export function wireMessageRouting(
                 },
                 undefined,
                 message.attachments,
-                statusEnabled ? updateStatus : undefined
+                statusEnabled && !isLaneRelay ? updateStatus : undefined
             );
         } catch (error: unknown) {
             const errorMsg = error instanceof Error ? error.message : String(error);
             logger.error(`Routing error: ${errorMsg}`);
             await message.reply(`❌ **Supervisor Error:** ${errorMsg}`);
+            message.reportError?.(DLPService.scrub(errorMsg));
         } finally {
             message.stopTyping();
         }

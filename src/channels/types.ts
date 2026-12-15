@@ -11,6 +11,8 @@ export interface ChannelMessage {
     attachments?: AttachmentContext[];
     metadata?: Record<string, unknown>;
     reply: (content: string, attachments?: string[]) => Promise<void>;
+    /** Called with the error text whenever routing reports an error for this message. */
+    reportError?: (message: string) => void;
     startTyping: () => void;
     stopTyping: () => void;
 }
@@ -21,6 +23,11 @@ export interface ChannelMessage {
 export interface CommunicationChannel {
     readonly id: string;
     readonly isEnabled: boolean;
+    /**
+     * Whether inbound messages are the owner's own activity. Defaults to true. A channel that sets
+     * false never becomes the notification target and never delays owner-priority work.
+     */
+    readonly tracksActivity?: boolean;
 
     /**
      * Initialize and connect to the platform
