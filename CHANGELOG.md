@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.53.1](https://github.com/agustinsacco/tars/compare/v1.53.0...v1.53.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* rename vulnerable pi transitives aside instead of deleting them during install ([#201](https://github.com/agustinsacco/tars/issues/201)) ([f4320eb](https://github.com/agustinsacco/tars/commit/f4320eb2de78deb22730feef154e9597803f692e))
+
 ## [1.53.0](https://github.com/agustinsacco/tars/compare/v1.52.0...v1.53.0) (2026-12-15)
 
 
