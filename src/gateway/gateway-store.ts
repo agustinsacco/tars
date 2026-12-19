@@ -1,0 +1,462 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { z } from 'zod';
+import {
+    createDeviceToken,
+    createInviteCode,
+    createPairingSecret,
+    digestsEqual,
+    formatFingerprint,
+    normalizeInviteCode,
+    randomId,
+    randomKey,
+    sha256Hex
+} from './gateway-secrets.js';
+
+export const TURN_STATES = ['queued', 'running', 'done', 'failed', 'cancelled'] as const;
+export type TurnState = (typeof TURN_STATES)[number];
+export type PairingState = 'pending' | 'approved' | 'declined' | 'claimed';
+
+export const INVITE_TTL_MS = 2 * 60 * 1000;
+export const PAIRING_TTL_MS = 10 * 60 * 1000;
+export const MAX_PENDING_PAIRINGS = 5;
+const LAST_SEEN_RESOLUTION_MS = 60 * 1000;
+const SCHEMA_VERSION = 1;
+
+export interface GatewayDevice {
+    id: string;
+    name: string;
+    createdAt: string;
+    lastSeenAt: string | null;
+}
+export interface PendingPairing {
+    id: string;
+    name: string;
+    createdAt: string;
+    expiresAt: string;
+}
+export interface PairingInvite {
+    /** Displayed as `XXXX-XXXX`; single use, valid until `expiresAt`. */
+    code: string;
+    expiresAt: string;
+    fingerprint: string;
+}
+export type ClaimResult =
+    | { kind: 'pending' }
+    | { kind: 'issued'; token: string; deviceId: string }
+    | { kind: 'not_found' }
+    | { kind: 'declined' }
+    | { kind: 'expired' }
+    | { kind: 'claimed' };
+export interface StoredTurn {
+    id: string;
+    deviceId: string;
+    isPrivate: boolean;
+    requestMac: string;
+    state: TurnState;
+    /** Reply for done turns, a plain notice for failed ones. Always null for private turns. */
+    result: string | null;
+}
+export interface HistoryMessage {
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    at: string;
+}
+export interface GatewayStoreOptions {
+    now?: () => number;
+}
+
+const Meta = z.object({ value: z.string() });
+const Count = z.object({ count: z.number() });
+const DataVersion = z.object({ data_version: z.number() });
+const DeviceRow = z.object({
+    id: z.string(),
+    name: z.string(),
+    created_at: z.number(),
+    last_seen_at: z.number().nullable()
+});
+const PairingRow = z.object({
+    id: z.string(),
+    secret_hash: z.string(),
+    name: z.string(),
+    state: z.enum(['pending', 'approved', 'declined', 'claimed']),
+    created_at: z.number(),
+    expires_at: z.number()
+});
+const TurnRow = z.object({
+    id: z.string(),
+    device_id: z.string(),
+    private: z.number(),
+    request_mac: z.string(),
+    state: z.enum(TURN_STATES),
+    result: z.string().nullable()
+});
+const MessageRow = z.object({
+    id: z.string(),
+    role: z.enum(['user', 'assistant']),
+    text: z.string(),
+    at: z.number()
+});
+
+export function gatewayDatabasePath(home: string): string {
+    return path.join(home, 'data', 'gateway', 'gateway.sqlite');
+}
+
+function iso(ms: number): string {
+    return new Date(ms).toISOString();
+}
+
+function toDevice(row: unknown): GatewayDevice {
+    const device = DeviceRow.parse(row);
+    return {
+        id: device.id,
+        name: device.name,
+        createdAt: iso(device.created_at),
+        lastSeenAt: device.last_seen_at === null ? null : iso(device.last_seen_at)
+    };
+}
+
+/**
+ * Durable gateway state: host keys, invitations, pairings, enrolled devices, turns and the shared
+ * (non-private) conversation history. Owner-only SQLite file, 0600 in a 0700 directory. The
+ * supervisor and owner-local CLI open the same file; SQLite locking serializes their writes.
+ */
+export class GatewayStore {
+    private readonly db: DatabaseSync;
+    private readonly now: () => number;
+    constructor(filename: string, options: GatewayStoreOptions = {}) {
+        this.now = options.now ?? Date.now;
+        const directory = path.dirname(filename);
+        fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+        const stat = fs.lstatSync(directory);
+        if (
+            !stat.isDirectory() ||
+            stat.isSymbolicLink() ||
+            (process.getuid && stat.uid !== process.getuid())
+        )
+            throw new Error('Gateway database directory is unsafe');
+        fs.chmodSync(directory, 0o700);
+        if (fs.existsSync(filename) && fs.lstatSync(filename).isSymbolicLink())
+            throw new Error('Gateway database cannot be a symlink');
+        this.db = new DatabaseSync(filename);
+        fs.chmodSync(filename, 0o600);
+        this.db.exec(
+            'PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;'
+        );
+        const version = z
+            .object({ user_version: z.number() })
+            .parse(this.db.prepare('PRAGMA user_version').get()).user_version;
+        if (version > SCHEMA_VERSION) {
+            this.db.close();
+            throw new Error('Gateway database requires a newer Tars');
+        }
+        this.transaction(() => {
+            this.db
+                .exec(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS invites(code_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER);
+            CREATE TABLE IF NOT EXISTS pairings(id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','claimed')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, device_id TEXT REFERENCES devices(id));
+            CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), private INTEGER NOT NULL CHECK(private IN (0,1)), request_mac TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','cancelled')), result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS turns_active ON turns(state) WHERE state IN ('queued','running');
+            CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL REFERENCES turns(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL);
+            PRAGMA user_version=${SCHEMA_VERSION};`);
+            const insertMeta = this.db.prepare(
+                'INSERT OR IGNORE INTO meta(key, value) VALUES (?,?)'
+            );
+            insertMeta.run('host_key', randomKey());
+            insertMeta.run('mac_key', randomKey());
+        });
+        for (const suffix of ['-wal', '-shm'])
+            if (fs.existsSync(filename + suffix)) fs.chmodSync(filename + suffix, 0o600);
+    }
+    close(): void {
+        this.db.close();
+    }
+    private transaction<T>(fn: () => T): T {
+        this.db.exec('BEGIN IMMEDIATE');
+        try {
+            const result = fn();
+            this.db.exec('COMMIT');
+            return result;
+        } catch (error) {
+            this.db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+    private meta(key: string): string {
+        return Meta.parse(this.db.prepare('SELECT value FROM meta WHERE key=?').get(key)).value;
+    }
+
+    /** Changes whenever another connection (for example the owner CLI) commits a write. */
+    dataVersion(): number {
+        return DataVersion.parse(this.db.prepare('PRAGMA data_version').get()).data_version;
+    }
+    fingerprint(): string {
+        return formatFingerprint(this.meta('host_key'));
+    }
+    /** Secret key for request digests used by turn idempotency. Never leaves the host. */
+    macKey(): string {
+        return this.meta('mac_key');
+    }
+
+    // ---- Invitations and pairing -------------------------------------------------------------
+
+    /** Owner-local: creates a single-use invite. Any older unconsumed invite stops working. */
+    createInvite(): PairingInvite {
+        const code = createInviteCode();
+        const normalized = normalizeInviteCode(code);
+        if (!normalized) throw new Error('Invite code generation failed');
+        const now = this.now();
+        this.transaction(() => {
+            this.db.prepare('DELETE FROM invites').run();
+            this.db
+                .prepare('INSERT INTO invites(code_hash, created_at, expires_at) VALUES (?,?,?)')
+                .run(sha256Hex(normalized), now, now + INVITE_TTL_MS);
+        });
+        return { code, expiresAt: iso(now + INVITE_TTL_MS), fingerprint: this.fingerprint() };
+    }
+    /** Invalidates every outstanding invite, for example after repeated wrong codes. */
+    revokeInvites(): void {
+        this.db.prepare('DELETE FROM invites').run();
+    }
+    /**
+     * Atomically consumes a valid invite and opens a pending pairing. Returns null when the code is
+     * unknown, used or expired; throws when too many pairings already await the owner.
+     */
+    startPairing(code: string, name: string): { id: string; secret: string } | null {
+        const normalized = normalizeInviteCode(code);
+        if (!normalized) return null;
+        const now = this.now();
+        return this.transaction(() => {
+            this.db.prepare('DELETE FROM invites WHERE expires_at<=?').run(now);
+            const consumed = this.db
+                .prepare('DELETE FROM invites WHERE code_hash=?')
+                .run(sha256Hex(normalized));
+            if (consumed.changes !== 1) return null;
+            const pending = Count.parse(
+                this.db
+                    .prepare(
+                        "SELECT COUNT(*) AS count FROM pairings WHERE state='pending' AND expires_at>?"
+                    )
+                    .get(now)
+            ).count;
+            if (pending >= MAX_PENDING_PAIRINGS)
+                throw new Error('Too many pairings are waiting for approval');
+            const id = randomId('pair');
+            const secret = createPairingSecret();
+            this.db
+                .prepare(
+                    "INSERT INTO pairings(id, secret_hash, name, state, created_at, expires_at) VALUES (?,?,?,'pending',?,?)"
+                )
+                .run(id, sha256Hex(secret), name, now, now + PAIRING_TTL_MS);
+            return { id, secret };
+        });
+    }
+    /**
+     * Exchanges an approved pairing for a device token exactly once. A wrong secret is reported as
+     * not found so the endpoint does not reveal which pairing ids exist.
+     */
+    claimPairing(id: string, secret: string): ClaimResult {
+        const now = this.now();
+        return this.transaction((): ClaimResult => {
+            const raw = this.db.prepare('SELECT * FROM pairings WHERE id=?').get(id);
+            if (!raw) return { kind: 'not_found' };
+            const pairing = PairingRow.parse(raw);
+            if (!digestsEqual(pairing.secret_hash, sha256Hex(secret))) return { kind: 'not_found' };
+            if (pairing.state === 'claimed') return { kind: 'claimed' };
+            if (pairing.state === 'declined') return { kind: 'declined' };
+            if (pairing.expires_at <= now) return { kind: 'expired' };
+            if (pairing.state === 'pending') return { kind: 'pending' };
+            const token = createDeviceToken();
+            const deviceId = randomId('dev');
+            this.db
+                .prepare(
+                    'INSERT INTO devices(id, name, token_hash, created_at, last_seen_at) VALUES (?,?,?,?,?)'
+                )
+                .run(deviceId, pairing.name, sha256Hex(token), now, now);
+            this.db
+                .prepare("UPDATE pairings SET state='claimed', device_id=? WHERE id=?")
+                .run(deviceId, id);
+            return { kind: 'issued', token, deviceId };
+        });
+    }
+    /** Owner-local: pairings waiting for approval, oldest first. */
+    listPendingPairings(): PendingPairing[] {
+        return this.db
+            .prepare(
+                "SELECT * FROM pairings WHERE state='pending' AND expires_at>? ORDER BY created_at"
+            )
+            .all(this.now())
+            .map((raw) => {
+                const row = PairingRow.parse(raw);
+                return {
+                    id: row.id,
+                    name: row.name,
+                    createdAt: iso(row.created_at),
+                    expiresAt: iso(row.expires_at)
+                };
+            });
+    }
+    /** Owner-local decision. Throws unless the pairing is pending and unexpired. */
+    decidePairing(id: string, decision: 'approve' | 'decline'): void {
+        const now = this.now();
+        const result =
+            decision === 'approve'
+                ? this.db
+                      .prepare(
+                          "UPDATE pairings SET state='approved', expires_at=? WHERE id=? AND state='pending' AND expires_at>?"
+                      )
+                      .run(now + PAIRING_TTL_MS, id, now)
+                : this.db
+                      .prepare(
+                          "UPDATE pairings SET state='declined' WHERE id=? AND state='pending' AND expires_at>?"
+                      )
+                      .run(id, now);
+        if (result.changes !== 1) throw new Error('No pending pairing with that id');
+    }
+
+    // ---- Devices -----------------------------------------------------------------------------
+
+    /** Returns the active device for a bearer token, or null. Refreshes last-seen coarsely. */
+    authenticate(token: string): GatewayDevice | null {
+        const raw = this.db
+            .prepare(
+                'SELECT id, name, created_at, last_seen_at FROM devices WHERE token_hash=? AND revoked_at IS NULL'
+            )
+            .get(sha256Hex(token));
+        if (!raw) return null;
+        const device = DeviceRow.parse(raw);
+        const now = this.now();
+        if (device.last_seen_at === null || now - device.last_seen_at >= LAST_SEEN_RESOLUTION_MS) {
+            this.db.prepare('UPDATE devices SET last_seen_at=? WHERE id=?').run(now, device.id);
+            device.last_seen_at = now;
+        }
+        return toDevice(device);
+    }
+    isDeviceActive(id: string): boolean {
+        return Boolean(
+            this.db
+                .prepare('SELECT 1 AS one FROM devices WHERE id=? AND revoked_at IS NULL')
+                .get(id)
+        );
+    }
+    listDevices(): GatewayDevice[] {
+        return this.db
+            .prepare(
+                'SELECT id, name, created_at, last_seen_at FROM devices WHERE revoked_at IS NULL ORDER BY created_at'
+            )
+            .all()
+            .map(toDevice);
+    }
+    /** Returns false when the device is unknown or already revoked. */
+    revokeDevice(id: string): boolean {
+        return (
+            this.db
+                .prepare('UPDATE devices SET revoked_at=? WHERE id=? AND revoked_at IS NULL')
+                .run(this.now(), id).changes === 1
+        );
+    }
+    revokedDeviceIds(): string[] {
+        return this.db
+            .prepare('SELECT id FROM devices WHERE revoked_at IS NOT NULL')
+            .all()
+            .map((row) => z.object({ id: z.string() }).parse(row).id);
+    }
+
+    // ---- Turns and history -------------------------------------------------------------------
+
+    findTurn(id: string): StoredTurn | null {
+        const raw = this.db
+            .prepare(
+                'SELECT id, device_id, private, request_mac, state, result FROM turns WHERE id=?'
+            )
+            .get(id);
+        if (!raw) return null;
+        const row = TurnRow.parse(raw);
+        return {
+            id: row.id,
+            deviceId: row.device_id,
+            isPrivate: row.private === 1,
+            requestMac: row.request_mac,
+            state: row.state,
+            result: row.result
+        };
+    }
+    /**
+     * Durable admission. A shared turn also enters history; a private turn stores only an
+     * idempotency record, never its text.
+     */
+    admitTurn(input: {
+        id: string;
+        deviceId: string;
+        isPrivate: boolean;
+        requestMac: string;
+        text: string;
+    }): void {
+        const now = this.now();
+        this.transaction(() => {
+            this.db
+                .prepare(
+                    "INSERT INTO turns(id, device_id, private, request_mac, state, created_at, updated_at) VALUES (?,?,?,?,'queued',?,?)"
+                )
+                .run(input.id, input.deviceId, input.isPrivate ? 1 : 0, input.requestMac, now, now);
+            if (!input.isPrivate)
+                this.db
+                    .prepare(
+                        "INSERT INTO messages(id, turn_id, role, text, at) VALUES (?,?,'user',?,?)"
+                    )
+                    .run(`${input.id}.user`, input.id, input.text, now);
+        });
+    }
+    /**
+     * Moves a non-terminal turn forward. Returns false when the turn already reached a terminal
+     * state, so a late result can never overwrite a cancellation. A shared `done` turn records the
+     * assistant reply in history within the same transaction.
+     */
+    updateTurn(id: string, state: Exclude<TurnState, 'queued'>, result: string | null): boolean {
+        const now = this.now();
+        return this.transaction(() => {
+            const turn = this.findTurn(id);
+            if (!turn || (turn.state !== 'queued' && turn.state !== 'running')) return false;
+            if (state === 'running' && turn.state !== 'queued') return false;
+            const stored = turn.isPrivate ? null : result;
+            this.db
+                .prepare('UPDATE turns SET state=?, result=?, updated_at=? WHERE id=?')
+                .run(state, stored, now, id);
+            if (state === 'done' && !turn.isPrivate && result !== null)
+                this.db
+                    .prepare(
+                        "INSERT INTO messages(id, turn_id, role, text, at) VALUES (?,?,'assistant',?,?)"
+                    )
+                    .run(`${id}.assistant`, id, result, now);
+            return true;
+        });
+    }
+    /**
+     * Startup recovery: work admitted by a previous process is marked failed, never re-run.
+     * Returns the number of turns fenced.
+     */
+    failInterruptedTurns(notice: string): number {
+        return Number(
+            this.db
+                .prepare(
+                    "UPDATE turns SET state='failed', result=CASE WHEN private=1 THEN NULL ELSE ? END, updated_at=? WHERE state IN ('queued','running')"
+                )
+                .run(notice, this.now()).changes
+        );
+    }
+    /** Most recent shared messages, oldest first. Private turns never appear here. */
+    listHistory(limit: number): HistoryMessage[] {
+        return this.db
+            .prepare(
+                'SELECT id, role, text, at FROM (SELECT * FROM messages ORDER BY seq DESC LIMIT ?) ORDER BY seq'
+            )
+            .all(limit)
+            .map((raw) => {
+                const row = MessageRow.parse(raw);
+                return { id: row.id, role: row.role, text: row.text, at: iso(row.at) };
+            });
+    }
+}
