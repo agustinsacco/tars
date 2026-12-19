@@ -2,6 +2,7 @@
 import './suppress-warnings.js';
 import { Command } from 'commander';
 import { setup } from './commands/setup.js';
+import { registerCompanion } from './commands/companion.js';
 import { start } from './commands/start.js';
 import { stop } from './commands/stop.js';
 import { restart } from './commands/restart.js';
@@ -19,6 +20,7 @@ import { repair } from './commands/repair.js';
 import { versionString } from '../utils/version.js';
 
 const program = new Command();
+registerCompanion(program);
 
 program.name('tars').description('Your Personal AI Assistant').version(versionString);
 
