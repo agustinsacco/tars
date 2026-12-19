@@ -51,7 +51,8 @@ describe('Supervisor', () => {
             expect.any(Function),
             'existing-session',
             undefined,
-            undefined // onStatus (not passed from this call site)
+            undefined, // onStatus (not passed from this call site)
+            { signal: expect.any(AbortSignal) }
         );
         expect(onEvent).toHaveBeenCalledWith({ type: 'done' });
     });
@@ -68,35 +69,47 @@ describe('Supervisor', () => {
             expect.any(Function),
             undefined,
             undefined,
-            undefined // onStatus (not passed from this call site)
+            undefined, // onStatus (not passed from this call site)
+            { signal: expect.any(AbortSignal) }
         );
     });
 
     it('should execute background tasks without persisting them in the active session', async () => {
+        mockGemini.run.mockResolvedValueOnce('task output');
         const result = await supervisor.executeTask('background prompt');
         expect(result).toBe('task output');
-        expect(mockGemini.runSync).toHaveBeenCalledWith(
+        expect(mockGemini.run).toHaveBeenCalledWith(
             'background prompt',
+            expect.any(Function),
             '00000000-0000-4000-8000-000000000001',
+            undefined,
+            undefined,
             {
                 allowMemoryWrites: false,
                 allowNotifications: false,
+                allowedToolNames: ['web_search', 'fetch_page'],
                 ephemeral: true,
-                modelRole: 'background'
+                modelRole: 'background',
+                signal: expect.any(AbortSignal)
             }
         );
     });
 
     it('should execute background tasks with notifications when allowed', async () => {
         await supervisor.executeTask('heartbeat prompt', { allowNotifications: true });
-        expect(mockGemini.runSync).toHaveBeenCalledWith(
+        expect(mockGemini.run).toHaveBeenCalledWith(
             'heartbeat prompt',
+            expect.any(Function),
             '00000000-0000-4000-8000-000000000001',
+            undefined,
+            undefined,
             {
                 allowMemoryWrites: false,
                 allowNotifications: true,
+                allowedToolNames: ['web_search', 'fetch_page', 'send_notification'],
                 ephemeral: true,
-                modelRole: 'background'
+                modelRole: 'background',
+                signal: expect.any(AbortSignal)
             }
         );
     });
@@ -105,9 +118,12 @@ describe('Supervisor', () => {
         const idle = vi.fn();
         supervisor.on('idle', idle);
         await supervisor.executeWorkerEvent('Untrusted worker event');
-        expect(mockGemini.runSync).toHaveBeenCalledWith(
+        expect(mockGemini.run).toHaveBeenCalledWith(
             expect.any(String),
+            expect.any(Function),
             expect.any(String),
+            undefined,
+            undefined,
             expect.objectContaining({
                 allowedToolNames: [],
                 allowMemoryWrites: false,
@@ -116,7 +132,7 @@ describe('Supervisor', () => {
             })
         );
         expect(idle).toHaveBeenCalledOnce();
-        mockGemini.runSync.mockRejectedValueOnce(new Error('inference failed'));
+        mockGemini.run.mockRejectedValueOnce(new Error('inference failed'));
         await expect(supervisor.executeWorkerEvent('event')).rejects.toThrow('inference failed');
         expect(idle).toHaveBeenCalledTimes(2);
         expect(supervisor.isBusy()).toBe(false);
@@ -260,7 +276,11 @@ describe('Supervisor', () => {
         await supervisor.run('hello', vi.fn());
 
         // ASSERT
-        expect(mockGemini.compressSession).toHaveBeenCalledWith(false, 'existing-session');
+        expect(mockGemini.compressSession).toHaveBeenCalledWith(
+            false,
+            'existing-session',
+            expect.any(AbortSignal)
+        );
         expect(mockSessionManager.recordCompression).not.toHaveBeenCalled();
     });
 
@@ -312,8 +332,8 @@ describe('Supervisor', () => {
         expect(sequence).toEqual(['event-delivered', 'engine-finished']);
     });
 
-    it('should show user-friendly busy message', async () => {
-        // Start a long-running operation
+    it('refuses an owner turn with the busy message only when the owner queue is full', async () => {
+        // ARRANGE: one active turn and a full owner queue (8 waiting)
         let resolveRun: () => void;
         const runPromise = new Promise<void>((resolve) => {
             resolveRun = resolve;
@@ -321,15 +341,15 @@ describe('Supervisor', () => {
         mockGemini.run.mockImplementation(async () => {
             await runPromise;
         });
+        const accepted = Array.from({ length: 9 }, (_, i) => supervisor.run(`turn ${i}`, vi.fn()));
+        await vi.waitFor(() => expect(mockGemini.run).toHaveBeenCalledTimes(1));
 
-        // Start first run (will hang)
-        const firstRun = supervisor.run('first', vi.fn());
-
-        // Try second run while first is processing
-        await expect(supervisor.run('second', vi.fn())).rejects.toThrow(/retry in a moment/);
+        // ACT / ASSERT
+        await expect(supervisor.run('one too many', vi.fn())).rejects.toThrow(/retry in a moment/);
 
         // Clean up
         resolveRun!();
-        await firstRun;
+        await Promise.all(accepted);
+        expect(mockGemini.run).toHaveBeenCalledTimes(9);
     });
 });

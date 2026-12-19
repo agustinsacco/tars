@@ -147,6 +147,7 @@ describe('TarsEngine workspace integration', () => {
             stream: (async () => {
                 async function* events() {
                     yield { type: 'text_delta', delta: 'Summary of older turns.' };
+                    yield { type: 'done', reason: 'stop' };
                 }
                 return events();
             }) as unknown as ModelSource['stream']

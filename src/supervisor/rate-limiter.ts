@@ -3,6 +3,20 @@ interface RequestRecord {
     tokens: number;
 }
 
+function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(signal?.reason);
+        };
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
+}
+
 export class LocalRateLimiter {
     private history: RequestRecord[] = [];
     private reservationQueue: Promise<void> = Promise.resolve();
@@ -55,18 +69,27 @@ export class LocalRateLimiter {
     /**
      * Atomically waits for capacity and reserves it. Concurrent callers are
      * serialized so they cannot all observe the same available quota.
+     *
+     * An aborted signal rejects with its reason without recording a request,
+     * and releases the queue so later callers are not stuck behind a
+     * cancelled run's wait.
      */
-    public acquire(estimatedTokens: number, onWait?: (waitMs: number) => void): Promise<void> {
+    public acquire(
+        estimatedTokens: number,
+        onWait?: (waitMs: number) => void,
+        signal?: AbortSignal
+    ): Promise<void> {
         const normalizedTokens = this.normalizeTokens(estimatedTokens);
         const reservation = this.reservationQueue.then(async () => {
             while (true) {
+                signal?.throwIfAborted();
                 const waitMs = this.checkWaitTime(normalizedTokens);
                 if (waitMs <= 0) {
                     this.recordRequest(normalizedTokens);
                     return;
                 }
                 onWait?.(waitMs);
-                await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+                await abortableDelay(waitMs, signal);
             }
         });
         this.reservationQueue = reservation.catch(() => undefined);
