@@ -140,6 +140,8 @@ internal class DuplexAudio(
                 }
                 if (running) frames.push(buffer, count, frame)
             }
+        } catch (_: Exception) {
+            if (running) failed()
         } finally {
             buffer.fill(0)
             runCatching { recorder.stop() }
@@ -157,13 +159,15 @@ internal class DuplexAudio(
                 // Small writes bound how much stale speech can follow a flush.
                 while (running && offset < chunk.size && playback.current(epoch)) {
                     val count = speaker.write(chunk, offset, minOf(DUPLEX_FRAME_BYTES, chunk.size - offset))
-                    if (count < 0) {
+                    if (count <= 0) {
                         if (running) failed()
                         return
                     }
                     offset += count
                 }
             }
+        } catch (_: Exception) {
+            if (running) failed()
         } finally {
             runCatching { speaker.stop() }
             runCatching { speaker.release() }

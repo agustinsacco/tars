@@ -74,9 +74,20 @@ internal class CompanionDuplex(private val audioManager: AudioManager, private v
         captureId = id
         lateinit var engine: DuplexAudio
         val encoder = java.util.Base64.getEncoder()
+        val pending = java.util.concurrent.atomic.AtomicInteger()
         engine = DuplexAudio(audioManager, main, frame = { pcm ->
-            val text = encoder.encodeToString(pcm)
-            main.post { if (audio === engine) audioEvent("pcm", id, text) }
+            // Bound native capture even when the UI thread stalls. Never replay old speech.
+            if (pending.incrementAndGet() > 8) {
+                pending.decrementAndGet()
+            } else {
+                val captured = android.os.SystemClock.elapsedRealtime()
+                val text = encoder.encodeToString(pcm)
+                main.post {
+                    pending.decrementAndGet()
+                    if (audio === engine && android.os.SystemClock.elapsedRealtime() - captured < 200)
+                        audioEvent("pcm", id, text)
+                }
+            }
         }, failed = {
             main.post {
                 if (audio === engine) {

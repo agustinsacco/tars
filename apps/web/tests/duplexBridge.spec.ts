@@ -20,12 +20,19 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
     );
     await page.goto('/duplex-test');
     await page.evaluate(() => {
-        window.__TARS_MOBILE__ = true;
+        window.ReactNativeWebView = {
+            postMessage: (s: string) => (window as any).dispatchToAndroid(JSON.parse(s))
+        };
     });
+    await page.addScriptTag({ path: '../mobile/android/app/src/main/assets/transport.js' });
     await page.addScriptTag({ content: result.outputFiles[0].text });
     await page.evaluate(() => {
-        const emit = (type: string, text?: string) =>
-            window.dispatchEvent(new CustomEvent('tars:duplex', { detail: { type, text } }));
+        let socket = 0,
+            capture = 0;
+        const emit = (duplex: string, text?: string) =>
+            (window.ReactNativeWebView as any).onmessage({
+                data: JSON.stringify({ duplex, text, socket, capture })
+            });
         const stats = {
             sent: 0,
             played: 0,
@@ -40,7 +47,7 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
         };
         const sample = btoa('\x04\x01'.repeat(480));
         let timer: number;
-        window.__tarsDuplex = {
+        const commands = {
             startAudio() {
                 emit('audioReady');
                 timer = window.setInterval(() => emit('pcm', sample), 20);
@@ -48,7 +55,7 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
             open() {
                 emit('open');
             },
-            send(text) {
+            send(text: string) {
                 const req = JSON.parse(text);
                 if (req.ticket === 'one-time') {
                     emit('message', JSON.stringify({ ready: true }));
@@ -75,6 +82,12 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
             close() {
                 stats.closed++;
             }
+        };
+        (window as any).dispatchToAndroid = (m: any) => {
+            if (m.type !== 'duplex') return stats.errors.push('unexpected command');
+            if (m.op === 'startAudio') capture = m.capture;
+            if (m.op === 'open') socket = m.socket;
+            (commands as any)[m.op](m.text ?? m.pcm);
         };
         const api = {
             async request(path: string) {
@@ -118,6 +131,7 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
     expect(interrupted.flushed).toBeGreaterThan(running.flushed);
     await page.evaluate(() => {
         const w = window as any;
+        window.dispatchEvent(new Event('tars:interrupt'));
         w.emit('audioError');
         w.emit('audioReady');
         w.emit('pcm', 'invalid');

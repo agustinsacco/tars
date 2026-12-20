@@ -348,6 +348,9 @@ class CompanionActivity : Activity() {
     }
 
     private fun duplexEvent(event: JSONObject) {
+        if (event.optString("duplex") == "audioError" && !duplex.capturing && event.optString("text") == "unavailable") {
+            releaseFocus()
+        }
         val reply = duplexReply ?: return
         if (browser == null || !page.verified || isFinishing) return
         runCatching { reply.postMessage(event.toString()) }
@@ -382,6 +385,9 @@ class CompanionActivity : Activity() {
         if (!focused) return duplex.refuseAudio(id, "busy")
         try {
             duplex.startAudio(id)
+            // Verified Core readback uses Web Audio, which is muted on pause or focus loss.
+            mutePlayback(false)
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
         } catch (_: Exception) {
             releaseFocus()
             duplex.refuseAudio(id, "unavailable")
@@ -408,6 +414,7 @@ class CompanionActivity : Activity() {
     }
 
     private fun releaseFocus() {
+        volumeControlStream = AudioManager.STREAM_MUSIC
         if (focused) runCatching { audio.abandonAudioFocusRequest(focus) }
         focused = false
     }

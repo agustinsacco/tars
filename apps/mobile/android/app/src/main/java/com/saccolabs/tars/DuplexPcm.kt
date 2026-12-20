@@ -7,8 +7,8 @@ import kotlin.concurrent.withLock
 
 internal const val DUPLEX_RATE = 24000
 internal const val DUPLEX_FRAME_BYTES = 960 // 480 mono PCM16 samples, 20 ms
-internal const val MAX_PLAY_BYTES = 2 * DUPLEX_RATE * 2 // 2 s per play() call
-internal const val MAX_QUEUED_PLAY_BYTES = 10 * DUPLEX_RATE * 2
+internal const val MAX_PLAY_BYTES = 3200 * 2 // One engine frame
+internal const val MAX_QUEUED_PLAY_BYTES = 4 * MAX_PLAY_BYTES
 internal const val MAX_SOCKET_TEXT = 256 * 1024
 internal const val MAX_SOCKET_QUEUE = 1024L * 1024
 
