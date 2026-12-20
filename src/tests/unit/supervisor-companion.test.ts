@@ -160,7 +160,7 @@ describe('Supervisor.runCompanion', () => {
             });
             expect(visible()).toBe(DLPService.scrub(reply));
             expect(result).toBe(visible());
-            expect(update).toHaveBeenCalledWith({ activity: 'Using a tool…' });
+            expect(update).toHaveBeenCalledWith({ activity: 'Using a tool…', reset: true });
             expect(update).toHaveBeenCalledWith({ activity: 'Writing…' });
             expect(JSON.stringify(update.mock.calls)).not.toMatch(
                 /hidden|user input|sensitive-value|aaaaaaa/

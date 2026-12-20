@@ -85,7 +85,7 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 | `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                                                     |
 | `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                                              |
 | `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`                                     |
-| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?}`                                                                                      |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?, metrics?}`                                                                            |
 | `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                                                 |
 | `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                                             |
 | `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. Query limit: 200 characters. |
@@ -107,7 +107,9 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
   Shared history may have `files: [{name,mime}]`. The answer can quote the supplied material.
 - While running, `live.update` projects cumulative answer text and current activity for polling.
   These temporary updates are not final receipts. Reconnect with the same turn ID. Never resubmit
-  after an unknown outcome. Cancellation and revocation discard the preview.
+  after an unknown outcome. Cancellation and revocation discard the preview. A tool call
+  clears speculative text. The submitting device can retrieve its last completed personal
+  Core turn's timings, tool count and provider token totals. Metrics stay in memory only.
 - A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
   equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
   the saved conversation or a grant. Only the transcript drives deterministic actions and recall.

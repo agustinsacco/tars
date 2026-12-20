@@ -153,6 +153,32 @@ export function registerCompanion(program: Command) {
             }
         });
     group
+        .command('import-history')
+        .description(
+            'Preview importing the active Pi session into the shared timeline (counts only)'
+        )
+        .option('--apply', 'Write eligible historical messages to the shared timeline')
+        .option(
+            '--acknowledge-private-history',
+            'Consent to exposing potentially private historical chats to paired devices'
+        )
+        .addHelpText(
+            'after',
+            '\nRun on the host with Tars stopped (including foreground chat).\nOnly the active Pi session is read; messages overlapping the gateway era are excluded.\nDLP cannot guarantee that remaining text is free of private data.\nTo import after previewing: tars companion import-history --apply --acknowledge-private-history\n'
+        )
+        .action(async (options: { apply?: boolean; acknowledgePrivateHistory?: boolean }) => {
+            if (options.apply && !options.acknowledgePrivateHistory)
+                throw new Error(
+                    'Historical chats may contain private data and are shared with paired devices. Preview first; applying requires --acknowledge-private-history.'
+                );
+            const { importActivePiHistory } = await import('../../gateway/gateway-pi-history.js');
+            const report = await importActivePiHistory(
+                getTarsHome(),
+                options.apply ? 'apply' : 'preview'
+            );
+            console.log(JSON.stringify(report, null, 2));
+        });
+    group
         .command('setup')
         .description('Set the private HTTPS address and local listener')
         .option('--url <origin>', 'Private HTTPS origin')

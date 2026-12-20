@@ -23,7 +23,7 @@ export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const MAX_PENDING_PAIRINGS = 5;
 const LAST_SEEN_RESOLUTION_MS = 60 * 1000;
 export const TRUSTED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const ACTIVE_DEVICE = 'revoked_at IS NULL AND (trusted_host IS NULL OR created_at > ?)';
 
 export interface GatewayDevice {
@@ -67,6 +67,18 @@ export interface HistoryMessage {
     at: string;
     files?: { name: string; mime: string }[];
 }
+export interface HistoricalPiMessage {
+    id: string;
+    role: HistoryMessage['role'];
+    text: string;
+    at: number;
+    turnEndsAt: number;
+}
+export interface HistoricalPiImportCounts {
+    overlap: number;
+    duplicates: number;
+    eligible: number;
+}
 export interface GatewayStoreOptions {
     now?: () => number;
 }
@@ -104,6 +116,46 @@ const MessageRow = z.object({
     at: z.number(),
     files: z.string().nullable()
 });
+
+function databaseVersion(db: DatabaseSync): number {
+    return z.object({ user_version: z.number() }).parse(db.prepare('PRAGMA user_version').get())
+        .user_version;
+}
+
+function planHistoricalPiImport(
+    db: DatabaseSync | undefined,
+    version: number,
+    messages: readonly HistoricalPiMessage[]
+): { counts: HistoricalPiImportCounts; pending: HistoricalPiMessage[] } {
+    // Pi has no turn provenance. Do not guess a match from content: fence the entire period in
+    // which the gateway could have written to Pi, even if the first admission was private.
+    const cutoff = db
+        ? z
+              .object({ first: z.number().int().nonnegative().nullable() })
+              .parse(db.prepare('SELECT MIN(created_at) AS first FROM turns').get()).first
+        : null;
+    const existingTurn = db?.prepare('SELECT 1 FROM turns WHERE id=?');
+    const existingImport =
+        version >= 4 ? db?.prepare('SELECT 1 FROM imported_pi_messages WHERE id=?') : undefined;
+    const counts = { overlap: 0, duplicates: 0, eligible: 0 };
+    const pending: HistoricalPiMessage[] = [];
+    const seen = new Set<string>();
+    for (const message of messages) {
+        if (cutoff !== null && message.turnEndsAt >= cutoff) counts.overlap++;
+        else if (
+            seen.has(message.id) ||
+            existingImport?.get(message.id) ||
+            existingTurn?.get(message.id.split('.')[0])
+        )
+            counts.duplicates++;
+        else {
+            seen.add(message.id);
+            pending.push(message);
+            counts.eligible++;
+        }
+    }
+    return { counts, pending };
+}
 
 export function gatewayDatabasePath(home: string): string {
     return path.join(home, 'data', 'gateway', 'gateway.sqlite');
@@ -154,9 +206,7 @@ export class GatewayStore {
         this.db.exec(
             'PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;'
         );
-        const version = z
-            .object({ user_version: z.number() })
-            .parse(this.db.prepare('PRAGMA user_version').get()).user_version;
+        const version = databaseVersion(this.db);
         if (version > SCHEMA_VERSION) {
             this.db.close();
             throw new Error('Gateway database requires a newer Tars');
@@ -170,6 +220,9 @@ export class GatewayStore {
             CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), private INTEGER NOT NULL CHECK(private IN (0,1)), request_mac TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','cancelled')), result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS turns_active ON turns(state) WHERE state IN ('queued','running');
             CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL REFERENCES turns(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL, files TEXT);
+            CREATE TABLE IF NOT EXISTS imported_pi_messages(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS messages_time ON messages(at,seq);
+            CREATE INDEX IF NOT EXISTS imported_pi_messages_time ON imported_pi_messages(at,seq);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
             if (
@@ -428,7 +481,13 @@ export class GatewayStore {
                     "INSERT INTO turns(id, device_id, private, request_mac, state, created_at, updated_at) VALUES (?,?,?,?,'queued',?,?)"
                 )
                 .run(input.id, input.deviceId, input.isPrivate ? 1 : 0, input.requestMac, now, now);
-            if (!input.isPrivate)
+            if (!input.isPrivate) {
+                if (
+                    this.db
+                        .prepare('SELECT 1 FROM imported_pi_messages WHERE id IN (?,?)')
+                        .get(`${input.id}.user`, `${input.id}.assistant`)
+                )
+                    throw new Error('Turn id conflicts with an imported message');
                 this.db
                     .prepare(
                         "INSERT INTO messages(id, turn_id, role, text, at, files) VALUES (?,?,'user',?,?,?)"
@@ -440,6 +499,7 @@ export class GatewayStore {
                         now,
                         input.files?.length ? JSON.stringify(MessageFiles.parse(input.files)) : null
                     );
+            }
         });
     }
     /**
@@ -479,6 +539,36 @@ export class GatewayStore {
                 .run(notice, this.now()).changes
         );
     }
+    /** Owner-local preview. Never initializes or migrates a database. */
+    static previewHistoricalPiImport(
+        filename: string | undefined,
+        messages: readonly HistoricalPiMessage[]
+    ): HistoricalPiImportCounts {
+        if (!filename) return planHistoricalPiImport(undefined, 0, messages).counts;
+        const db = new DatabaseSync(filename, { readOnly: true });
+        try {
+            db.exec('BEGIN');
+            const version = databaseVersion(db);
+            if (version < 1 || version > SCHEMA_VERSION)
+                throw new Error('Unrecognized gateway database version');
+            return planHistoricalPiImport(db, version, messages).counts;
+        } finally {
+            db.close();
+        }
+    }
+
+    /** Owner-local import. Place historical rows in the timeline without creating turns or devices. */
+    importHistoricalPiMessages(messages: readonly HistoricalPiMessage[]): HistoricalPiImportCounts {
+        return this.transaction(() => {
+            const { counts, pending } = planHistoricalPiImport(this.db, SCHEMA_VERSION, messages);
+            const insert = this.db.prepare(
+                'INSERT INTO imported_pi_messages(id,role,text,at) VALUES (?,?,?,?)'
+            );
+            for (const { id, role, text, at } of pending) insert.run(id, role, text, at);
+            return counts;
+        });
+    }
+
     /** Most recent shared messages, oldest first. Private turns never appear here. */
     listHistory(
         limit: number,
@@ -487,7 +577,7 @@ export class GatewayStore {
         const filters: string[] = [];
         const params: string[] = [];
         if (before !== undefined) {
-            filters.push('seq < (SELECT seq FROM messages WHERE id=?)');
+            filters.push('(at, origin, seq) < (SELECT at, origin, seq FROM timeline WHERE id=?)');
             params.push(before);
         }
         if (query) {
@@ -497,7 +587,13 @@ export class GatewayStore {
         const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
         return this.db
             .prepare(
-                `SELECT id, role, text, at, files FROM messages ${where} ORDER BY seq DESC LIMIT ?`
+                `WITH timeline AS NOT MATERIALIZED (
+                    SELECT id, role, text, at, files, 1 AS origin, seq FROM messages
+                    UNION ALL
+                    SELECT id, role, text, at, NULL AS files, 0 AS origin, seq FROM imported_pi_messages
+                 )
+                 SELECT id, role, text, at, files FROM timeline ${where}
+                 ORDER BY at DESC, origin DESC, seq DESC LIMIT ?`
             )
             .all(...params, limit)
             .reverse()

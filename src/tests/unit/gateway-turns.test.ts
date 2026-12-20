@@ -122,6 +122,31 @@ afterEach(async () => {
 });
 
 describe('GatewayTurns', () => {
+    it('keeps Core measurements local to the submitting device and clears speculative text on tool calls', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone, laptop } = setup(run);
+        const id = 'turn-core-01';
+        const metrics = {
+            mode: 'voice' as const,
+            elapsedMs: 250,
+            inputTokens: 1000,
+            outputTokens: 24,
+            cachedTokens: 980,
+            toolCalls: 1
+        };
+        turns.submit(phone, { id, text: 'What is scheduled?' });
+        await until(() => calls.length === 1);
+        calls[0].live!.update({ delta: 'speculative' });
+        calls[0].live!.update({ reset: true, activity: 'Reading calendar' });
+        expect(turns.view(phone, id).partial).toBeUndefined();
+        calls[0].live!.complete!(metrics);
+        calls[0].resolve('Complete.');
+        await until(() => turns.view(phone, id).state === 'done');
+        expect(turns.view(phone, id).metrics).toEqual(metrics);
+        expect(turns.view(laptop, id).metrics).toBeUndefined();
+        turns.fenceDevice(phone);
+        expect(turns.view(phone, id).metrics).toBeUndefined();
+    });
     it('runs turns one at a time and records shared replies in history', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone } = setup(run);

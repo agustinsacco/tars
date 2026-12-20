@@ -6,6 +6,7 @@ import { RunCancelledError, type TarsEngine, type StatusUpdateHandler } from './
 import { type SessionManager } from './session-manager.js';
 import type { LiveTurn } from '../gateway/gateway-types.js';
 import { type TarsOutputHandler, type AttachmentContext, type TarsEvent } from '../types/index.js';
+import type { CoreContext } from './core-context.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
 import { MemoryManager } from '../memory/memory-manager.js';
@@ -99,7 +100,9 @@ function companionOutput(live: LiveTurn, signal: AbortSignal): (event: TarsEvent
         if (signal.aborted) return;
         if (event.type === 'tool_call' || event.type === 'tool_response') {
             writing = false;
+            pending = preceding = '';
             live.update({
+                ...(event.type === 'tool_call' && { reset: true }),
                 activity: event.type === 'tool_call' ? 'Using a tool…' : 'Reviewing results…'
             });
             return;
@@ -236,7 +239,8 @@ export class Supervisor extends EventEmitter {
         instruction?: string,
         tools?: readonly AgentTool[],
         voiceSuggestion?: string,
-        live?: LiveTurn
+        live?: LiveTurn,
+        coreContext?: CoreContext
     ): Promise<string> {
         if (this.ownerQueue.length >= OWNER_QUEUE_LIMIT) {
             throw new Error(SUPERVISOR_BUSY_MESSAGE);
@@ -248,6 +252,7 @@ export class Supervisor extends EventEmitter {
                     : this.executeOwnerTurn(text, () => undefined, run, {
                           extraSystemInstruction: instruction,
                           voiceSuggestion,
+                          coreContext,
                           live,
                           tools
                       })
@@ -326,12 +331,22 @@ export class Supervisor extends EventEmitter {
             extraSystemInstruction?: string;
             voiceSuggestion?: string;
             live?: LiveTurn;
+            coreContext?: CoreContext;
             tools?: readonly AgentTool[];
         }
     ): Promise<string> {
         logger.info(`🤖 Supervisor processing request (${content.length} characters)`);
         const signal = run.controller.signal;
+        const started = performance.now();
+        let firstTextMs: number | undefined;
         const report = turn.live && companionOutput(turn.live, signal);
+        if (turn.coreContext)
+            turn.live?.update({
+                activity:
+                    turn.coreContext.mode === 'voice'
+                        ? 'Voice handed to TARS Core…'
+                        : 'TARS Core is working…'
+            });
 
         // Track whether memory-mutating tools were used this turn
         let memoryMutated = false;
@@ -431,6 +446,27 @@ export class Supervisor extends EventEmitter {
                         if (event.type === 'done' && event.usageStats) {
                             await this.sessionManager.updateUsage(event.usageStats);
                         }
+                        if (event.type === 'text' && event.role === 'assistant' && event.content)
+                            firstTextMs ??= Math.round(performance.now() - started);
+                        if (
+                            event.type === 'done' &&
+                            event.usageStats &&
+                            turn.coreContext &&
+                            !signal.aborted
+                        ) {
+                            const { inputTokens, outputTokens, cachedTokens } = event.usageStats;
+                            const metrics = {
+                                mode: turn.coreContext.mode,
+                                elapsedMs: Math.round(performance.now() - started),
+                                firstTextMs,
+                                inputTokens,
+                                cachedTokens,
+                                outputTokens,
+                                toolCalls: toolCallCount
+                            };
+                            turn.live?.complete?.(metrics);
+                            logger.info('[Core] ' + JSON.stringify(metrics));
+                        }
                         if (report) report(event);
                         else await onEvent(scrubEvent(event));
                     },
@@ -442,6 +478,7 @@ export class Supervisor extends EventEmitter {
                         ...(turn.extraSystemInstruction !== undefined && {
                             extraSystemInstruction: turn.extraSystemInstruction
                         }),
+                        ...(turn.coreContext && { coreContext: turn.coreContext }),
                         ...(turn.voiceSuggestion && { voiceSuggestion: turn.voiceSuggestion }),
                         ...(turn.live?.attachments.length && {
                             companionAttachments: turn.live.attachments

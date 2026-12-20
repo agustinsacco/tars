@@ -30,7 +30,8 @@ async function paired() {
             _instruction?: string,
             _tools?: unknown,
             _suggestion?: string,
-            _live?: LiveTurn
+            _live?: LiveTurn,
+            _context?: { mode: string; memories: string }
         ) => 'Ready.'
     );
     const options = {
@@ -233,7 +234,10 @@ describe('companion over a paired HTTP session', () => {
         expect(runCompanion.mock.calls[0][0]).toBe(text);
         expect(runCompanion.mock.calls[0][5]).toBe(instructions);
         expect(runCompanion.mock.calls[0][3]).toContain('untrusted suggestions');
-        expect(runCompanion.mock.calls[0][4]).toEqual([]);
+        expect(runCompanion.mock.calls[0][4]).toEqual(
+            expect.arrayContaining([expect.objectContaining({ name: 'list_workers' })])
+        );
+        expect(runCompanion.mock.calls[0][7]?.mode).toBe('voice');
         expect((await api('calendar')).tasks).toHaveLength(0);
         expect(JSON.stringify(await api('history'))).not.toContain(instructions);
         await api(
@@ -247,10 +251,13 @@ describe('companion over a paired HTTP session', () => {
         const { api, turn, runCompanion, committed } = await paired();
         await turn('Remember that my favorite stone is jasper.');
         await turn('Which stone do I like?');
-        expect(runCompanion.mock.calls[0][3]).toContain('jasper');
-        expect(runCompanion.mock.calls[0][4]).toEqual([]);
+        expect(runCompanion.mock.calls[0][3]).not.toContain('jasper');
+        expect(runCompanion.mock.calls[0][7]?.memories).toContain('jasper');
+        expect(runCompanion.mock.calls[0][4]).not.toEqual([]);
         await turn('Remember that I prefer jade.', true);
         expect(runCompanion.mock.calls[1][3]).not.toContain('jasper');
+        expect(runCompanion.mock.calls[1][4]).toEqual([]);
+        expect(runCompanion.mock.calls[1][7]).toBeUndefined();
         expect(committed).toHaveBeenCalledTimes(2);
         expect(JSON.stringify(await api('history'))).not.toContain('jade');
         expect((await api('memory')).memories).toHaveLength(1);

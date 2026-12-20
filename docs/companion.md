@@ -18,7 +18,15 @@ The default web session lasts for one tab. On a personal HTTPS device you can op
 
 ## One conversation
 
-Open **Conversation** from Talk. Search the shared timeline or load older messages. Compaction shortens the model's working context, not the companion transcript. A typed question and a spoken follow-up use the same owner session. While an answer is in progress, the app displays available response text and activity. **Settings → Activity** also shows reported worker states. It does not start jobs or grant permissions.
+Open **Conversation** from Talk. Search the shared timeline or load older messages. Compaction shortens the model's working context, not the companion transcript. A typed question and a spoken follow-up use the same owner session. While an answer is in progress, the app displays available response text and activity. **Settings → Activity** also shows reported worker states. It does not start jobs or grant permissions. The last personal Core response on this device shows elapsed time, first text, tool calls and token counts. These are model and supervisor measurements, not microphone or playback latency.
+
+Voice passes the transcript to the same Core session as typing. Hints are advisory, never permission. Personal requests can call scoped tools for memory, upcoming reminders, connected calendars, sender-specific mail headers, skill names and worker status. For mail, say “Show mail from sender@example.com”. These tools cannot launch workers, run skills, send mail or execute shell commands. Explicit reminder, memory and preference commands still use the host's direct action handlers. Private and attachment turns have no tools.
+
+Compaction uses measured session usage, including cached input. Before replacing a session, TARS archives its original bytes under `~/.tars/compaction-archives/`. These files can contain sensitive history. They stay on this host, are excluded from portable exports and are not automatically pruned. Back them up securely and monitor disk space. Incomplete summaries leave the working session intact.
+
+### Include earlier messages
+
+This step is optional. It shares eligible pre-gateway messages with **every paired device**. Review the source for private information first. Redaction cannot catch everything. With Tars stopped, back up the home and run `tars companion import-history` to preview counts. Do this before the first new turn if you want the current pre-compaction history. The home, data and chats directories must be owner-controlled, not group or world writable. After review, run `tars companion import-history --apply --acknowledge-private-history`. It reads the active Pi session only, not old snapshots. It excludes tool blocks, hidden reasoning, attachments and gateway-era turns. It does not reset the session or run the memory migration. Gateway schema v4 requires restoring your pre-upgrade gateway backup for a rollback to v3.
 
 A personal text draft stays on that device: in the tab for a temporary web session, in local browser storage for a trusted device, or encrypted with Android Keystore on the updated app. Sign out to clear the local draft. Attachments and private drafts do not resume. An unfinished personal turn is checked by ID, never automatically sent again.
 

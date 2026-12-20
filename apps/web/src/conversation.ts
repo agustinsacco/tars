@@ -44,6 +44,7 @@ export function useConversation(
     const [ephemeral, setEphemeral] = useState<Message[]>([]);
     // An admitted turn may not yet be in the host's history projection.
     const [recent, setRecent] = useState<Message[]>([]);
+    const [metrics, setMetrics] = useState<Turn['metrics']>();
     const [stage, setStage] = useState<Stage>();
     const [id, setId] = useState(() => workspace.pending ?? pendingId()),
         [sending, setSending] = useState(false);
@@ -138,6 +139,7 @@ export function useConversation(
             void cache.invalidateQueries({ queryKey: ['settings'] });
         }
         if (turn.state === 'done') {
+            if (!privateMode && turn.metrics) setMetrics(turn.metrics);
             (privateMode ? setEphemeral : setRecent)((prev) => [
                 ...prev,
                 {
@@ -203,8 +205,9 @@ export function useConversation(
                 ...(spoken && {
                     voice: {
                         transcript: text,
-                        instructions:
-                            'Reply briefly for speech. Ask a short question if the request is ambiguous.'
+                        // Core already has the stable speech directive. Reserve this
+                        // field for per-request advice from a conversational frontend.
+                        instructions: ''
                     }
                 })
             });
@@ -263,6 +266,7 @@ export function useConversation(
         state,
         id,
         status,
+        metrics: privateMode ? undefined : metrics,
         cancel,
         send,
         switchScope,

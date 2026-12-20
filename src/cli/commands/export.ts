@@ -68,6 +68,7 @@ export function isMachineLocalPath(relativePath: string): boolean {
     return (
         (dir === 'data' && child === 'gateway') ||
         (dir === 'companion' && child === 'listener.json') ||
+        dir === 'compaction-archives' ||
         dir === 'voice' ||
         dir === 'connectors-v2' ||
         (dir === '.config' && child === 'gws')

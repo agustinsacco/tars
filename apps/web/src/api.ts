@@ -54,6 +54,15 @@ export interface Message {
     at: string;
 }
 export interface Turn {
+    metrics?: {
+        mode: 'voice' | 'text';
+        elapsedMs: number;
+        firstTextMs?: number;
+        inputTokens: number;
+        cachedTokens?: number;
+        outputTokens: number;
+        toolCalls: number;
+    };
     partial?: string;
     activity?: string;
     id: string;

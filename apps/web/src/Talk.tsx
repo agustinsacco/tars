@@ -15,7 +15,8 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
         opening: 'Opening audio',
         listening: 'Listening',
         transcribing: 'Transcribing',
-        checking: state || 'Checking',
+        checking:
+            status.data?.activity || (state === 'running' ? 'TARS Core' : state || 'Checking'),
         preparing: 'Preparing speech',
         speaking: 'Speaking',
         reply: 'Reply',

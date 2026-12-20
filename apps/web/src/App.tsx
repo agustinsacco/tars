@@ -298,6 +298,34 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         </div>
                         {!privateMode && (
                             <>
+                                {chat.metrics && (
+                                    <>
+                                        <div className="eyebrow label">
+                                            Last Core response · {chat.metrics.mode}
+                                        </div>
+                                        <div className="cell">
+                                            <Row
+                                                icon="pulse"
+                                                title={`${(chat.metrics.elapsedMs / 1000).toFixed(2)} s in Core · ${chat.metrics.toolCalls} tool calls`}
+                                                detail={
+                                                    chat.metrics.firstTextMs !== undefined
+                                                        ? `First text in ${(chat.metrics.firstTextMs / 1000).toFixed(2)} s`
+                                                        : 'No streaming timing'
+                                                }
+                                            />
+                                            <Row
+                                                icon="terminal"
+                                                title={`${chat.metrics.inputTokens.toLocaleString()} input · ${chat.metrics.outputTokens.toLocaleString()} output tokens`}
+                                                detail={
+                                                    chat.metrics.inputTokens &&
+                                                    chat.metrics.cachedTokens !== undefined
+                                                        ? `${Math.round((100 * chat.metrics.cachedTokens) / chat.metrics.inputTokens)}% of input reported cached`
+                                                        : 'Cache data unavailable'
+                                                }
+                                            />
+                                        </div>
+                                    </>
+                                )}
                                 <div className="eyebrow label">Background work</div>
                                 <Loading query={activity} />
                                 {activity.data && !activity.data.available && (
