@@ -184,6 +184,16 @@ test('Lab streams while ASR and Core wait; only a clean confirmed mic request re
     host.turn.state = 'done';
     await expect(core.getByText('Verified Core response')).toBeVisible();
     await expect(core.getByText(host.turn.text)).toBeVisible();
+    const speech: string[] = [];
+    await page.route('**/v2/studio/stream', (route) => {
+        speech.push(route.request().postDataJSON().text);
+        return route.fulfill({
+            json: { id: 'core-speech', pcm: Buffer.alloc(6400, 1).toString('base64'), done: true }
+        });
+    });
+    await button(page, 'Read Core reply aloud').click();
+    await expect.poll(() => speech).toEqual([host.turn.text]);
+    await expect(button(page, 'Read Core reply aloud')).toBeVisible();
     await page.setViewportSize({ width: 320, height: 700 });
     expect(await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
         true
@@ -203,13 +213,14 @@ test('Lab streams while ASR and Core wait; only a clean confirmed mic request re
         expect.arrayContaining([
             { id: session, event: 'capture', ms: expect.any(Number) },
             { id: session, event: 'playback', ms: expect.any(Number) },
+            { id: session, event: 'speech', ms: expect.any(Number) },
             { id: session, event: 'transcription', ms: expect.any(Number) },
             { id: session, event: 'interruption', count: 1 },
             { id: session, event: 'delegate', turnId: host.turn.id },
             { id: session, event: 'quality', rating: 4 }
         ])
     );
-    expect(host.diagnostics).toHaveLength(6);
+    expect(host.diagnostics).toHaveLength(7);
 });
 
 test('cancellation is separate from stopping audio and not final until Core confirms', async ({

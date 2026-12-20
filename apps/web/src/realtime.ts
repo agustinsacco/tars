@@ -1,10 +1,14 @@
-import { native, type Client } from './api';
+import { native, type Client, ApiError } from './api';
+import { playSpeechStream } from './stream';
+import { speechChunks } from './wav';
 import { decodeRealtimePcm, frameMs, RealtimePcm, realtimeRate } from './realtimePcm';
 import { maxSeconds, SpeechDetector, wav } from './wav';
 
 export interface LiveAudio {
     phase: 'opening' | 'live' | 'stopped';
     mic: boolean;
+    reading?: boolean;
+    readError?: boolean;
     muted: boolean;
     caption: string;
     transcript?: string;
@@ -26,7 +30,7 @@ export const idleAudio: LiveAudio = {
 };
 
 type Diagnostic =
-    | { event: 'capture' | 'playback' | 'transcription'; ms: number }
+    | { event: 'capture' | 'playback' | 'transcription' | 'speech'; ms: number }
     | { event: 'interruption' | 'overrun'; count: number }
     | { event: 'delegate'; turnId: string }
     | { event: 'quality'; rating: 1 | 2 | 3 | 4 | 5 };
@@ -62,6 +66,80 @@ export class RealtimeAudio {
     private tooLong = false;
     private transcribing = false;
     private skipped = false;
+    private reading?: AbortController;
+
+    // A final Core answer is never passed to Haru. Keep the model clock running on
+    // silence and exclude the playback and its echo tail from both mic consumers.
+    stopReading() {
+        this.reading?.abort();
+    }
+    async readAnswer(answer: string) {
+        if (this.reading || !this.active() || !this.audio || this.state.phase !== 'live') return;
+        const control = (this.reading = new AbortController());
+        const signal = AbortSignal.any([control.signal, this.abort.signal]);
+        const audio = this.audio;
+        this.silence();
+        this.speech = [];
+        this.vad = new SpeechDetector();
+        this.overlap = this.tooLong = this.skipped = false;
+        this.update({ reading: true, readError: false, caption: '' });
+        const start = performance.now();
+        let played = false,
+            stream = true;
+        const ready = () => {
+            if (!played)
+                this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
+            played = true;
+        };
+        try {
+            for (const text of speechChunks(answer)) {
+                signal.throwIfAborted();
+                if (stream) {
+                    try {
+                        await playSpeechStream(this.api, text, signal, audio, { ready });
+                        continue;
+                    } catch (error) {
+                        if (
+                            played ||
+                            signal.aborted ||
+                            (error instanceof ApiError && error.status === 401)
+                        )
+                            throw error;
+                        stream = false;
+                    }
+                }
+                const bytes = await this.api.request<ArrayBuffer>(
+                    'voice/speak',
+                    'POST',
+                    { text },
+                    signal
+                );
+                const buffer = await audio.decodeAudioData(bytes);
+                signal.throwIfAborted();
+                const source = audio.createBufferSource();
+                source.buffer = buffer;
+                source.connect(audio.destination);
+                const cancel = () => source.stop();
+                signal.addEventListener('abort', cancel, { once: true });
+                try {
+                    await new Promise<void>((resolve) => {
+                        source.onended = () => resolve();
+                        source.start();
+                        ready();
+                    });
+                } finally {
+                    signal.removeEventListener('abort', cancel);
+                    source.disconnect();
+                }
+            }
+        } catch {
+            if (!signal.aborted) this.update({ readError: true });
+        } finally {
+            this.reading = undefined;
+            this.echoUntil = audio.currentTime + 0.35 + (audio.outputLatency || 0);
+            if (this.active()) this.update({ reading: false });
+        }
+    }
 
     constructor(
         private api: Client,
@@ -192,6 +270,7 @@ export class RealtimeAudio {
                         });
                         first = false;
                     }
+                    if (this.reading) data.fill(0);
                     this.pcm.push(data, audio.sampleRate, (pcm) => this.enqueue(pcm));
                     if (this.active()) this.detect(data, audio);
                 } catch {
@@ -241,14 +320,17 @@ export class RealtimeAudio {
             )
                 throw Error('Invalid frame');
             const output = decodeRealtimePcm(frame.pcm);
-            if (!this.state.muted && output?.some(Boolean)) this.play(output, elapsed);
+            if (!this.reading && !this.state.muted && output?.some(Boolean))
+                this.play(output, elapsed);
             if (!this.active()) return;
             this.update({
                 frames: seq + 1,
                 late: this.state.late + Number(elapsed > frameMs),
                 engineMs: Math.round(frame.ms),
                 roundTripMs: Math.round(elapsed),
-                caption: (this.state.caption + (frame.caption ?? '')).slice(-350)
+                caption: this.reading
+                    ? ''
+                    : (this.state.caption + (frame.caption ?? '')).slice(-350)
             });
             this.sending = false;
             if (this.waiting) {

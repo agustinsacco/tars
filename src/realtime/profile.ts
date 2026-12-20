@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { GatewayError } from '../gateway/gateway-types.js';
@@ -119,12 +119,28 @@ function directory(home: string) {
 function clipPath(home: string, sha: string) {
     return join(directory(home), `ref-${sha}.wav`);
 }
+function checkDirectory(home: string) {
+    for (const path of [join(home, 'data', 'gateway'), directory(home)]) {
+        const stat = lstatSync(path, { throwIfNoEntry: false });
+        if (
+            stat &&
+            (!stat.isDirectory() ||
+                (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)))
+        )
+            throw Error('Unsafe profile directory');
+    }
+}
 function ensureDirectory(home: string) {
+    checkDirectory(home);
     mkdirSync(join(home, 'data', 'gateway'), { recursive: true, mode: 0o700 });
     mkdirSync(directory(home), { recursive: true, mode: 0o700 });
+    checkDirectory(home);
 }
 function read(home: string): Stored {
+    checkDirectory(home);
     try {
+        const file = lstatSync(join(directory(home), 'profile.json'));
+        if (!file.isFile() || file.size > 100000) throw Error('Invalid voice profile');
         return Stored.parse(
             JSON.parse(readFileSync(join(directory(home), 'profile.json'), 'utf8'))
         );
@@ -181,6 +197,8 @@ export function checkReferenceWav(wav: Buffer): { seconds: number } | { problem:
 function readClip(home: string, sha: string): Buffer | undefined {
     let wav: Buffer;
     try {
+        const file = lstatSync(clipPath(home, sha));
+        if (!file.isFile() || file.size > MAX_BYTES) return undefined;
         wav = readFileSync(clipPath(home, sha));
     } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;

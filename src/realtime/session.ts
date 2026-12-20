@@ -234,7 +234,7 @@ export class RealtimeSessions {
 
     constructor(
         home: string,
-        private readonly trace: RealtimeTrace
+        private readonly traceFor: (deviceId: string) => RealtimeTrace
     ) {
         this.home = resolve(home);
     }
@@ -291,7 +291,7 @@ export class RealtimeSessions {
 
     private async status({ deviceId, signal }: GatewayRequestContext) {
         const [engine, profile] = await Promise.all([
-            probeEngine(signal).catch(() => {
+            probeEngine(this.home, signal).catch(() => {
                 throw unavailable();
             }),
             this.loadProfile(signal).catch(() => {
@@ -325,18 +325,18 @@ export class RealtimeSessions {
                 throw new GatewayError(409, 'Realtime busy');
             lane.end('stop');
         }
-        const session = new RealtimeSession(this, deviceId, this.trace);
+        const session = new RealtimeSession(this, deviceId, this.traceFor(deviceId));
         lane = session;
         const fence = () => session.end('stop');
         signal.addEventListener('abort', fence, { once: true });
         try {
             if (signal.aborted) throw new EngineFailure('closed');
-            const engine = await probeEngine(session.signal);
+            const engine = await probeEngine(this.home, session.signal);
             if (!engine.ready) throw new EngineFailure('failure');
             const profile = await this.loadProfile(session.signal);
             if (!profile) throw new EngineFailure('failure');
             const reference = validReference(profile.reference, engine.maxReferenceBytes);
-            const engineLane = new EngineLane();
+            const engineLane = new EngineLane(this.home);
             session.attach(engineLane);
             await engineLane.start(
                 {

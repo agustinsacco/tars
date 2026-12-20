@@ -10,6 +10,8 @@ import type { AudioPrefs, Mode } from './voice';
 export const sections = {
     persona: 'How I respond',
     sound: 'Voice & touch',
+    realtime: 'Realtime Lab',
+    haru: 'Haru voice',
     pulse: 'Pulse & delivery',
     models: 'Models & plans',
     memory: 'Memory',
@@ -53,6 +55,22 @@ export function SettingsView({
                     detail="Tap to talk"
                     onClick={() => open('sound')}
                 />
+                {!privateMode && (
+                    <Row
+                        icon="wave"
+                        title={sections.realtime}
+                        detail="Experimental · Live conversation"
+                        onClick={() => open('realtime')}
+                    />
+                )}
+                {!privateMode && (
+                    <Row
+                        icon="mic"
+                        title={sections.haru}
+                        detail="Tone, accent and reference clip"
+                        onClick={() => open('haru')}
+                    />
+                )}
                 <Row
                     icon="pulse"
                     title={sections.pulse}

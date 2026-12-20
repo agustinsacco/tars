@@ -2,13 +2,12 @@
  * Client for the local duplex engine, contract v0 (docs/DUPLEX-ENGINE.md in
  * jsaigou/radiance-strix@3eafc2440bb0794ab62c48ebe47116bd95ea5c49).
  *
- * The endpoint is fixed to loopback and never derived from configuration or requests. No engine
+ * The endpoint is fixed to the owner-only socket and never derived from configuration or requests. No engine
  * key is read or sent: an engine that requires one is reported as incompatible. Nothing here
  * logs; callers get typed failures without engine messages, card text or audio.
  */
 
-const ENGINE_INFO_URL = 'http://127.0.0.1:17851/duplex/v1/info';
-const ENGINE_SESSION_URL = 'ws://127.0.0.1:17851/duplex/v1/session';
+import { engineInfo, engineSocket } from './transport.js';
 /** The Haru architecture plugin registers its duplex tenant under this name (arch/haru/haru.cpp). */
 const HARU_TENANT = 'haru';
 
@@ -64,14 +63,10 @@ async function readBounded(response: Response, limit: number): Promise<string | 
 }
 
 /** Reads `/duplex/v1/info` and accepts only a ready contract "0" engine with a Haru text tenant. */
-export async function probeEngine(signal: AbortSignal): Promise<EngineProbe> {
+export async function probeEngine(home: string, signal: AbortSignal): Promise<EngineProbe> {
     let response: Response;
     try {
-        response = await fetch(ENGINE_INFO_URL, {
-            redirect: 'error',
-            headers: { accept: 'application/json' },
-            signal: AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)])
-        });
+        response = await engineInfo(home, AbortSignal.any([signal, AbortSignal.timeout(PROBE_MS)]));
     } catch {
         signal.throwIfAborted();
         return { ready: false, reason: 'offline' };
@@ -182,7 +177,7 @@ interface Waiter {
  * Any protocol violation, engine error or close is fatal and reported once via `onEnd`.
  */
 export class EngineLane {
-    private readonly socket: WebSocket;
+    private readonly socket: ReturnType<typeof engineSocket>;
     private readonly text = new TextDecoder('utf-8');
     private waiter?: Waiter;
     private opened = false;
@@ -191,8 +186,8 @@ export class EngineLane {
     /** Unsolicited lane endings (engine error or drop); not called for {@link close}. */
     onEnd?: (kind: Exclude<EngineFailureKind, 'closed'>) => void;
 
-    constructor() {
-        this.socket = new globalThis.WebSocket(ENGINE_SESSION_URL);
+    constructor(home: string) {
+        this.socket = engineSocket(home);
         this.socket.binaryType = 'arraybuffer';
         this.socket.addEventListener('open', () => {
             this.opened = true;

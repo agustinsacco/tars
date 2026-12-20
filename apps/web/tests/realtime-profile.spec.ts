@@ -125,7 +125,7 @@ async function openProfile(page: Page, start: Partial<RealtimeProfileView> = {})
     });
     await page.goto('/');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByText('Voice & touch').click();
+    await page.getByText('Haru voice', { exact: true }).click();
     const region = page.getByRole('region', { name: 'Haru voice' });
     await expect(region.getByRole('status')).toContainText(/Natural tone|natural|tone/);
     return {

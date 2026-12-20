@@ -12,7 +12,7 @@ export interface Attachment {
     data: string;
 }
 
-/** Source-device only, transient. Never persist tool arguments, output or timing for private turns. */
+/** Source-device API plus bounded host diagnostics. Never persist tool arguments, output or timing for private turns. */
 export interface CoreMetrics {
     mode: 'voice' | 'text';
     elapsedMs: number;

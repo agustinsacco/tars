@@ -41,9 +41,46 @@ program.command('stop').description('Stop the assistant supervisor').action(stop
 
 program
     .command('voice [args...]')
-    .description('Manage local speech: status, setup [--yes], start, stop, restart, test, studio')
+    .description(
+        'Manage local speech: status, setup [--yes], start, stop, restart, test, studio, realtime'
+    )
     .allowUnknownOption()
     .action(async (args: string[]) => {
+        if (args[0] === 'realtime') {
+            const setup = args[1] === 'install' && args[2] === '--yes' && args.length === 3;
+            if (!setup && (args.length !== 2 || !['run', 'status'].includes(args[1])))
+                throw Error(
+                    'Use tars voice realtime status | install --yes | run. Install downloads ~10 GiB of third-party code and weights and compiles local GPU software.'
+                );
+            const home = getTarsHome();
+            if (args[1] === 'status') {
+                const { probeEngine } = await import('../realtime/engine.js');
+                console.log(JSON.stringify(await probeEngine(home, AbortSignal.timeout(3000))));
+                return;
+            }
+            const { spawn } = await import('node:child_process');
+            const { fileURLToPath } = await import('node:url');
+            const { userInfo } = await import('node:os');
+            const script = fileURLToPath(
+                new URL(
+                    setup ? '../../services/voice/haru_install.py' : '../../services/voice/haru.py',
+                    import.meta.url
+                )
+            );
+            const child = spawn(
+                '/usr/bin/python3',
+                ['-I', '-B', script, ...(setup ? ['--yes'] : ['run', home])],
+                {
+                    stdio: ['ignore', 'inherit', 'inherit'],
+                    env: { HOME: userInfo().homedir, PATH: '/usr/bin:/bin' }
+                }
+            );
+            process.exitCode = await new Promise<number>((resolve, reject) => {
+                child.once('error', reject);
+                child.once('exit', (code) => resolve(code ?? 1));
+            });
+            return;
+        }
         if (args[0] === 'studio') {
             const { runStudioCli } = await import('../voice/studio.js');
             process.exitCode = await runStudioCli(getTarsHome(), args.slice(1));

@@ -278,6 +278,24 @@ export function RealtimeLab({ api }: { api: Client }) {
                     </h3>
                     <small dir="auto">{request.text}</small>
                     <div role="status">{coreReceipt(request, result, turn.error)}</div>
+                    {live && result?.state === 'done' && result.text && (
+                        <>
+                            <button
+                                className="soft"
+                                onClick={() =>
+                                    audio.reading
+                                        ? session.current?.stopReading()
+                                        : void session.current?.readAnswer(result.text)
+                                }
+                            >
+                                {audio.reading ? 'Stop reading' : 'Read Core reply aloud'}
+                            </button>
+                            {audio.reading && <small>Core speaking · Lab input paused</small>}
+                            {audio.readError && (
+                                <small role="alert">Could not read the reply aloud.</small>
+                            )}
+                        </>
+                    )}
                     {pending && (
                         <>
                             <small>
