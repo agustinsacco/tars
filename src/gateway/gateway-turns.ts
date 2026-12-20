@@ -390,10 +390,11 @@ export class GatewayTurns {
     private progress(live: PendingTurn): LiveTurn {
         return {
             attachments: live.attachments,
-            complete: (metrics) => {
-                if (!live.isPrivate && live.state === 'running' && !live.cause)
-                    live.metrics = metrics;
-            },
+            ...(!live.isPrivate && {
+                complete: (metrics: CoreMetrics) => {
+                    if (live.state === 'running' && !live.cause) live.metrics = metrics;
+                }
+            }),
             update: ({ delta, activity, reset }) => {
                 if (live.state !== 'running' || live.cause) return;
                 if (reset) live.partial = undefined;

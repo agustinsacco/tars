@@ -497,7 +497,20 @@ describe('TarsEngine', () => {
             const compactingEngine = new TarsEngine(mockTarsConfig, undefined, modelSource);
             const history = [user('<state_snapshot>old</state_snapshot>'), ...longToolChain(36)];
             let saved: AgentMessage[] = [];
-            Reflect.set(compactingEngine, 'loadHistory', vi.fn().mockResolvedValue(history));
+            const original = Buffer.from(JSON.stringify(history));
+            Reflect.set(
+                compactingEngine,
+                'readHistorySource',
+                vi.fn().mockResolvedValue({ history, original, filePath: '/mock/history' })
+            );
+            Object.defineProperty(fs, 'promises', {
+                configurable: true,
+                value: { readFile: vi.fn().mockResolvedValue(original) }
+            });
+            const archive = await import('../../supervisor/session-compaction.js');
+            const snapshot = vi
+                .spyOn(archive, 'archiveCompactionHistory')
+                .mockResolvedValue(undefined);
             Reflect.set(
                 compactingEngine,
                 'saveHistory',
@@ -511,6 +524,7 @@ describe('TarsEngine', () => {
             const compressed = await compactingEngine.compressSession(true, 'session-123');
 
             // ASSERT
+            snapshot.mockRestore();
             expect(compressed).toBe(true);
             expect(saved.length).toBeLessThan(history.length);
             expect(unpaired(saved)).toEqual([]);
