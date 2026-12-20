@@ -472,6 +472,7 @@ export class Supervisor extends EventEmitter {
                             ...engineOptions,
                             ephemeral: true,
                             modelRole: 'background',
+                            recallWorkspace: false,
                             signal: AbortSignal.any([run.controller.signal, deadline])
                         }
                     );

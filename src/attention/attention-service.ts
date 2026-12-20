@@ -98,7 +98,8 @@ export async function handleAttention(
     home: string,
     method: string,
     pathname: string,
-    body: unknown
+    body: unknown,
+    speech?: { turnId: string; signal: AbortSignal }
 ): Promise<unknown> {
     const now = new Date();
     const tasks = new TaskFileStore(path.join(home, 'data', 'tasks.json'));
@@ -135,7 +136,7 @@ export async function handleAttention(
                 throw new Error('Choose a future reminder time');
             const task: Task = {
                 ...input,
-                id: randomUUID(),
+                id: speech ? 'turn-' + speech.turnId : randomUUID(),
                 kind: input.kind ?? 'reminder',
                 zone,
                 source: 'user',
@@ -145,6 +146,7 @@ export async function handleAttention(
                 createdAt: now.toISOString(),
                 updatedAt: now.toISOString()
             };
+            if (speech) return calendarTask(await tasks.addSpokenReminder(task, speech.signal));
             await tasks.addTask(task);
             return calendarTask(task);
         }

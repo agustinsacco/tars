@@ -1015,7 +1015,8 @@ export class TarsEngine extends EventEmitter {
                 throw new RunCancelledError();
             }
             const errorMessage = DLPService.scrub(getErrorMessage(error));
-            logger.error(`❌ Pi Agent execution error: ${errorMessage}`);
+            if (options.ephemeral) logger.error('Ephemeral model request failed');
+            else logger.error(`❌ Pi Agent execution error: ${errorMessage}`);
 
             // Extract context size from error message if available
             const contextSizeMatch = errorMessage.match(/request \((\d{1,}) tokens\)/);

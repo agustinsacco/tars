@@ -8,7 +8,12 @@
  *   other persistent store, and must not be logged with their text.
  * - Rejecting marks the turn failed with a generic notice; the error goes to `log`, not clients.
  */
-export type GatewayRun = (text: string, signal: AbortSignal, isPrivate: boolean) => Promise<string>;
+export type GatewayRun = (
+    text: string,
+    signal: AbortSignal,
+    isPrivate: boolean,
+    effect?: { turnId: string; committed: () => void }
+) => Promise<string>;
 
 /** Request metadata for {@link GatewayHandle}. The gateway has already authenticated the device. */
 export interface GatewayRequestContext {

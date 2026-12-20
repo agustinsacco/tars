@@ -93,6 +93,8 @@ describe('companion over a paired HTTP session', () => {
             { title: 'call the supplier', kind: 'reminder', enabled: true }
         ]);
         expect((await api('history')).messages).toHaveLength(2);
+        await turn('Remind me in 10 minutes to call the supplier.');
+        expect((await api('calendar')).tasks).toHaveLength(1);
         expect(runCompanion).not.toHaveBeenCalled();
         revokeGatewayDevice(home, deviceId);
         await api('history', undefined, 'GET', 401);

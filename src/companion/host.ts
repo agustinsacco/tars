@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import logger from '../utils/logger.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -121,7 +122,7 @@ async function requestedContext(home: string, text: string, signal: AbortSignal)
 }
 
 export function companionTurn({ home, supervisor }: HostOptions): GatewayRun {
-    return async (text, signal, isPrivate) => {
+    return async (text, signal, isPrivate, effect) => {
         signal.throwIfAborted();
         if (isPrivate)
             return supervisor.runCompanion(
@@ -151,7 +152,14 @@ export function companionTurn({ home, supervisor }: HostOptions): GatewayRun {
                 },
                 async schedule(item, s) {
                     s.throwIfAborted();
-                    await handleAttention(home, 'POST', '/v2/calendar', item);
+                    await handleAttention(
+                        home,
+                        'POST',
+                        '/v2/calendar',
+                        item,
+                        effect ? { turnId: effect.turnId, signal: s } : undefined
+                    );
+                    effect?.committed();
                 }
             },
             signal
@@ -166,6 +174,7 @@ export function companionTurn({ home, supervisor }: HostOptions): GatewayRun {
                 kind: 'fact',
                 value: memory[1]
             });
+            effect?.committed();
             return created ? 'Saved to Memory.' : 'That’s already in Memory.';
         }
         const evidence = await requestedContext(home, text, signal);
@@ -286,6 +295,7 @@ export async function startCompanion(options: HostOptions) {
         port: network.port,
         allowedHosts: [new URL(network.origin).hostname],
         maxAudioBytes: VOICE_INPUT_WAV_MAX_BYTES,
+        log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
         run: companionTurn(options),
         handle: companionRoutes(options),
         onCommitted: (id, text, reply) => {

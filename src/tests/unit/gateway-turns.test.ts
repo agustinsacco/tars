@@ -144,6 +144,24 @@ describe('GatewayTurns', () => {
         ).toBe(413);
     });
 
+    it('preserves a receipt if a cancellation arrives after the reminder committed', async () => {
+        let written = false;
+        const { turns, phone } = setup(async (_text, signal, _private, effect) => {
+            effect!.committed();
+            written = true;
+            await new Promise<void>((resolve) =>
+                signal.addEventListener('abort', () => resolve(), { once: true })
+            );
+            return 'Reminder scheduled';
+        });
+        turns.submit(phone, { id: 'turn-committed', text: 'Remind me in ten minutes' });
+        await until(() => written);
+        expect(await turns.cancel(phone, 'turn-committed')).toMatchObject({
+            state: 'done',
+            text: 'Reminder scheduled'
+        });
+    });
+
     it('cancels queued turns without running them and aborts running ones', async () => {
         const { run, calls } = controllableRun(true);
         const { turns, store, phone, laptop } = setup(run);

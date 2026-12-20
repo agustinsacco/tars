@@ -88,6 +88,7 @@ describe('Supervisor', () => {
                 allowMemoryWrites: false,
                 allowNotifications: false,
                 allowedToolNames: ['web_search', 'fetch_page'],
+                recallWorkspace: false,
                 ephemeral: true,
                 modelRole: 'background',
                 signal: expect.any(AbortSignal)
@@ -107,6 +108,7 @@ describe('Supervisor', () => {
                 allowMemoryWrites: false,
                 allowNotifications: true,
                 allowedToolNames: ['web_search', 'fetch_page', 'send_notification'],
+                recallWorkspace: false,
                 ephemeral: true,
                 modelRole: 'background',
                 signal: expect.any(AbortSignal)

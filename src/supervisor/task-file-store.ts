@@ -119,6 +119,26 @@ export class TaskFileStore {
         });
     }
 
+    /** Coalesce near-simultaneous speech retries under the same lock as calendar edits. */
+    public async addSpokenReminder(task: Task, signal: AbortSignal): Promise<Task> {
+        return this.mutate(async (tasks) => {
+            signal.throwIfAborted();
+            const existing = tasks.find(
+                (t) =>
+                    t.id === task.id ||
+                    (t.enabled &&
+                        t.kind === 'reminder' &&
+                        t.mode === 'notify' &&
+                        t.title === task.title &&
+                        Math.abs(Date.parse(t.nextRun) - Date.parse(task.nextRun)) < 30000 &&
+                        Math.abs(Date.parse(t.createdAt) - Date.parse(task.createdAt)) < 30000)
+            );
+            if (existing) return existing;
+            await this.saveTasks(TasksSchema.parse([...tasks, task]));
+            return task;
+        });
+    }
+
     public async deleteTask(id: string): Promise<boolean> {
         return this.mutate(async (tasks) => {
             const remaining = tasks.filter((task) => task.id !== id);

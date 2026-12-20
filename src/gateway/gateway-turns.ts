@@ -27,6 +27,7 @@ interface LiveTurn {
     result: string;
     controller?: AbortController;
     cause?: AbortCause;
+    committed?: boolean;
     settled?: Promise<void>;
     purgeTimer?: NodeJS.Timeout;
 }
@@ -98,7 +99,10 @@ export class GatewayTurns {
         if (!text) throw new GatewayError(400, 'Turn text is empty');
         if (text.length > MAX_TURN_TEXT_CHARS) throw new GatewayError(413, 'Turn text is too long');
         const isPrivate = input.private === true;
-        const requestMac = hmacHex(this.macKey, JSON.stringify([deviceId, isPrivate, text]));
+        const requestMac = hmacHex(
+            this.macKey,
+            JSON.stringify([deviceId, isPrivate, isPrivate ? input.id : text])
+        );
         const existing = this.store.findTurn(input.id);
         if (existing) {
             if (existing.requestMac !== requestMac)
@@ -185,7 +189,7 @@ export class GatewayTurns {
             else this.finish(live, 'cancelled', '');
             return;
         }
-        if (live.state === 'running' && !live.cause) {
+        if (live.state === 'running' && (!live.cause || cause === 'revoked')) {
             live.cause = cause;
             live.controller?.abort(new Error(`Turn ${cause}`));
         }
@@ -216,9 +220,23 @@ export class GatewayTurns {
         timer.unref?.();
         try {
             const reply = await Promise.resolve().then(() =>
-                this.run(live.text, controller.signal, live.isPrivate)
+                this.run(
+                    live.text,
+                    controller.signal,
+                    live.isPrivate,
+                    live.isPrivate
+                        ? undefined
+                        : {
+                              turnId: live.id,
+                              committed: () => {
+                                  live.committed = true;
+                              }
+                          }
+                )
             );
-            if (live.cause) this.finishAborted(live);
+            // Discard late model output, never a receipt for an already committed effect.
+            if (live.cause && (!live.committed || live.cause === 'revoked'))
+                this.finishAborted(live);
             else if (typeof reply !== 'string') {
                 this.options.onError?.(
                     live.id,
