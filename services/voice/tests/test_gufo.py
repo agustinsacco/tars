@@ -180,6 +180,22 @@ class GufoTests(unittest.TestCase):
         self.assertIsNone(status['active'])
         self.assertEqual(status['message'], gufo.ERRORS['start'])
 
+    def test_unload_remains_available_when_gpu_access_is_lost(self):
+        self.runtime.private(True)
+        self.runtime.cid.write_text(self.cid)
+        self.gpu.return_value = None
+        self.podman.return_value.returncode = 0
+        self.podman.return_value.stdout = json.dumps([self.info])
+        with patch('gufo.os.getuid', return_value=os.getuid() or 1234), patch.object(self.runtime, 'private'):
+            state = self.runtime.dispatch('status')
+            self.assertFalse(state['supported'])
+            self.assertTrue(state['canUnload'])
+            self.assertIsNone(state['active'])
+            self.assertTrue(self.runtime.dispatch('load', 'piper')['busy'])
+            with patch.object(self.runtime, 'stop') as stop:
+                self.runtime.work('load', 'piper')
+                stop.assert_called_once_with(self.cid)
+
     def test_unrelated_containers_cannot_be_stopped_or_advertised(self):
         self.runtime.dispatch('load', 'piper')
         self.runtime.cid.write_text(self.cid)

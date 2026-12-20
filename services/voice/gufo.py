@@ -255,9 +255,11 @@ class Gufo:
         result = dict(supported=False, installed=[], active=None, busy=False, message='',
                       failed=False, availableMiB=available_mib())
         try:
+            result['canUnload'] = bool(os.getuid() and self.cid.exists())
             result['supported'] = bool(render_device())
             # An operator can still release our container if access to the GPU went away.
-            if not result['supported'] and not (action == 'load' and engine == 'piper' and os.getuid() and self.cid.exists()):
+            recovery = result['canUnload'] and (action == 'status' or (action == 'load' and engine == 'piper'))
+            if not result['supported'] and not recovery:
                 return dict(result, message='GPU voices need Linux x86-64, accessible AMD gfx1151 and rootless Podman/crun.')
             self.private(action != 'status')
             installed = [key for key in MODELS if present(self.root / key, key)]
@@ -287,7 +289,7 @@ class Gufo:
                 if result['busy']:
                     return dict(result, message=PROGRESS.get(step, PROGRESS['queued']))
                 current = self.container()
-                if current and current[2] and ready(current[2], current[1]):
+                if result['supported'] and current and current[2] and ready(current[2], current[1]):
                     result['active'] = current[1]
                 if step in PROGRESS:
                     raise Failure('interrupted')

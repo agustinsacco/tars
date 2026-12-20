@@ -172,7 +172,11 @@ export class Client {
         const audio = body instanceof Blob;
         if (body !== undefined)
             headers.set('Content-Type', audio ? 'audio/wav' : 'application/json');
-        const timeout = AbortSignal.timeout(path.startsWith('voice/') ? 90000 : 15000);
+        // Let the gateway's 15-second packet deadline settle before attempting Piper.
+        const speechRead = path === 'studio/stream' || path === 'studio/next';
+        const timeout = AbortSignal.timeout(
+            path.startsWith('voice/') ? 90000 : speechRead ? 22000 : 15000
+        );
         let response: Response;
         try {
             response = await fetch(`/v2/${path}`, {
@@ -187,6 +191,7 @@ export class Client {
             });
         } catch (error) {
             if (signal?.aborted) throw error;
+            if (speechRead && timeout.aborted) throw new ApiError('Speech timed out.', 504);
             this.offline();
             throw new ApiError('Could not reach the host. Check your private connection.', 0);
         }

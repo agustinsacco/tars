@@ -92,6 +92,16 @@ describe('local voice providers', () => {
         await new VoiceStudio(home, registry).restore();
         expect(state.active).toBeNull();
     });
+    it('unloads a managed runtime even when it can no longer synthesize', async () => {
+        const { studio, state, manage, home, signal } = setup();
+        Object.assign(state, { supported: false, canUnload: true, failed: true });
+        expect((await studio.status()).runtime.canUnload).toBe(true);
+        manage
+            .mockResolvedValueOnce({ ...state })
+            .mockResolvedValueOnce({ ...state, failed: false, busy: true });
+        await studio.command('load', { engine: 'piper' }, signal);
+        expect(manage).toHaveBeenCalledWith(home, 'load', 'piper');
+    });
     it('rejects model injection, unsupported controls, missing consent and unloaded models', async () => {
         const { studio, signal, profile, manage, fake } = setup();
         expect(() => new SpeechRegistry([fake, fake])).toThrow();

@@ -32,6 +32,7 @@ async function openStudio(page: Page, profile = piper) {
     const writes: { path: string; body: unknown }[] = [];
     const runtime = {
         supported: true,
+        canUnload: false,
         installed: ['sketch'],
         active: 'sketch' as string | null,
         busy: false,
@@ -226,6 +227,14 @@ test('studio stops preview on request, audio interruption and close; releases na
     }
     await expect.poll(focus).toEqual([true, false, true, false, true, false, true, false]);
     expect(writes.some((w) => w.path === 'studio/profile')).toBe(false);
+});
+
+test('studio offers recovery even after GPU access is lost', async ({ page }) => {
+    const { button, runtime, writes } = await openStudio(page);
+    Object.assign(runtime, { supported: false, active: null, failed: true, canUnload: true });
+    await button('Refresh studio status').click();
+    await button('Unload GPU voice').click();
+    await expect.poll(() => writes).toEqual([{ path: 'studio/load', body: { engine: 'piper' } }]);
 });
 
 test('studio explains unavailable models and leaves Local speech usable on older hosts', async ({

@@ -327,12 +327,18 @@ async function syntheticMic(page: Page) {
     });
 }
 
-for (const scenario of ['failed start', 'complete', 'partial', 'barge-in']) {
+for (const scenario of ['failed start', 'slow start', 'complete', 'partial', 'barge-in']) {
     test(`studio dialogue: ${scenario} uses Piper only before streamed playback`, async ({
         page
     }) => {
         await syntheticMic(page);
         const mobile = scenario === 'barge-in';
+        const fallback = scenario === 'failed start' || scenario === 'slow start';
+        if (scenario === 'slow start')
+            await page.addInitScript(() => {
+                const timeout = AbortSignal.timeout.bind(AbortSignal);
+                AbortSignal.timeout = (ms) => timeout(ms === 22000 ? 150 : ms);
+            });
         if (!mobile)
             await page.addInitScript(() => localStorage.setItem('tars.audio', '{"barge":false}'));
         const { errors, speech } = await boot(page, mobile ? 'mobile' : 'web');
@@ -353,6 +359,10 @@ for (const scenario of ['failed start', 'complete', 'partial', 'barge-in']) {
             expect(request.postDataJSON()).toEqual(
                 op === 'stream' ? { text: speech.reply } : { id }
             );
+            if (op === 'stream' && scenario === 'slow start') {
+                await blocked;
+                return route.abort();
+            }
             if (op === 'stream' && scenario !== 'failed start')
                 return route.fulfill({
                     json: { id, pcm: Buffer.alloc(12000).toString('base64'), done: false }
@@ -366,9 +376,9 @@ for (const scenario of ['failed start', 'complete', 'partial', 'barge-in']) {
         await expect(page.getByText('Listening', { exact: true })).toBeVisible();
         await page.waitForTimeout(500);
         await button(page, 'Finish speaking').last().click();
-        if (scenario === 'failed start' || scenario === 'complete') {
+        if (fallback || scenario === 'complete') {
             await expect(page.getByText('Mic off · Reply')).toBeVisible();
-            const fallback = scenario === 'failed start';
+            release();
             expect(requests).toEqual(
                 fallback ? ['status', 'stream'] : ['status', 'stream', 'next']
             );

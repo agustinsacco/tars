@@ -11,6 +11,7 @@ const execute = promisify(execFile);
 const engine = z.enum(['custom', 'design']);
 const state = z.object({
     supported: z.boolean(),
+    canUnload: z.boolean().optional(),
     installed: z.array(engine),
     active: engine.nullable(),
     busy: z.boolean(),

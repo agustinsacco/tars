@@ -21,6 +21,7 @@ export interface SpeechModel {
 }
 export interface RuntimeState {
     supported: boolean;
+    canUnload?: boolean;
     installed: string[];
     active: string | null;
     busy: boolean;

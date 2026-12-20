@@ -83,7 +83,11 @@ export class VoiceStudio {
             states.find((s) => s.state.supported) ??
             states[0];
         const state = current?.state ?? unavailable;
-        const runtime = { ...state, installed: states.flatMap((s) => s.state.installed) };
+        const runtime = {
+            ...state,
+            canUnload: states.some(({ state }) => state.active || state.canUnload),
+            installed: states.flatMap((s) => s.state.installed)
+        };
         const lastTest = runtime.active
             ? benchmark.safeParse(this.read(`test-${runtime.active}.json`)).data
             : undefined;
@@ -114,10 +118,24 @@ export class VoiceStudio {
                     action === 'install' ? model.extend({ consent: z.literal(true) }) : model
                 ).parse(body);
                 if (action === 'load' && engine === 'piper') {
+                    const states = await this.states();
+                    signal.throwIfAborted();
+                    if (states.some(({ state }) => state.busy))
+                        throw new GatewayError(
+                            409,
+                            'Wait for the current voice operation to finish.'
+                        );
                     this.save('resume.json', null);
-                    for (const { provider, state } of await this.states()) {
+                    for (const { provider, state } of states) {
                         signal.throwIfAborted();
-                        if (state.active) await provider.manage(this.home, action, engine);
+                        if (state.active || state.canUnload) {
+                            const result = await provider.manage(this.home, action, engine);
+                            if (result.failed)
+                                throw new GatewayError(
+                                    409,
+                                    result.message || 'Could not unload voice.'
+                                );
+                        }
                     }
                 } else {
                     const provider = this.models.provider(engine);

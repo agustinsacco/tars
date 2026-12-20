@@ -25,6 +25,7 @@ interface StudioStatus {
     streaming: boolean;
     runtime: {
         supported: boolean;
+        canUnload?: boolean;
         installed: string[];
         active: string | null;
         busy: boolean;
@@ -268,14 +269,18 @@ function StudioPanel({
             )}
             {piper ? (
                 <>
-                    {runtime.active && (
+                    {(runtime.active || runtime.canUnload) && (
                         <button
                             type="button"
                             className="soft"
                             disabled={busy}
                             onClick={() => change.mutate('load')}
                         >
-                            {pending === 'load' ? 'Unloading…' : `Unload ${name(runtime.active)}`}
+                            {pending === 'load'
+                                ? 'Unloading…'
+                                : runtime.active
+                                  ? `Unload ${name(runtime.active)}`
+                                  : 'Unload GPU voice'}
                         </button>
                     )}
                     {dirty && save}
