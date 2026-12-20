@@ -32,6 +32,7 @@ export interface TrustedSession {
 }
 export type WebSession = Session | TrustedSession;
 export interface Settings {
+    recognition?: 'auto' | 'en' | 'es';
     name: string;
     tone: string;
     detail: string;

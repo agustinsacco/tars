@@ -232,16 +232,45 @@ export function Sound({
 }) {
     const { online } = useConnection(),
         file = useRef<HTMLInputElement>(null);
+    const settings = useSnapshot('settings'),
+        recognition = useWrite('settings');
+    const languages = { auto: 'Detect automatically', en: 'English', es: 'Spanish' };
     return (
         <>
             <VoiceStudio />
             <VoiceManager />
+            <div className="eyebrow">Listening · All devices</div>
+            <fieldset
+                disabled={!online || !settings.data || recognition.isPending}
+                className="recognition"
+            >
+                <Select
+                    label="Spoken language"
+                    value={languages[settings.data?.recognition ?? 'auto']}
+                    options={Object.values(languages)}
+                    onChange={(value) =>
+                        recognition.mutate({
+                            method: 'PATCH',
+                            body: {
+                                recognition: Object.keys(languages).find(
+                                    (k) => languages[k as keyof typeof languages] === value
+                                )
+                            }
+                        })
+                    }
+                />
+                <p className="sub">
+                    Choose one language for faster Whisper transcription, or use automatic detection
+                    if you switch languages. Qwen ASR detects the language automatically.
+                </p>
+                <Problem error={recognition.error} />
+            </fieldset>
             <div className="eyebrow">This device</div>
             <div className="cell">
                 <Row
                     icon="wave"
                     title="Try the voice"
-                    detail="Tap to start · Pause to send"
+                    detail="Tap once to keep talking · End voice to stop"
                     signal
                     disabled={busy || !online}
                     onClick={() => begin('dialogue')}

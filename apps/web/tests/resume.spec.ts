@@ -51,6 +51,21 @@ test('only an update-capable Android launcher receives a native update request',
     expect(events).toContainEqual({ type: 'updates' });
 });
 
+test('a tall Android screen uses native insets once and puts the mark below the header', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 412, height: 925 });
+    await launch(page, true);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Back to Talk' }).click();
+    const header = await page.locator('.appbar').boundingBox();
+    const mark = await page.getByRole('button', { name: 'Start voice conversation' }).boundingBox();
+    expect(header!.y).toBe(0);
+    expect(mark!.y - header!.height).toBeLessThan(16);
+    await expect(page.getByText('Tap for hands-free · Hold for one turn')).toBeVisible();
+    await expect(page.locator('#launch')).toBeHidden();
+});
+
 test('a slow reopen has a single branded gate, restores personal text only, and never sends it', async ({
     page
 }) => {

@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useInfiniteQuery } from '@tanstack/react-query';
-import logo from '../../../site/public/logo.png';
+import logo from './mark.webp';
 import { useConnection, type Message } from './api';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';

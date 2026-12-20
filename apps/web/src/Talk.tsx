@@ -46,11 +46,11 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
             void voice.begin(mode);
         else voice.end();
     }
-    const input = phase === 'listening' || (phase === 'speaking' && voice.prefs.barge && !test);
+    const input = stage!.mic;
     return (
         <>
             <div className="voiceTitle">
-                <span>{mode}</span>
+                <span>{mode === 'dialogue' && stage?.continuous ? 'Hands-free' : mode}</span>
                 <button className="signal" onClick={() => voice.end()}>
                     Back to Talk ↗
                 </button>
@@ -70,7 +70,9 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
                                         ? 'Local only · 30 second limit'
                                         : mode === 'dictation'
                                           ? 'Edit before sending · 30 seconds'
-                                          : 'Pause to send · 30 second limit'
+                                          : stage?.continuous
+                                            ? 'Pause to send. I’ll listen again after each reply.'
+                                            : 'Release to send · 30 second limit'
                                     : '')}
                         </p>
                     )}
@@ -156,7 +158,7 @@ export function Talk({
     };
     function hold() {
         if (!online || id) return;
-        start();
+        void voice.begin('dialogue', undefined, false);
         function release() {
             window.removeEventListener('pointerup', release);
             window.removeEventListener('pointercancel', release);
@@ -178,7 +180,7 @@ export function Talk({
                     quote={quote}
                 />
             ) : (
-                <section className="hero">
+                <section className="hero talkHome">
                     <Mark
                         tap={start}
                         hold={hold}
@@ -192,6 +194,9 @@ export function Talk({
                         Good <em>{hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'}.</em>
                     </h2>
                     <p>{privateMode ? 'Private conversation' : summary}</p>
+                    {online && !id && (
+                        <div className="talkHint">Tap for hands-free · Hold for one turn</div>
+                    )}
                     <button type="button" className="chip chatShortcut" onClick={openChat}>
                         <Icon name="talk" /> Conversation <Icon name="go" />
                     </button>

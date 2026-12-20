@@ -96,7 +96,8 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 ## Speak, dictate or type
 
 - **Talk:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
-  submits the recording. For push-to-talk, hold the mark until listening, then release to finish.
+  submits the recording. Tars listens again after each spoken reply while the app is open.
+  For a single turn, hold the mark until listening, then release to finish.
   Talk sends a final transcript directly; a recognized reminder can schedule work.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
   before pressing Send. **Settings → Voice & touch** has local mic and clip tests, not a host
@@ -106,10 +107,21 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
   capture and playback. Use **Cancel work** separately for an active host turn. Neither undoes
   an action that already completed.
 
+## Tune the response
+
+In **Settings → Voice & touch**, choose **Spoken language** to skip language detection on
+Whisper. Use **Detect automatically** if you switch languages. This setting applies to all paired
+devices. Restart the host speech service after an upgrade. Voice Studio lets you audition voices
+and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
+different with other text or a different runtime.
+
+Check **Settings → Activity** after a personal voice turn. Timings start at submission and end
+when playback starts. They include the network but exclude the initial pause and speaker delay.
+
 ## Limits and fallback
 
 Use a current browser with microphone permission and AudioWorklet support. Serve `/capture.js` as
 same-origin JavaScript. Each recording is limited to 30 seconds; synthesis accepts up to 240
-characters per request. The service processes one request at a time, in batches, not a continuous
-stream. No wake phrase, background listening or hands-free activation. If speech is busy, unavailable
+characters per request. Recognition processes one utterance at a time. Qwen synthesis can stream audio.
+There is no wake phrase, background listening or full-duplex speech model. If speech is busy, unavailable
 or denied, return to Talk and type. Check the transcript and Calendar before repeating a request.

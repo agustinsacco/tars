@@ -392,9 +392,15 @@ function Gateway({
     const opening = !hello.data && !hello.error && !(expired && mobile) && window.isSecureContext;
     useEffect(() => {
         const launch = document.getElementById('launch')!;
-        launch.hidden = false;
+        launch.hidden = mobile && !opening;
         launch.classList.toggle('out', !opening);
-        if (opening) return;
+        if (opening) {
+            const message = launch.querySelector('span');
+            if (message?.firstChild)
+                message.firstChild.textContent =
+                    mobile || session ? 'Verifying your connection…' : 'Connecting to your host…';
+            return;
+        }
         launch.setAttribute('aria-hidden', 'true');
         const done = window.setTimeout(() => {
             launch.hidden = true;
