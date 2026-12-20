@@ -32,7 +32,7 @@ def load_engine(args):
             model = Qwen3ASRModel.from_pretrained(
                 str(args.model), max_inference_batch_size=1, max_new_tokens=512, **options,
             )
-            return lambda samples: model.transcribe(audio=(samples, ASR_RATE))[0].text
+            return lambda samples, language: model.transcribe(audio=(samples, ASR_RATE))[0].text
 
         from qwen_tts import Qwen3TTSModel
         import numpy as np
@@ -65,8 +65,8 @@ def load_engine(args):
             num_workers=1, local_files_only=True,
         )
 
-        def transcribe(samples):
-            segments, _ = model.transcribe(samples, beam_size=3, vad_filter=True)
+        def transcribe(samples, language):
+            segments, _ = model.transcribe(samples, language=language, beam_size=3, vad_filter=True)
             return "".join(segment.text for segment in segments)
 
         return transcribe
@@ -115,9 +115,11 @@ def main():
         while True:
             try:
                 if args.operation == "transcribe":
-                    pcm = receive_frame(channel, MAX_SECONDS * ASR_RATE * 2)
+                    frame = receive_frame(channel, MAX_SECONDS * ASR_RATE * 2 + 1)
+                    language = {b"A": None, b"E": "en", b"S": "es"}[frame[:1]]
+                    pcm = frame[1:]
                     samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-                    text = engine(samples).strip() if samples.any() else ""
+                    text = engine(samples, language).strip() if samples.any() else ""
                     result = text.encode("utf-8")
                     if len(result) > MAX_TRANSCRIPT:
                         raise ValueError("Transcript exceeds limit")

@@ -187,6 +187,56 @@ time {
     padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
         env(safe-area-inset-left);
 }
+/* Android already applies system bars, display cutout and keyboard insets. */
+.device.nativeFrame {
+    padding: 0;
+}
+.nativeFrame .sheet {
+    padding-bottom: 24px;
+}
+.recognition {
+    border: 0;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+}
+.talkHint {
+    color: #a1a1aa;
+    font: 11px/1.6 var(--code);
+    margin-top: 12px;
+}
+@media (max-width: 699px) {
+    .device .appbar {
+        min-height: 50px;
+        padding: 4px 14px;
+    }
+    .screen .hero.talkHome,
+    .screen .hero.voicehero {
+        justify-content: flex-start;
+    }
+    .screen .hero.voicehero {
+        padding-top: 12px;
+    }
+    .screen .hero.talkHome .orb {
+        max-height: clamp(150px, 34dvh, 340px);
+    }
+    .screen .hero.voicehero .orb {
+        max-height: clamp(185px, 42dvh, 420px);
+    }
+    .screen .hero.voicehero .caption {
+        max-height: 30dvh;
+    }
+    .screen .hero.talkHome .chatShortcut {
+        margin-top: 12px;
+    }
+}
+@media (max-height: 650px) {
+    .talkHint {
+        display: none;
+    }
+}
 .screen {
     min-height: 0;
     min-width: 0;

@@ -133,6 +133,11 @@ class VoiceHandler(BaseHTTPRequestHandler):
         try:
             if transcribe:
                 payload = asr_pcm(self.request_body(MAX_INPUT_WAV, "audio/wav"))
+                # The private worker protocol carries a one-byte language selector.
+                language = self.headers.get("X-Tars-Recognition", "auto")
+                if language not in ("auto", "en", "es"):
+                    raise ValueError("Unsupported recognition language")
+                payload = {"auto": b"A", "en": b"E", "es": b"S"}[language] + payload
             else:
                 body = json.loads(self.request_body(MAX_SPEAK_JSON, "application/json").decode("utf-8"))
                 text = body.get("text") if isinstance(body, dict) else None

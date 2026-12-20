@@ -1,4 +1,4 @@
-import { type Client, native } from './api';
+import { ApiError, type Client, native } from './api';
 import { playSpeechStream } from './stream';
 import { maxSeconds, speechChunks, SpeechDetector, wav } from './wav';
 
@@ -21,6 +21,8 @@ export type Phase =
 export interface Stage {
     mode: Mode;
     phase: Phase;
+    continuous: boolean;
+    mic: boolean;
     text: string;
     analyser?: AnalyserNode;
 }
@@ -37,6 +39,7 @@ export class Voice {
     private streaming = false;
     private timer?: number;
     private frames: Float32Array[] = [];
+    private vad = new SpeechDetector();
     private stage?: Stage;
     constructor(
         private api: Client,
@@ -48,7 +51,9 @@ export class Voice {
         return this.stage;
     }
     private show(phase: Phase, text = '', analyser?: AnalyserNode) {
-        this.stage = { mode: this.stage!.mode, phase, text, analyser };
+        const { mode, continuous } = this.stage!;
+        const mic = !!this.input?.getAudioTracks()[0]?.enabled;
+        this.stage = { mode, continuous, mic, phase, text, analyser };
         this.render(this.stage);
     }
     private haptic() {
@@ -67,21 +72,32 @@ export class Voice {
             this.clip.onended = null;
             this.clip.stop();
             this.clip.disconnect();
+            this.stage?.analyser?.disconnect();
             this.clip = undefined;
         }
     }
-    private release() {
+    // Keep a single permission grant and native audio route for the whole dialogue.
+    // Disabled tracks supply silence; don't collect worklet messages between turns.
+    private pauseInput() {
         clearTimeout(this.timer);
+        if (this.node) this.node.port.onmessage = null;
+        this.input?.getAudioTracks().forEach((track) => (track.enabled = false));
+        this.frames = [];
+    }
+    private release() {
+        this.pauseInput();
         if (this.node) {
-            this.node.port.onmessage = null;
+            this.node.onprocessorerror = null;
             this.node.disconnect();
             this.node = undefined;
         }
-        this.input?.getTracks().forEach((t) => t.stop());
+        this.input?.getTracks().forEach((track) => {
+            track.onended = track.onmute = null;
+            track.stop();
+        });
         this.input = undefined;
         this.focus(false);
         this.inputMeter = undefined;
-        this.frames = [];
     }
     private reset() {
         this.epoch++;
@@ -97,6 +113,7 @@ export class Voice {
         this.render();
     }
     mute() {
+        if (!this.stage?.mic) return;
         this.reset();
         this.show('muted');
     }
@@ -113,16 +130,26 @@ export class Voice {
         meter.smoothingTimeConstant = 0.5;
         return meter;
     }
-    async begin(mode: Mode = 'dialogue', file?: File) {
+    async begin(mode: Mode = 'dialogue', file?: File, continuous = true) {
         this.reset();
+        if (document.hidden) return this.end();
         const id = this.epoch;
-        this.stage = { mode, phase: 'opening', text: '' };
+        this.stage = {
+            mode,
+            phase: 'opening',
+            continuous: mode === 'dialogue' && continuous,
+            mic: false,
+            text: ''
+        };
         this.render(this.stage);
         try {
             if (!window.AudioContext) throw Error('Audio unavailable in this browser.');
             const audio = (this.audio = new AudioContext());
             await audio.resume();
             if (id !== this.epoch) return;
+            audio.onstatechange = () => {
+                if (id === this.epoch && audio.state !== 'running') this.end();
+            };
             if (file) {
                 if (file.size > 10000000) throw Error('Choose a clip smaller than 10 MB.');
                 const decoded = await audio.decodeAudioData(await file.arrayBuffer());
@@ -135,6 +162,7 @@ export class Voice {
             if (id !== this.epoch) return;
             if (!(await this.openMic(id)) || id !== this.epoch) return;
             this.listen();
+            if (id !== this.epoch) return;
             // Probe alongside capture, never holding up an answer on an older host.
             this.streaming = false;
             if (mode === 'dialogue') {
@@ -162,53 +190,92 @@ export class Voice {
         }
         this.input = stream;
         this.focus(true);
-        stream.getAudioTracks()[0].onended = () => {
+        const track = stream.getAudioTracks()[0];
+        if (!track || track.readyState === 'ended') throw Error('Microphone disconnected.');
+        track.onended = track.onmute = () => {
             if (id === this.epoch) this.fail(Error('Microphone disconnected.'));
         };
         const source = audio.createMediaStreamSource(stream);
         this.inputMeter = this.meter();
         source.connect(this.inputMeter);
+        if (this.stage!.mode === 'mic test') return true;
         this.node = new AudioWorkletNode(audio, 'capture', {
             channelCount: 1,
             channelCountMode: 'explicit'
         });
+        this.node.onprocessorerror = () => {
+            if (id === this.epoch) this.fail(Error('Microphone capture stopped.'));
+        };
         source.connect(this.node);
         this.node.connect(audio.destination);
         return true;
     }
-    private listen(frames: Float32Array[] = []) {
+    private listen(barge = false) {
+        const test = this.stage!.mode === 'mic test';
+        if (document.hidden || (!test && !navigator.onLine)) return this.end();
         this.cut();
         this.haptic();
-        this.frames = frames;
+        if (!test) this.capture(undefined, barge);
         this.show('listening', '', this.inputMeter);
-        const test = this.stage!.mode === 'mic test';
-        const vad = new SpeechDetector();
+        if (!this.stage!.continuous) {
+            this.timer = window.setTimeout(
+                () => (test ? this.end() : void this.finish()),
+                maxSeconds * 1000
+            );
+        }
+    }
+    private capture(meter?: AnalyserNode, barge = false) {
+        const rate = this.audio!.sampleRate;
+        const output = meter && new Float32Array(meter.fftSize);
+        // Keep the initial consonant and the detector's onset when speech cuts off a reply.
+        if (!barge) {
+            this.frames = [];
+            this.vad = new SpeechDetector();
+        }
+        let samples = this.frames.reduce((n, frame) => n + frame.length, 0);
+        // Keep a short output tail in pre-roll but never let it trigger the next turn.
+        let guard = this.stage!.phase === 'speaking' && !barge ? rate * 0.16 : 0;
+        this.input!.getAudioTracks()[0].enabled = true;
         this.node!.port.onmessage = ({ data }: { data: Float32Array }) => {
-            if (test) return;
             this.frames.push(data);
-            const silence = vad.push(data, this.audio!.sampleRate);
-            if (silence && this.stage?.mode === 'dialogue') void this.finish();
+            samples += data.length;
+            if (!this.vad.speaking && (meter || this.stage!.continuous)) {
+                // Silence is not an utterance. Bound idle memory and start the 30s limit at speech.
+                while (samples > rate * 0.32) samples -= this.frames.shift()!.length;
+            }
+            if (guard > 0) {
+                guard -= data.length;
+                return;
+            }
+            if (meter && output) meter.getFloatTimeDomainData(output);
+            const endpoint = this.vad.push(data, rate, output);
+            if (meter) {
+                if (this.vad.speaking) this.listen(true);
+            } else if ((endpoint && this.stage!.continuous) || samples >= maxSeconds * rate) {
+                void this.finish();
+            }
         };
-        this.timer = window.setTimeout(
-            () => (test ? this.end() : void this.finish()),
-            maxSeconds * 1000
-        );
     }
     interrupt() {
-        if (this.input) this.listen();
-        else void this.begin();
+        if (this.stage?.mode !== 'dialogue') return;
+        if (this.stage.phase === 'speaking' || this.stage.phase === 'preparing') this.listen();
     }
     async finish() {
         if (this.stage?.phase !== 'listening' || this.stage.mode === 'mic test') return;
+        if (document.hidden || !navigator.onLine) return this.end();
         const id = this.epoch,
             rate = this.audio!.sampleRate;
+        if (this.stage.continuous && !this.vad.speaking)
+            return this.fail(Error('No speech detected. Try again or type instead.'));
         const samples = new Float32Array(this.frames.reduce((n, f) => n + f.length, 0));
         let i = 0;
         for (const f of this.frames) {
             samples.set(f, i);
             i += f.length;
         }
-        this.release();
+        const dictate = this.stage.mode === 'dictation';
+        if (dictate) this.release();
+        else this.pauseInput();
         this.haptic();
         this.show('transcribing');
         try {
@@ -220,8 +287,8 @@ export class Voice {
                 this.abort.signal
             );
             if (id !== this.epoch) return;
+            if (document.hidden || !navigator.onLine) return this.end();
             if (!text.trim()) throw Error('No speech detected. Try again or type instead.');
-            const dictate = this.stage.mode === 'dictation';
             if (dictate) this.end();
             else this.show('checking', text);
             this.transcript(text, dictate);
@@ -235,18 +302,10 @@ export class Voice {
         if (!chunks.length) return this.end();
         void this.speak(text, chunks, 0);
     }
-    private async listenForBargeIn(id: number) {
-        if (!this.prefs.barge || !(await this.openMic(id)) || id !== this.epoch) return;
-        const audio = this.audio!,
-            node = this.node!;
-        const recent: Float32Array[] = [],
-            vad = new SpeechDetector();
-        node.port.onmessage = ({ data }: { data: Float32Array }) => {
-            recent.push(data);
-            if (recent.length > 15) recent.shift();
-            vad.push(data, audio.sampleRate);
-            if (vad.speaking) this.listen(recent);
-        };
+    private speaking(text: string, meter: AnalyserNode) {
+        if (this.stage!.continuous && this.prefs.barge) this.capture(meter);
+        this.focus(true);
+        this.show('speaking', text, meter);
     }
     private async speak(reply: string, chunks: string[], index: number) {
         const text = chunks[index];
@@ -255,8 +314,10 @@ export class Voice {
             signal = this.abort.signal;
         const ended = () => {
             if (id !== this.epoch || signal.aborted) return;
-            this.release();
-            if (index + 1 < chunks.length) void this.speak(reply, chunks, index + 1);
+            if (index + 1 < chunks.length) {
+                this.pauseInput();
+                void this.speak(reply, chunks, index + 1);
+            } else if (this.stage!.continuous) this.listen();
             else {
                 this.reset();
                 this.show('reply', reply);
@@ -270,18 +331,20 @@ export class Voice {
                     await playSpeechStream(this.api, text, signal, this.audio!, {
                         meter,
                         speed: parseFloat(this.prefs.speed),
-                        ready: async () => {
+                        ready: () => {
                             started = true;
-                            await this.listenForBargeIn(id);
-                            signal.throwIfAborted();
-                            this.focus(true);
-                            this.show('speaking', text, meter);
+                            this.speaking(text, meter);
                         }
                     });
                     return ended();
                 } catch (error) {
                     // Piper may replace a failed start, never replay a partially spoken phrase.
-                    if (started || signal.aborted) throw error;
+                    if (
+                        started ||
+                        signal.aborted ||
+                        (error instanceof ApiError && error.status === 401)
+                    )
+                        throw error;
                     this.streaming = false;
                 }
             }
@@ -293,8 +356,6 @@ export class Voice {
             );
             if (signal.aborted) return;
             const buffer = await this.audio!.decodeAudioData(bytes);
-            if (signal.aborted) return;
-            await this.listenForBargeIn(id);
             if (!signal.aborted) this.play(buffer, text, ended);
         } catch (error) {
             if (id === this.epoch && !signal.aborted)
@@ -316,12 +377,12 @@ export class Voice {
         meter.connect(audio.destination);
         clip.onended = () => {
             clip.disconnect();
+            meter.disconnect();
             this.clip = undefined;
             if (ended) ended();
             else this.end();
         };
-        this.focus(true);
+        this.speaking(text, meter);
         clip.start(0, 0, test ? Math.min(45, buffer.duration) : buffer.duration);
-        this.show('speaking', text, meter);
     }
 }

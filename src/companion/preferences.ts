@@ -40,6 +40,7 @@ const Profile = z.strictObject({
         .regex(/^[\p{L}\p{M}\p{N} .’'-]+$/u),
     tone: z.enum(['Dry', 'Off', 'Playful']),
     detail: z.enum(['Short', 'Balanced', 'Detailed']),
+    recognition: z.enum(['auto', 'en', 'es']).optional(),
     quiet: z.boolean()
 });
 export type Profile = z.infer<typeof Profile>;

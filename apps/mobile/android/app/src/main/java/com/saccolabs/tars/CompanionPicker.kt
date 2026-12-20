@@ -57,9 +57,9 @@ internal class CompanionPicker private constructor(
         }
     }
 
-    fun permissionResult() {
+    fun permissionResult(granted: Boolean) {
         if (phase != Phase.PERMISSION) return
-        if (activity.checkSelfPermission(Manifest.permission.CAMERA) == PERMISSION_GRANTED) phase = Phase.LAUNCH
+        if (granted && activity.checkSelfPermission(Manifest.permission.CAMERA) == PERMISSION_GRANTED) phase = Phase.LAUNCH
         else cancel()
     }
 
@@ -178,10 +178,10 @@ internal class CompanionPicker private constructor(
         phase = Phase.DONE
         val result = callback
         callback = null
-        result?.onReceiveValue(published.toTypedArray())
+        runCatching { result?.onReceiveValue(published.toTypedArray()) }.onFailure { cancel() }
     }
 
-    fun cancel() {
+    fun cancel(rendererGone: Boolean = false) {
         cancellation.cancel()
         revokeCamera()
         published.forEach(PickerProvider::discard)
@@ -190,6 +190,6 @@ internal class CompanionPicker private constructor(
         phase = Phase.DONE
         val result = callback
         callback = null
-        result?.onReceiveValue(null)
+        if (!rendererGone) runCatching { result?.onReceiveValue(null) }
     }
 }

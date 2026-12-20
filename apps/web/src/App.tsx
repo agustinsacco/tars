@@ -13,6 +13,7 @@ import {
 import { Calendar } from './Calendar';
 import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
+import { useSpeechTiming } from './speech-timing';
 import { Talk } from './Talk';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
@@ -54,6 +55,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
             trusted
         );
     }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
+    const timing = useSpeechTiming(chat.stage, privateMode);
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
         zone = settings.data?.zone || localZone;
@@ -298,6 +300,24 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         </div>
                         {!privateMode && (
                             <>
+                                {timing && (
+                                    <>
+                                        <div className="eyebrow label">
+                                            Last voice reply · This device
+                                        </div>
+                                        <div className="cell">
+                                            <Row
+                                                icon="wave"
+                                                title={`${(timing.total / 1000).toFixed(2)} s from sending audio to playback`}
+                                                detail={`Transcription ${Math.round(timing.recognition)} ms · Reply ${Math.round(timing.reply)} ms · Speech startup ${Math.round(timing.playback)} ms`}
+                                            />
+                                        </div>
+                                        <p className="sub">
+                                            Includes network time. Excludes the pause before sending
+                                            and speaker output delay.
+                                        </p>
+                                    </>
+                                )}
                                 {chat.metrics && (
                                     <>
                                         <div className="eyebrow label">
@@ -379,7 +399,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
         }
     }
     return (
-        <div className="device">
+        <div className={mobile ? 'device nativeFrame' : 'device'}>
             <aside className="sidebar">
                 <Brand />
                 {navigation}

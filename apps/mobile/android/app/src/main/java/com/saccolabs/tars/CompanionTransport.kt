@@ -5,6 +5,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ForkJoinPool
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.HttpUrl
@@ -26,11 +27,18 @@ internal class CompanionTransport(
     @Volatile private var closed = false
 
     fun close() {
+        if (closed) return
         closed = true
+        cancelRequests()
+        // Closing idle TLS sockets can perform network I/O, including during Activity teardown.
+        val pool = host.client.connectionPool
+        ForkJoinPool.commonPool().execute { pool.evictAll() }
+    }
+
+    fun cancelRequests() {
         active.clear()
         calls.values.forEach { it.cancel() }
         host.client.dispatcher.cancelAll()
-        host.client.connectionPool.evictAll()
     }
 
     // Reserve on the UI thread so abort also fences a request still waiting for a worker.
@@ -85,6 +93,7 @@ internal class CompanionTransport(
         try {
             check(!closed && active.contains(id))
             return call.execute().use { response ->
+                if (response.code == 401) throw PairingRevoked()
                 require(response.code !in 300..399)
                 val bytes = checkNotNull(response.body).readLimited(8L * 1024 * 1024)
                 if (response.code == 200 && method == "GET" && url.encodedPath == "/v2/calendar") calendar(bytes)
@@ -97,8 +106,21 @@ internal class CompanionTransport(
         }
     }
 
-    fun readReminder(resource: ReminderRead): JSONObject {
-        val call = host.client.newCall(authenticated(host.api(resource.path)).build())
+    fun verifyPairing(current: () -> Boolean) {
+        // Do not reuse idle sockets from the previous network for the pin and identity checks.
+        check(!closed && current())
+        host.client.connectionPool.evictAll()
+        check(host.hello() == session.identity)
+        check(current())
+        // Hello is public. Require an authenticated response before exposing a retained document.
+        val devices = readAuthenticated("/v2/devices").getJSONArray("devices")
+        check((0 until devices.length()).any { devices.getJSONObject(it).optBoolean("current") })
+    }
+
+    fun readReminder(resource: ReminderRead): JSONObject = readAuthenticated(resource.path)
+
+    private fun readAuthenticated(path: String): JSONObject {
+        val call = host.client.newCall(authenticated(host.api(path)).build())
         call.timeout().timeout(15, TimeUnit.SECONDS)
         check(!closed)
         return call.execute().use { response ->

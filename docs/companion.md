@@ -34,7 +34,9 @@ Use the composer to attach photos, documents or source text. The client prepares
 
 ## Speech and accounts
 
-Open **Settings → Voice & touch** or run `tars voice setup` on the host. [Local speech](../services/voice/README.md) uses Whisper and Piper. [Voice Studio](../services/voice/gufo.md) adds optional streaming Qwen synthesis on supported AMD hosts. Test, preview and save a profile before using it for conversation. Recording still uses short clips. TARS does not run an always-on microphone or a second full-duplex reasoning model.
+Open **Settings → Voice & touch** or run `tars voice setup` on the host. [Local speech](../services/voice/README.md) uses Whisper and Piper. [Voice Studio](../services/voice/gufo.md) adds optional streaming Qwen synthesis on supported AMD hosts. Test, preview and save a profile before using it for conversation. Tap the mark once for hands-free conversation. TARS listens again after replying. Hold and release for a single turn. Tap **End voice** to stop the mic and playback. Recording still uses short clips. TARS does not run an always-on microphone or a second full-duplex reasoning model.
+
+For a quicker response in one language, choose **Spoken language → English** or **Spanish**. This affects Whisper on all devices. Use **Detect automatically** to switch languages. Restart the local speech service after upgrading to apply recognition changes. Activity shows the last personal voice turn's device timings, not actual acoustic latency. A voice recipe captures settings, not a guaranteed identity or a recording.
 
 Speech and typed messages share one owner conversation. The conversational frontend passes the original transcript plus a separate suggestion for TARS Core. The transcript controls the request. Suggestions cannot authorize actions. Try “Keep your replies short”, “Set humor to dry”, “Turn on quiet mode” or “Pause my reminder to check the mail”. A preference such as “I prefer morning meetings” creates an Inbox suggestion, not an approved fact. Private turns skip these actions.
 

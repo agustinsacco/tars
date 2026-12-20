@@ -86,6 +86,23 @@ describe('handleVoice', () => {
         ]);
     });
 
+    it('passes a selected recognition language only to the local transcriber', async () => {
+        const languages: unknown[] = [];
+        await start(async (request, response) => {
+            languages.push(request.headers['x-tars-recognition']);
+            for await (const chunk of request) void chunk;
+            const result = Buffer.from('{"text":"Hello"}');
+            response.writeHead(200, {
+                'Content-Type': 'application/json',
+                'Content-Length': result.length
+            });
+            response.end(result);
+        });
+        await handleVoice(home, 'POST', transcribe, wav(), 'en');
+        await handleVoice(home, 'POST', transcribe, wav());
+        expect(languages).toEqual(['en', undefined]);
+    });
+
     it('rejects unknown operations, oversized audio, empty text and invalid Unicode before connecting', async () => {
         await expect(handleVoice(home, 'GET', speak, {})).rejects.toThrow(
             /Unknown voice operation/

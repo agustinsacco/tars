@@ -10,7 +10,7 @@ interface Playback {
     preview?: StudioProfile;
     speed?: number;
     meter?: AnalyserNode;
-    ready?: () => Promise<void>;
+    ready?: () => void | Promise<void>;
 }
 
 const rate = 24_000;
@@ -50,6 +50,8 @@ export async function playSpeechStream(
             clip.disconnect();
         }
         queued.clear();
+        meter?.disconnect();
+        meter = undefined;
         drained?.();
         if (id && !done) {
             // The playback signal may already be aborted. Do not wait on cleanup to stop audio.
@@ -99,7 +101,6 @@ export async function playSpeechStream(
     } finally {
         signal.removeEventListener('abort', stop);
         stop();
-        meter?.disconnect();
     }
 }
 

@@ -36,27 +36,38 @@ export function wav(samples: Float32Array, sampleRate: number) {
     return new Blob([buffer], { type: 'audio/wav' });
 }
 
-/** Operates on post-echo-cancellation mono frames; never uses the output envelope. */
+function rms(frame: Float32Array) {
+    let power = 0;
+    for (const n of frame) power += n * n;
+    return Math.sqrt(power / frame.length);
+}
+
+/** Only post-AEC input can trigger speech. During playback, recent output raises the
+ * threshold so delayed speaker leakage is less likely to interrupt its own reply. */
 export class SpeechDetector {
     private activeMs = 0;
     private quietMs = 0;
     private floor = 0.002;
+    private outputPeak = 0;
     speaking = false;
-    push(frame: Float32Array, rate: number) {
-        let power = 0;
-        for (const n of frame) power += n * n;
-        const rms = Math.sqrt(power / frame.length),
+    push(frame: Float32Array, rate: number, output?: Float32Array) {
+        const level = rms(frame),
             ms = (1000 * frame.length) / rate;
-        if (rms < Math.max(0.018, this.floor * 3)) {
-            this.floor += 0.08 * (rms - this.floor);
+        let threshold = Math.max(this.speaking ? 0.009 : 0.014, this.floor * 3);
+        if (output) {
+            this.outputPeak = Math.max(rms(output), this.outputPeak * Math.exp(-ms / 400));
+            threshold = Math.max(threshold, 0.04, this.outputPeak * 1.1);
+        }
+        if (level < threshold) {
+            if (!output && !this.speaking) this.floor += 0.08 * (level - this.floor);
             this.quietMs += ms;
-            if (this.quietMs > 80) this.activeMs = 0;
+            if (this.quietMs > 60) this.activeMs = 0;
         } else {
             this.activeMs += ms;
             this.quietMs = 0;
         }
-        if (this.activeMs >= 110) this.speaking = true;
-        return this.speaking && this.quietMs > 1000;
+        if (this.activeMs >= (output ? 180 : 100)) this.speaking = true;
+        return this.speaking && this.quietMs >= 480;
     }
 }
 

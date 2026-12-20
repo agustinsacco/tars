@@ -27,7 +27,7 @@ const paths = {
     edit: 'M4 20l4-1L21 6l-3-3L5 16zM14 7l3 3'
 };
 import { useEffect, useRef, type ReactNode, type ButtonHTMLAttributes } from 'react';
-import logo from '../../../site/public/logo.png';
+import logo from './mark.webp';
 
 export type SymbolName = keyof typeof paths;
 export function Icon({ name }: { name: SymbolName }) {

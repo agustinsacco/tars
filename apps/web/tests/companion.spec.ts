@@ -341,22 +341,44 @@ test('calendar reminder, pause, agent, stale review and browser handoff', async 
     expect(errors).toEqual([]);
 });
 
-async function syntheticMic(page: Page) {
-    await page.addInitScript(() => {
+async function syntheticMic(page: Page, initialGain = 1) {
+    await page.addInitScript((initialGain) => {
         const tracks: MediaStreamTrack[] = [];
         Object.assign(window, { tracks });
         Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
             value: async () => {
                 const ctx = new AudioContext(),
                     source = ctx.createOscillator(),
+                    gain = ctx.createGain(),
                     output = ctx.createMediaStreamDestination();
-                source.connect(output);
+                gain.gain.value = initialGain;
+                Object.assign(window, {
+                    pulse: (level: number, seconds: number) => {
+                        gain.gain.setValueAtTime(level, ctx.currentTime);
+                        gain.gain.setValueAtTime(0, ctx.currentTime + seconds);
+                    }
+                });
+                source.connect(gain).connect(output);
                 source.start();
                 tracks.push(...output.stream.getTracks());
                 return output.stream;
             }
         });
-    });
+    }, initialGain);
+}
+
+function pulse(page: Page, level = 0.5, duration = 0.35) {
+    return page.evaluate(
+        ([level, duration]) => (window as any).pulse(level, duration),
+        [level, duration]
+    );
+}
+function tracks(page: Page) {
+    return page.evaluate(() =>
+        ((window as any).tracks as MediaStreamTrack[]).map((t) =>
+            t.readyState === 'ended' ? 'ended' : t.enabled ? 'on' : 'off'
+        )
+    );
 }
 
 for (const scenario of ['failed start', 'slow start', 'complete', 'partial', 'barge-in']) {
@@ -409,7 +431,8 @@ for (const scenario of ['failed start', 'slow start', 'complete', 'partial', 'ba
         await page.waitForTimeout(500);
         await button(page, 'Finish speaking').last().click();
         if (fallback || scenario === 'complete') {
-            await expect(page.getByText('Mic off · Reply')).toBeVisible();
+            await expect(page.getByText('Mic on · Listening')).toBeVisible();
+            expect(await tracks(page)).toEqual(['on']);
             release();
             expect(requests).toEqual(
                 fallback ? ['status', 'stream'] : ['status', 'stream', 'next']
@@ -458,18 +481,12 @@ test('mobile native auth, real worklet capture, editable dictation, speech and b
         true,
         false,
         true,
-        false,
-        true,
         false
     ]);
     expect(
         await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)
     ).toBe(0);
-    expect(
-        await page.evaluate(() =>
-            ((window as any).tracks as MediaStreamTrack[]).map((t) => t.readyState)
-        )
-    ).toEqual(['ended', 'ended', 'ended']);
+    expect(await tracks(page)).toEqual(['ended', 'ended']);
     expect(errors).toEqual([]);
 });
 
@@ -656,12 +673,9 @@ test('native audio focus interruption releases capture, stops playback and fence
         true,
         false,
         true,
-        false,
-        true,
-        false,
-        true,
         false
     ]);
+    expect(await tracks(page)).toEqual(['ended', 'ended']);
     expect(errors).toEqual([]);
 });
 
@@ -732,5 +746,179 @@ test('PWA manifest and prompt use local icons; updates, revocation and offline l
     await page.reload();
     await expect(page.getByText('Tars is offline')).toBeVisible();
     await expect(page.locator('body')).not.toContainText('Stark');
+    expect(errors).toEqual([]);
+});
+
+test('hands-free dialogue sends two distinct utterances with one mic grant, no tap or idle uploads', async ({
+    page
+}) => {
+    await syntheticMic(page, 0);
+    await page.addInitScript(() => localStorage.setItem('tars.audio', '{"barge":false}'));
+    const { speech, writes, errors } = await boot(page);
+    speech.samples = 16000;
+    const recordings: Buffer[] = [];
+    await page.route('**/v2/voice/transcribe', async (route) => {
+        recordings.push(route.request().postDataBuffer()!);
+        await route.fulfill({ json: { text: `Question ${recordings.length}` } });
+    });
+    await button(page, 'Start voice conversation').click();
+    for (const turn of [1, 2]) {
+        await expect(page.getByText('Mic on · Listening')).toBeVisible();
+        expect(await tracks(page)).toEqual(['on']);
+        await page.waitForTimeout(800);
+        expect(recordings).toHaveLength(turn - 1);
+        await pulse(page);
+        await expect(page.getByText('Mic off · Speaking')).toBeVisible();
+        expect(await tracks(page)).toEqual(['off']);
+        expect(speech.chunks).toHaveLength(turn);
+        expect(recordings).toHaveLength(turn);
+        // Only a short pre-roll, the utterance and the end pause, not the whole wait.
+        const pcm = recordings[turn - 1].subarray(44);
+        expect(pcm.length).toBeLessThan(1.3 * 32000);
+        expect(pcm.length).toBeGreaterThan(0.8 * 32000);
+        expect(writes.at(-1)?.body.text).toBe(`Question ${turn}`);
+    }
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await button(page, 'End voice').click();
+    expect(await tracks(page)).toEqual(['ended']);
+    expect(writes).toHaveLength(2);
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
+    await expect(page.getByText(/s from sending audio to playback/)).toBeVisible();
+    await expect(
+        page.getByText(/Transcription \d+ ms · Reply \d+ ms · Speech startup/)
+    ).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
+test('playback rejects quiet echo; an interruption retains the start and endpoints without a tap', async ({
+    page
+}) => {
+    await syntheticMic(page, 0);
+    const { speech, writes, errors } = await boot(page);
+    speech.samples = 64000;
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await pulse(page);
+    await expect(page.getByText('Mic on · Speaking')).toBeVisible();
+    await pulse(page, 0.03);
+    await page.waitForTimeout(600);
+    await expect(page.getByText('Mic on · Speaking')).toBeVisible();
+    await pulse(page, 0.5, 0.24);
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await expect.poll(() => speech.chunks.length, { timeout: 2500 }).toBe(2);
+    expect(writes).toHaveLength(2);
+    expect(await tracks(page)).toEqual(['on']);
+    await button(page, 'Mute microphone').click();
+    await expect(page.getByText('Mic off · Microphone off')).toBeVisible();
+    expect(await tracks(page)).toEqual(['ended']);
+    expect(errors).toEqual([]);
+});
+
+for (const action of ['End voice', 'Cancel work', 'hidden', 'revoked']) {
+    test(`${action} during work fences a late voice reply`, async ({ page }) => {
+        await syntheticMic(page, 0);
+        const { speech, writes, errors } = await boot(page);
+        speech.reply = 'Late answer';
+        let ready = false;
+        await page.route('**/v2/turns/*', async (route) => {
+            const id = route.request().url().split('/').at(-1);
+            await route.fulfill({
+                json: { id, state: ready ? 'done' : 'running', text: speech.reply }
+            });
+        });
+        await button(page, 'Start voice conversation').click();
+        await expect(page.getByText('Mic on · Listening')).toBeVisible();
+        await pulse(page);
+        await expect(page.getByText('Mic off · TARS Core')).toBeVisible();
+        expect(await tracks(page)).toEqual(['off']);
+        if (action === 'hidden') {
+            await page.evaluate(() => {
+                Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+                document.dispatchEvent(new Event('visibilitychange'));
+                Reflect.deleteProperty(document, 'hidden');
+                document.dispatchEvent(new Event('visibilitychange'));
+            });
+        } else if (action === 'revoked') {
+            await page.evaluate(() => (window as any).tracks[0].dispatchEvent(new Event('ended')));
+            await expect(page.getByText('Mic off · Voice unavailable')).toBeVisible();
+        } else await button(page, action).last().click();
+        await expect.poll(() => tracks(page)).toEqual(['ended']);
+        ready = true;
+        if (action === 'revoked') await button(page, 'End voice').click();
+        await expect(button(page, 'Cancel work')).toHaveCount(0);
+        await expect(page.getByText(speech.reply)).toBeVisible();
+        expect(writes.filter((w) => w.path.endsWith('/cancel'))).toHaveLength(
+            action === 'Cancel work' ? 1 : 0
+        );
+        expect(speech.chunks).toHaveLength(0);
+        expect(await tracks(page)).toEqual(['ended']);
+        expect(errors).toEqual([]);
+    });
+}
+
+test('hold to talk waits for release, then closes the mic after one reply', async ({ page }) => {
+    await syntheticMic(page, 0);
+    const { speech, writes, errors } = await boot(page);
+    speech.samples = 4000;
+    await button(page, 'Start voice conversation').hover();
+    await page.mouse.down();
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await pulse(page);
+    await page.waitForTimeout(1050);
+    expect(writes).toHaveLength(0);
+    await page.mouse.up();
+    await expect(page.getByText('Mic off · Reply')).toBeVisible();
+    expect(await tracks(page)).toEqual(['ended']);
+    expect(writes).toHaveLength(1);
+    expect(errors).toEqual([]);
+});
+
+test('manual interrupt cancels pending speech and reuses the live track without a late restart', async ({
+    page
+}) => {
+    await syntheticMic(page, 0);
+    const { errors } = await boot(page);
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => (release = resolve));
+    let requested = 0;
+    await page.route('**/v2/voice/speak', async (route) => {
+        requested++;
+        await blocked;
+        await route.fulfill({ status: 503, json: { error: 'Late failure' } });
+    });
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await pulse(page);
+    await expect.poll(() => requested).toBe(1);
+    expect(await tracks(page)).toEqual(['off']);
+    const cancelled = page.waitForEvent('requestfailed', (request) =>
+        request.url().endsWith('/voice/speak')
+    );
+    await button(page, 'Interrupt').last().click();
+    release();
+    await cancelled;
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    expect(await tracks(page)).toEqual(['on']);
+    await button(page, 'End voice').click();
+    expect(await tracks(page)).toEqual(['ended']);
+    expect(errors).toEqual([]);
+});
+
+test('a revoked session at stream startup closes the mic without fallback', async ({ page }) => {
+    await syntheticMic(page, 0);
+    const { speech, errors } = await boot(page);
+    await page.route('**/v2/studio/status', (route) =>
+        route.fulfill({ json: { streaming: true } })
+    );
+    await page.route('**/v2/studio/stream', (route) =>
+        route.fulfill({ status: 401, json: { error: 'Revoked' } })
+    );
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Mic on · Listening')).toBeVisible();
+    await pulse(page);
+    await expect(page.getByLabel('Pairing code')).toBeVisible();
+    expect(await tracks(page)).toEqual(['ended']);
+    expect(speech.chunks).toEqual([]);
     expect(errors).toEqual([]);
 });

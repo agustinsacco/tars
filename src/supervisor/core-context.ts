@@ -60,6 +60,29 @@ function historicalMessage(message: Message): Message {
     return { ...message, content };
 }
 
+// Omit legacy tool exchanges and hidden reasoning only on the provider wire.
+// Leave the original Pi history and the current tool loop intact.
+function conversationPrefix(history: Message[]): Message[] {
+    const prefix: Message[] = [];
+    for (const message of history) {
+        if (message.role === 'toolResult') continue;
+        if (message.role === 'user') {
+            prefix.push(historicalMessage(message));
+            continue;
+        }
+        if (
+            message.stopReason === 'error' ||
+            message.stopReason === 'aborted' ||
+            message.stopReason === 'toolUse' ||
+            message.content.some((part) => part.type === 'toolCall')
+        )
+            continue;
+        const content = message.content.filter((part) => part.type === 'text');
+        if (content.length) prefix.push({ ...message, content });
+    }
+    return prefix;
+}
+
 /** Enrich the same user message on every tool step, even after a tool result. */
 export function coreRequest(
     context: Context,
@@ -72,15 +95,17 @@ export function coreRequest(
     if (index < 0) throw new Error('Missing Core request.');
     return {
         ...context,
-        messages: context.messages.map((message, i) => {
-            if (i < index) return historicalMessage(message);
-            if (i !== index || message.role !== 'user') return message;
-            return {
-                ...message,
-                content: [
-                    envelope(request, message.timestamp, data.mode, data.memories, suggestion)
-                ]
-            };
-        })
+        messages: [
+            ...conversationPrefix(context.messages.slice(0, index)),
+            ...context.messages.slice(index).map((message, i) => {
+                if (i !== 0 || message.role !== 'user') return message;
+                return {
+                    ...message,
+                    content: [
+                        envelope(request, message.timestamp, data.mode, data.memories, suggestion)
+                    ]
+                };
+            })
+        ]
     };
 }

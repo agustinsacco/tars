@@ -2,6 +2,7 @@ package com.saccolabs.tars
 
 import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -24,6 +25,18 @@ class MainApplication : Application(), ReactApplication {
 
     override fun onCreate() {
         super.onCreate()
+        // Include the QR scanner's separate activity. Only a visible, verified companion can opt out.
+        registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        })
         loadReactNative(this)
     }
 }
@@ -35,18 +48,23 @@ class MainActivity : ReactActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        privateWindow()
+        // A launcher tap should bring the existing task forward, not put another pairing UI on top.
+        if (!isTaskRoot && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+            finish()
+            return
+        }
+        applyContentInsets()
     }
 }
 
-internal fun Activity.privateWindow() {
-    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+internal fun Activity.applyContentInsets() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
     val content = checkNotNull(findViewById<View>(android.R.id.content))
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
         val padding = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
             WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
         view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
-        insets
+        // The viewport already excludes these edges. Do not apply them again in WebView CSS.
+        WindowInsetsCompat.CONSUMED
     }
 }

@@ -108,6 +108,38 @@ describe('TarsEngine companion attachments', () => {
         );
     });
 
+    it('keeps legacy tool outputs and thinking off the Core wire without rewriting history', async () => {
+        const { engine, stream, faux } = harness();
+        const execute = vi.fn(async () => ({ content: [fauxText('legacy-payload')], details: {} }));
+        const tools = [
+            {
+                name: 'lookup',
+                label: 'Lookup',
+                description: 'Scoped read',
+                parameters: Type.Object({}),
+                execute
+            }
+        ];
+        faux.setResponses([
+            fauxAssistantMessage([fauxToolCall('lookup', {})], { stopReason: 'toolUse' }),
+            fauxAssistantMessage([
+                fauxThinking('old-deliberation'),
+                fauxText('Previous visible reply')
+            ]),
+            fauxAssistantMessage('Ready.')
+        ]);
+        await engine.runSync('Look up', session, { tools });
+        await engine.runSync('Continue', session, {
+            coreContext: { mode: 'voice', memories: '[]' },
+            tools
+        });
+        const wire = stream.mock.calls.at(-1)![1].messages;
+        expect(wire.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+        expect(JSON.stringify(wire)).toContain('Previous visible reply');
+        expect(JSON.stringify(wire)).not.toMatch(/legacy-payload|old-deliberation/);
+        expect(fs.readFileSync(historyPath, 'utf8')).toContain('legacy-payload');
+    });
+
     it('grounds a spoken lookup in a real read before generation and omits the tool trace on disk', async () => {
         const { engine, stream, faux } = harness();
         const execute = vi.fn(async () => ({

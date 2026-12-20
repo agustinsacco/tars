@@ -9,12 +9,15 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -31,6 +34,13 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 
 class CompanionActivity : Activity() {
+    companion object {
+        internal const val ALLOW_SCREENSHOTS = "allowScreenshots"
+        private const val MIC_REQUEST = 1
+        private const val REVOKED = "Pairing expired or revoked. Pair again to continue."
+    }
+
+    private lateinit var page: CompanionLifecycle
     private val workers = Executors.newFixedThreadPool(4)
     private val store by lazy { SessionStore(this) }
     private val drafts = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
@@ -39,11 +49,18 @@ class CompanionActivity : Activity() {
     private var cover: OpeningView? = null
     private lateinit var surface: FrameLayout
 
+    private fun rendered(web: WebView) {
+        if (browser !== web || isFinishing) return
+        page.rendered()
+        reveal(web)
+    }
+
     private fun reveal(web: WebView) {
-        if (browser !== web) return
+        if (!page.visible || isFinishing) return
+        if (!page.secure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val overlay = cover ?: return
         cover = null
-        web.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         overlay.animate().alpha(0f).setDuration(180).withEndAction {
             (overlay.parent as? ViewGroup)?.removeView(overlay)
         }.start()
@@ -52,10 +69,8 @@ class CompanionActivity : Activity() {
     private var pairedSession: Session? = null
     private var browser: WebView? = null
     private var microphone: PermissionRequest? = null
+    private var micPermissionPending = false
     private var picker: CompanionPicker? = null
-    @Volatile private var verified = false
-    private var resumed = false
-    private var generation = 0
     private val audio by lazy { checkNotNull(getSystemService(AudioManager::class.java)) }
     private var focused = false
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
@@ -66,25 +81,26 @@ class CompanionActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        privateWindow()
+        applyContentInsets()
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+        page = CompanionLifecycle(savedInstanceState == null && intent.getBooleanExtra(ALLOW_SCREENSHOTS, false))
+        surface = FrameLayout(this)
+        setContentView(surface)
         volumeControlStream = AudioManager.STREAM_MUSIC
     }
 
     override fun onStart() {
         super.onStart()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
-            !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            exit("Update Android System WebView before opening Tars.")
-            return
-        }
-        val attempt = ++generation
+        if (isFinishing) return
+        val supported = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) &&
+                WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        }.getOrDefault(false)
+        if (!supported) return exit("Update Android System WebView before opening Tars.")
+        val attempt = page.generation
         val retained = transport
         val previousSession = pairedSession
-        if (retained == null) {
-            surface = FrameLayout(this)
-            setContentView(surface)
-        }
-        cover = OpeningView(this).also { surface.addView(it) }
+        if (cover == null) cover = OpeningView(this).also { surface.addView(it) }
         workers.execute {
             try {
                 val session = checkNotNull(store.load())
@@ -92,25 +108,35 @@ class CompanionActivity : Activity() {
                 val channel = retained ?: CompanionTransport(session) { bytes ->
                     runCatching { DeviceReminders.onCalendar(this, session, bytes) }
                 }
-                try { check(channel.host.hello() == session.identity) } catch (error: Exception) {
+                try {
+                    channel.verifyPairing { attempt == page.generation }
+                    check(session.matches(store.load()))
+                } catch (_: PairingRevoked) {
+                    channel.close()
+                    val status = clearPairing(session, REVOKED)
+                    runOnUiThread { if (attempt == page.generation || transport === channel) exit(status) }
+                    return@execute
+                } catch (error: Exception) {
                     if (retained == null) channel.close()
                     throw error
                 }
-                val resume = runCatching { store.workspace(session) }.getOrDefault("")
-                runCatching { DeviceReminders.onOpen(this, session) }
+                val resume = if (retained == null) runCatching { store.workspace(session) }.getOrDefault("") else ""
                 runOnUiThread {
-                    if (generation == attempt && !isFinishing) {
-                        verified = true
-                        if (retained == null) {
-                            transport = channel
-                            pairedSession = session
-                            showCompanion(channel, resume)
-                        } else resumeVerifiedPage()
-                    } else if (retained == null) channel.close()
+                    if (isFinishing || !page.verify(attempt)) {
+                        if (retained == null) channel.close()
+                    } else if (retained == null) {
+                        transport = channel
+                        pairedSession = session
+                        runCatching { showCompanion(channel, resume) }.onFailure {
+                            destroyPage()
+                            exit("Could not start Android System WebView. Update it and try again.")
+                        }
+                    } else resumeVerifiedPage()
                 }
+                if (attempt == page.generation) runCatching { DeviceReminders.onOpen(this, session) }
             } catch (_: Exception) {
                 runOnUiThread {
-                    if (generation == attempt) exit("Cannot verify the host. Check your network. If its key changed, verify it locally and pair again.")
+                    if (attempt == page.generation) exit("Cannot verify the host. Check your network. If its key changed, verify it locally and pair again.")
                 }
             }
         }
@@ -134,15 +160,23 @@ class CompanionActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptCookie(false)
         view.webViewClient = object : WebViewClient() {
+            override fun onRenderProcessGone(web: WebView, detail: RenderProcessGoneDetail): Boolean {
+                if (browser === web) {
+                    destroyPage(rendererGone = true)
+                    exit("Android closed the Tars page. Open Tars to reconnect.")
+                }
+                return true
+            }
+
             override fun onPageFinished(web: WebView, url: String) {
                 // Older hosts have no ready event. Never leave a permanent overlay.
-                web.postDelayed({ reveal(web) }, 1800L)
+                if (browser === web) web.postDelayed({ rendered(web) }, 1800L)
             }
             // The companion is a single document. No external intents or replacement pages.
             override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(web: WebView, request: WebResourceRequest): WebResourceResponse {
-                if (!verified) return channel.blocked()
+                if (!page.verified) return channel.blocked()
                 val response = try { channel.asset(request) } catch (_: Exception) { channel.blocked() }
                 if (request.isForMainFrame && response.statusCode != 200) {
                     runOnUiThread { if (browser === web) exit("Could not load the companion on this host.") }
@@ -152,30 +186,40 @@ class CompanionActivity : Activity() {
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(web: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                if (!resumed || !verified || isFinishing || browser !== web || transport !== channel ||
-                    microphone != null || picker?.pending == true || !host.sameOrigin(web.url.orEmpty())) return false
+                if (!page.visible || isFinishing || browser !== web || transport !== channel ||
+                    micPermissionPending || microphone != null || picker?.pending == true || !host.sameOrigin(web.url.orEmpty())) return false
                 val request = CompanionPicker.create(this@CompanionActivity, workers, params, callback) ?: return false
                 picker?.cancel()
                 picker = request
                 // Do not retain a page during a picker until its capture tracks have been interrupted.
                 interrupt { stopped ->
-                    if (stopped == "true" && picker === request && resumed && verified && !isFinishing) request.start()
-                    else request.cancel()
+                    if (picker === request) {
+                        if (stopped == "true" && page.visible && !isFinishing) request.start()
+                        else request.cancel()
+                    }
                 }
                 return true
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
-                if (!resumed || !verified || picker?.pending == true || microphone != null ||
-                    browser !== view || !host.sameOrigin(request.origin.toString()) ||
+                if (browser !== view) return
+                if (!page.visible || isFinishing || picker?.pending == true || microphone != null ||
+                    micPermissionPending || !host.sameOrigin(request.origin.toString()) ||
                     !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) {
-                    request.deny()
+                    runCatching { request.deny() }
                     return
                 }
                 microphone = request
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     answerMic()
-                } else requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                } else {
+                    micPermissionPending = true
+                    runCatching { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST) }
+                        .onFailure {
+                            micPermissionPending = false
+                            denyMic()
+                        }
+                }
             }
 
             override fun onPermissionRequestCanceled(request: PermissionRequest) {
@@ -191,10 +235,11 @@ class CompanionActivity : Activity() {
         val script = assets.open("transport.js").bufferedReader().use { it.readText() }
         WebViewCompat.addDocumentStartJavaScript(view, resume + script + "\nwindow.__TARS_UPDATES__ = " +
             AndroidUpdates.supported(this) + ";", origins)
-        view.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        view.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         surface.addView(view, 0)
+        val attempt = page.generation
         view.postDelayed({
-            if (browser === view && cover != null) exit("Opening Tars timed out. Check your private connection and retry.")
+            if (browser === view && page.generation == attempt && !page.ready) exit("Opening Tars timed out. Check your private connection and retry.")
         }, 30000L)
         view.loadUrl("${host.origin}/")
     }
@@ -203,37 +248,40 @@ class CompanionActivity : Activity() {
         if (isFinishing || raw.length > 12 * 1024 * 1024) return
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val type = message.optString("type")
-        if (!verified && type != "fetch") return
+        if (!page.verified && type != "fetch") return
         when (type) {
             "fetch" -> {
                 val id = message.optLong("id")
                 val failure = JSONObject().put("id", id).put("error", true)
-                if (!verified) return reply.postMessage(failure.toString())
-                val session = pairedSession ?: return reply.postMessage(failure.toString())
-                if (!channel.reserve(id)) return reply.postMessage(failure.toString())
+                val session = pairedSession
+                val attempt = page.generation
+                if (!page.verified || session == null || !channel.reserve(id)) {
+                    runCatching { reply.postMessage(failure.toString()) }
+                    return
+                }
                 workers.execute {
-                    val response = try { channel.request(message) } catch (_: Exception) {
+                    val response = try {
+                        channel.request(message)
+                    } catch (_: PairingRevoked) {
+                        channel.close()
+                        val status = clearPairing(session, REVOKED)
+                        runOnUiThread { if (transport === channel) exit(status) }
+                        return@execute
+                    } catch (_: Exception) {
                         failure
                     } finally {
                         channel.abort(id)
                     }
-                    val revoked = response.optInt("status") == 401
-                    val status = if (revoked) {
-                        channel.close()
-                        clearPairing(session, "Pairing expired or revoked. Pair again to continue.")
-                    } else null
                     runOnUiThread {
                         if (transport !== channel || isFinishing) return@runOnUiThread
-                        if (revoked) {
-                            interrupt()
-                            exit(status)
-                        } else reply.postMessage((if (verified) response else failure).toString())
+                        val current = page.verified && page.generation == attempt
+                        runCatching { reply.postMessage((if (current) response else failure).toString()) }
                     }
                 }
             }
             "ready" -> if (transport === channel) browser?.let { web ->
                 web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) { reveal(web) }
+                    override fun onComplete(requestId: Long) { rendered(web) }
                 })
             }
             "workspace" -> if (transport === channel && raw.length <= 200000) {
@@ -242,8 +290,8 @@ class CompanionActivity : Activity() {
                 drafts.execute { runCatching { store.saveWorkspace(session, state) } }
             }
             "abort" -> channel.abort(message.optLong("id"))
-            "updates" -> if (resumed && picker?.pending != true && channel === transport) AndroidUpdates.show(this)
-            "oauth" -> if (resumed && picker?.pending != true && channel === transport) {
+            "updates" -> if (page.visible && picker?.pending != true && channel === transport) AndroidUpdates.show(this)
+            "oauth" -> if (page.visible && picker?.pending != true && channel === transport) {
                 val origin = pairedSession?.identity?.origin ?: return
                 val url = message.optString("url")
                 if (!isProviderAuthorization(url, origin)) return
@@ -256,46 +304,62 @@ class CompanionActivity : Activity() {
                 }
             }
             "logout" -> forget(null)
-            "haptic" -> if (resumed) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            "audio" -> if (message.optBoolean("active") && resumed && picker?.pending != true) {
-                if (!focused) focused = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            "haptic" -> if (page.visible) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            "audio" -> if (message.optBoolean("active") && page.visible && picker?.pending != true) {
+                if (!focused) focused = runCatching {
+                    audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                }.getOrDefault(false)
                 if (focused) mutePlayback(false) else interrupt()
             } else releaseFocus()
         }
     }
 
     private fun releaseFocus() {
-        if (focused) audio.abandonAudioFocusRequest(focus)
+        if (focused) runCatching { audio.abandonAudioFocusRequest(focus) }
         focused = false
     }
 
     private fun mutePlayback(muted: Boolean) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) {
-            browser?.let { WebViewCompat.setAudioMuted(it, muted) }
+        val web = browser ?: return
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MUTE_AUDIO)) WebViewCompat.setAudioMuted(web, muted)
         }
     }
 
     private fun interrupt(after: ValueCallback<String>? = null) {
         mutePlayback(true)
-        browser?.evaluateJavascript("window.dispatchEvent(new Event('tars:interrupt'))", after)
         releaseFocus()
+        val web = browser ?: return
+        runCatching { web.evaluateJavascript("window.dispatchEvent(new Event('tars:interrupt'))", after) }
+            .onFailure { after?.onReceiveValue("false") }
+    }
+
+    private fun denyMic() {
+        val request = microphone ?: return
+        microphone = null
+        runCatching { request.deny() }
     }
 
     private fun answerMic() {
         val request = microphone ?: return
-        if (!resumed) return
+        if (!page.visible || micPermissionPending) return
+        if (isFinishing || picker?.pending == true || browser == null ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return denyMic()
         microphone = null
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
-        } else request.deny()
+        runCatching { request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == 1) answerMic()
+        if (requestCode == MIC_REQUEST && micPermissionPending) {
+            micPermissionPending = false
+            if (permissions.singleOrNull() == Manifest.permission.RECORD_AUDIO &&
+                results.singleOrNull() == PackageManager.PERMISSION_GRANTED) answerMic() else denyMic()
+        }
         if (requestCode == CompanionPicker.REQUEST) {
-            picker?.permissionResult()
-            if (resumed && verified && !isFinishing) picker?.resume()
+            picker?.permissionResult(permissions.singleOrNull() == Manifest.permission.CAMERA &&
+                results.singleOrNull() == PackageManager.PERMISSION_GRANTED)
+            if (page.visible && !isFinishing) picker?.resume()
         }
     }
 
@@ -303,31 +367,39 @@ class CompanionActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == CompanionPicker.REQUEST) {
             picker?.result(resultCode, data)
-            if (resumed && verified && !isFinishing) picker?.resume()
+            if (page.visible && !isFinishing) picker?.resume()
         }
     }
 
     override fun onResume() {
         super.onResume()
-        resumed = true
+        page.resume()
         resumeVerifiedPage()
     }
 
     private fun resumeVerifiedPage() {
-        if (!resumed || !verified || isFinishing) return
-        browser?.visibility = View.VISIBLE
-        browser?.onResume()
+        if (!page.resumed || !page.verified || isFinishing) return
+        val web = browser ?: return
+        val retained = web.visibility == View.INVISIBLE
+        web.visibility = View.VISIBLE
+        web.onResume()
+        if (retained) web.evaluateJavascript("window.dispatchEvent(new Event('tars:resume'))", null)
+        reveal(web)
         answerMic()
         picker?.resume()
-        if (picker != null) browser?.let { reveal(it) }
     }
 
     override fun onPause() {
-        resumed = false
+        val id = page.pause()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (picker?.pending == true && picker?.external != true) picker?.cancel()
         if (microphone == null) {
-            interrupt()
+            interrupt { stopped -> if (stopped == "true") page.confirmInterrupt(id) }
             browser?.onPause()
+        } else {
+            // A runtime permission prompt pauses the activity. Keep only the pending request alive.
+            mutePlayback(true)
+            releaseFocus()
         }
         super.onPause()
     }
@@ -343,30 +415,34 @@ class CompanionActivity : Activity() {
             .getOrElse { "Could not clear pairing. Forget this phone before reconnecting." }
 
     private fun exit(status: String?) {
+        if (isFinishing || isDestroyed) return
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setResult(RESULT_OK, Intent().putExtra("status", status))
         finish()
     }
 
     override fun onStop() {
-        generation++
-        verified = false
+        val retain = page.stop(picker?.external == true, microphone != null || micPermissionPending)
         releaseFocus()
-        microphone?.deny()
-        microphone = null
-        // Only a launched system picker may retain its paused, muted WebView and file callback.
-        if (!isFinishing && picker?.external == true) browser?.visibility = View.INVISIBLE
-        else destroyPage()
+        if (!isFinishing && retain) {
+            browser?.visibility = View.INVISIBLE
+            transport?.cancelRequests()
+        } else destroyPage()
         super.onStop()
     }
 
-    private fun destroyPage() {
-        picker?.cancel()
+    private fun destroyPage(rendererGone: Boolean = false) {
+        page.discard()
+        val view = browser
+        browser = null
+        if (rendererGone) microphone = null else denyMic()
+        picker?.cancel(rendererGone)
         picker = null
+        releaseFocus()
         transport?.close()
         transport = null
         pairedSession = null
-        browser?.let { view ->
-            browser = null
+        if (view != null) {
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }

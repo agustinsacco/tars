@@ -81,6 +81,10 @@ export function useConversation(
         gcTime: 0
     });
     const cancel = useMutation({
+        onMutate: () => {
+            // A host reply can race the cancel receipt. Never speak it or re-arm the mic.
+            if (voice.active?.phase === 'checking') voice.end();
+        },
         mutationFn: () => api.request(`${resource('turns', id!)}/cancel`, 'POST', {}),
         onSuccess: () => status.refetch()
     });
@@ -116,6 +120,7 @@ export function useConversation(
     useEffect(() => {
         if (!id || sending || !busy.current) return;
         const turn = status.data;
+        if (status.error) stopMedia();
         if (status.error instanceof ApiError && [404, 410].includes(status.error.status)) {
             const missing = submission.current;
             setDraft((current) => current || missing);
@@ -127,17 +132,10 @@ export function useConversation(
                     : Error('This turn could not be found. Check history before sending again.')
             );
             clear();
-            stopMedia();
             return;
         }
         if (!turn || turn.id !== id || turn.state === 'queued' || turn.state === 'running') return;
         clear();
-        if (!privateMode) {
-            void cache.invalidateQueries({ queryKey: ['history'] });
-            void cache.invalidateQueries({ queryKey: ['inbox'] });
-            void cache.invalidateQueries({ queryKey: ['calendar'] });
-            void cache.invalidateQueries({ queryKey: ['settings'] });
-        }
         if (turn.state === 'done') {
             if (!privateMode && turn.metrics) setMetrics(turn.metrics);
             (privateMode ? setEphemeral : setRecent)((prev) => [
@@ -156,6 +154,13 @@ export function useConversation(
             setError(
                 Error(turn.state === 'cancelled' ? 'Turn cancelled.' : turn.text || 'Turn failed.')
             );
+        }
+        // Send the speech request before background reads occupy all four Android workers.
+        if (!privateMode) {
+            void cache.invalidateQueries({ queryKey: ['history'] });
+            void cache.invalidateQueries({ queryKey: ['inbox'] });
+            void cache.invalidateQueries({ queryKey: ['calendar'] });
+            void cache.invalidateQueries({ queryKey: ['settings'] });
         }
     }, [
         status.data,
@@ -224,6 +229,8 @@ export function useConversation(
             if (!privateMode) void cache.invalidateQueries({ queryKey: ['history'] });
         } catch (e) {
             // Ambiguous network admission is reconciled by id, never blindly replayed.
+            // Reconciliation may still find a result, but must not restart a failed session.
+            stopMedia();
             if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
                 clear();
                 setError(e);
@@ -231,7 +238,6 @@ export function useConversation(
                     setDraft((current) => current || text);
                     setAttachments((current) => (current.length ? current : files));
                 }
-                stopMedia();
             }
         } finally {
             setSending(false);
@@ -240,6 +246,7 @@ export function useConversation(
     const handleTranscript = useRef<(text: string, dictate: boolean) => void>(() => {});
     handleTranscript.current = (text, dictate) => {
         if (dictate || busy.current) {
+            if (!dictate) stopMedia();
             setDraft((value) => [value, text].filter(Boolean).join(' '));
             openChat();
         } else void send(text, true);

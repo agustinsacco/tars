@@ -24,7 +24,7 @@ type Pairing = {
     inspect(url: string, expected: string): Promise<Identity>;
     start(code: string, name: string): Promise<string>;
     claim(): Promise<boolean>;
-    open(): Promise<string | null>;
+    open(allowScreenshots: boolean): Promise<string | null>;
     scan(): Promise<string | null>;
     forget(): Promise<void>;
     reminderStatus(): Promise<ReminderStatus>;
@@ -85,11 +85,11 @@ export default function App() {
         }
     }
 
-    async function open() {
+    async function open(allowScreenshots = false) {
         setLaunching(true);
         let status;
         try {
-            status = await pairing.open();
+            status = await pairing.open(allowScreenshots);
         } finally {
             setLaunching(false);
         }
@@ -186,6 +186,17 @@ export default function App() {
         setReminders(status);
     }
 
+    function openWithScreenshots() {
+        Alert.alert(
+            'Allow screenshots this time?',
+            'Screenshots, screen recording and screen sharing can expose private conversations, drafts and account details. Captures may be saved or backed up outside Tars. This lasts until you leave the connected view with Android Back. Pairing stays protected.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Allow and open', onPress: () => run(() => open(true)) }
+            ]
+        );
+    }
+
     function forget() {
         Alert.alert(
             'Forget this phone?',
@@ -248,6 +259,12 @@ export default function App() {
                         />
                         {saved !== 'Locked pairing' && (
                             <>
+                                <Action
+                                    label="Open with screenshots…"
+                                    secondary
+                                    disabled={busy}
+                                    onPress={openWithScreenshots}
+                                />
                                 <Text accessibilityRole="header" style={styles.kicker}>
                                     PHONE REMINDER NOTIFICATIONS
                                 </Text>

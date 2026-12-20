@@ -79,7 +79,11 @@ class SidecarTests(unittest.TestCase):
         raw = raw[:4] + struct.pack("<I", len(raw) + len(ancillary) - 8) + raw[8:36] + ancillary + raw[36:]
         status, content_type, result = self.request("transcribe", "audio/wav", raw)
         self.assertEqual((status, content_type, json.loads(result)), (200, "application/json", {"text": "Olá"}))
-        self.asr.infer.assert_called_once_with(pcm, 4096)
+        self.asr.infer.assert_called_once_with(b"A" + pcm, 4096)
+        for language, tag in (("en", b"E"), ("es", b"S")):
+            self.assertEqual(self.request("transcribe", "audio/wav", raw, {"X-Tars-Recognition": language})[0], 200)
+            self.asr.infer.assert_called_with(tag + pcm, 4096)
+        self.assertEqual(self.request("transcribe", "audio/wav", raw, {"X-Tars-Recognition": "other"})[0], 400)
 
     def test_speak_returns_wav_and_enforces_character_limit(self):
         result = output_wav(b"\x01\x02", 24_000)

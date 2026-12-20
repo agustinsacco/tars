@@ -50,3 +50,77 @@
 .studio-metrics .eyebrow {
     grid-column: 1 / -1;
 }
+.studio-identity {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    color: var(--signal);
+}
+.studio-library {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.studio-choice {
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+}
+.studio-choice:has([aria-pressed='true']) {
+    background: #21150d;
+    border-color: var(--signal);
+    color: var(--signal);
+}
+.studio-choice button {
+    flex: 1 0 auto;
+    min-height: 44px;
+    text-align: left;
+    padding: 9px 10px;
+    border-radius: 9px;
+}
+.studio-choice .between {
+    gap: 4px;
+}
+.studio-choice svg {
+    width: 16px;
+    height: 16px;
+}
+.studio-choice .studio-listen {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: 6px;
+    font: 12px var(--code);
+    border-top: 1px solid var(--edge);
+    border-radius: 0 0 9px 9px;
+}
+.studio-choice button:hover:not(:disabled) {
+    background: #ffffff08;
+}
+.studio-selection,
+.studio-recipe {
+    border-top: 1px solid var(--edge);
+}
+.studio-selection {
+    padding-top: 12px;
+}
+.studio-selection .eyebrow {
+    margin-right: 4px;
+}
+.studio-recipe summary {
+    padding: 12px 0;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+}
+.studio-code {
+    background: var(--paper);
+    font: 12px/1.6 var(--code);
+    border-radius: 8px;
+    padding: 10px;
+    user-select: all;
+}

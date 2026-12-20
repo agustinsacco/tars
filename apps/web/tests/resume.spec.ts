@@ -51,6 +51,36 @@ test('only an update-capable Android launcher receives a native update request',
     expect(events).toContainEqual({ type: 'updates' });
 });
 
+test('a tall Android screen uses native insets once and puts the mark below the header', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 412, height: 925 });
+    await launch(page, true);
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Back to Talk' }).click();
+    const header = await page.locator('.appbar').boundingBox();
+    const mark = await page.getByRole('button', { name: 'Start voice conversation' }).boundingBox();
+    expect(header!.y).toBe(0);
+    expect(mark!.y - header!.height).toBeLessThan(16);
+    await expect(page.getByText('Tap for hands-free · Hold for one turn')).toBeVisible();
+    await expect(page.locator('#launch')).toBeHidden();
+});
+
+test('verified native resume refreshes the conversation without a reload, replay or microphone restart', async ({
+    page
+}) => {
+    const writes = await launch(page, true);
+    await page.goto('/');
+    const draft = page.getByLabel('Message Tars');
+    await expect(draft).toHaveValue('Saved on Android');
+    await draft.fill('Unsent on this screen');
+    const updated = page.waitForResponse('**/v2/history');
+    await page.evaluate(() => window.dispatchEvent(new Event('tars:resume')));
+    await updated;
+    await expect(draft).toHaveValue('Unsent on this screen');
+    await expect(page.locator('#launch')).toBeHidden();
+    expect(writes).toEqual([]);
+});
 test('a slow reopen has a single branded gate, restores personal text only, and never sends it', async ({
     page
 }) => {

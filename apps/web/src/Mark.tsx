@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import logo from '../../../site/public/logo.png';
+import logo from './mark.webp';
 import type { Stage } from './voice';
 const figure = new Image();
 figure.src = logo;
