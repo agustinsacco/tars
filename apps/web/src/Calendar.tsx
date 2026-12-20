@@ -1,13 +1,13 @@
 import { useState } from 'react';
-import { useConnection, useSnapshot, useWrite, type Task } from './api';
-import { dayAt, daysFor, instantFor, wallTime } from './dates';
+import { useConnection, useSnapshot, useWrite, type CalendarSnapshot, type Task } from './api';
+import { dayAt, daysFor, eventTimes, instantFor, wallTime } from './dates';
 import { Icon, IconButton, Loading, Problem, Row, Select, Sheet } from './ui';
 
 const dateLabel = (day: string, options: Intl.DateTimeFormatOptions) =>
     new Date(day).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
 const repeats = ['Once', 'Daily', 'Weekdays', 'Weekly', 'Custom cron'];
 const modes = ['notify', 'on-failure', 'on-change', 'action-required', 'digest', 'silent'];
-export function taskTime(task: Task, zone: string) {
+function taskTime(task: Task, zone: string) {
     const next = Date.parse(task.nextRun) || Date.parse(task.schedule);
     return Number.isFinite(next) ? wallTime(new Date(next), zone) : '';
 }
@@ -141,6 +141,67 @@ function Editor({
         </form>
     );
 }
+function providerRange(data: CalendarSnapshot | undefined, zone: string) {
+    if (!data?.from || !data.to) return;
+    return {
+        first: wallTime(new Date(data.from), zone).slice(0, 10),
+        last: wallTime(new Date(Date.parse(data.to) - 1), zone).slice(0, 10)
+    };
+}
+
+function Sources({ data, zone, day }: { data: CalendarSnapshot; zone: string; day: string }) {
+    const calendars = data.sources.filter((source) => source.operations.includes('calendar'));
+    const incomplete = calendars.filter((source) => !source.complete || source.status !== 'ready');
+    const range = providerRange(data, zone);
+    return (
+        <>
+            {!!incomplete.length && (
+                <div className="notice" role="status">
+                    Incomplete results ·{' '}
+                    {incomplete
+                        .map((s) => `${s.name} (${s.status === 'ready' ? 'partial' : s.status})`)
+                        .join(', ')}
+                </div>
+            )}
+            {!!calendars.length && range && (day < range.first || day > range.last) && (
+                <div className="notice">Outside the connected calendar window · Local tasks only.</div>
+            )}
+            <details className="sub">
+                <summary>
+                    {calendars.length ? 'Connected calendars · Read only' : 'No calendars connected'}
+                </summary>
+                {range && (
+                    <p>
+                        {range.first} – {range.last} · {zone}
+                    </p>
+                )}
+                {data.sources.map((source) => (
+                    <div className="row" key={source.provider}>
+                        <div>
+                            <b>
+                                {source.name} {source.accountLabel}
+                            </b>{' '}
+                            · {source.status}
+                            {source.operations.includes('calendar')
+                                ? source.complete
+                                    ? ' · Complete'
+                                    : ' · Incomplete'
+                                : ' · No calendar access'}
+                            {source.detail && <p>{source.detail}</p>}
+                            {source.lastReadAt && (
+                                <p>
+                                    Last read ·{' '}
+                                    {wallTime(new Date(source.lastReadAt), zone).replace('T', ' ')}
+                                </p>
+                            )}
+                        </div>
+                    </div>
+                ))}
+            </details>
+        </>
+    );
+}
+
 export function Calendar({
     zone,
     initialDay,
@@ -151,27 +212,50 @@ export function Calendar({
     pulse: () => void;
 }) {
     const { online } = useConnection(),
-        calendar = useSnapshot('calendar', 30000);
+        calendar = useSnapshot('calendar');
     const today = wallTime(new Date(), zone).slice(0, 10);
     const [day, setDay] = useState(initialDay || today),
         [month, setMonth] = useState(false),
         [filter, setFilter] = useState('Agenda');
-    const [selected, setSelected] = useState<Task>(),
+    const [eventKey, setEventKey] = useState<string>(),
+        [selected, setSelected] = useState<Task>(),
         [edit, setEdit] = useState(false);
     const close = () => {
         setSelected(undefined);
+        setEventKey(undefined);
         setEdit(false);
     };
     const toggle = useWrite('calendar', close);
     const days = daysFor(day, month);
-    const tasks = (calendar.data?.tasks || [])
-        .map((task) => ({ task, at: taskTime(task, zone) }))
-        .sort((a, b) => a.at.localeCompare(b.at));
-    const visible = tasks.filter(
-        ({ task, at }) =>
-            filter === 'All tasks' ||
-            (at.startsWith(day) && (filter === 'Agenda' || (task.kind || 'agent') === filter.toLowerCase()))
-    );
+    const tasks = (calendar.data?.tasks || []).map((task) => ({ task, at: taskTime(task, zone) }));
+    const range = providerRange(calendar.data, zone);
+    const events = (calendar.data?.events || []).map((event) => {
+        const times = eventTimes(event, zone);
+        const source = calendar.data?.sources.find(
+            (s) => s.accountId === event.accountId && s.provider === event.provider
+        );
+        return {
+            event,
+            ...times,
+            source,
+            covers: (date: string) =>
+                (!range || (range.first <= date && date <= range.last)) &&
+                times.firstDay <= date &&
+                date <= times.lastDay,
+            key: `${event.provider}:${event.accountId}:${event.id}`,
+            at: event.allDay ? day : times.firstDay < day ? `${day}T00:00` : times.start
+        };
+    });
+    const detail = events.find((e) => e.key === eventKey);
+    const visible = [
+        ...tasks.filter(
+            ({ task, at }) =>
+                filter === 'All tasks' ||
+                (at.startsWith(day) &&
+                    (filter === 'Agenda' || (task.kind || 'agent') === filter.toLowerCase()))
+        ),
+        ...events.filter((e) => filter === 'Agenda' && e.covers(day))
+    ].sort((a, b) => a.at.localeCompare(b.at));
     function move(n: number) {
         if (!month) return setDay(dayAt(day, n * 7));
         const next = new Date(`${day.slice(0, 7)}-01`);
@@ -205,7 +289,7 @@ export function Calendar({
                     >
                         {i < 7 && <small>{dateLabel(d, { weekday: 'narrow' })}</small>}
                         <b>{Number(d.slice(-2))}</b>
-                        {tasks.some((t) => t.at.startsWith(d)) && <i />}
+                        {(tasks.some((t) => t.at.startsWith(d)) || events.some((e) => e.covers(d))) && <i />}
                     </button>
                 ))}
             </div>
@@ -217,36 +301,57 @@ export function Calendar({
                 ))}
             </div>
             <div className="between">
-                <span className="eyebrow">Next runs · {zone}</span>
+                <span className="eyebrow">
+                    {filter === 'Agenda' ? 'Agenda' : 'Next runs'} · {zone}
+                </span>
                 <button className="signal sub" onClick={pulse}>
                     Pulse settings
                 </button>
             </div>
             <Loading query={calendar} />
+            {calendar.data && filter === 'Agenda' && <Sources data={calendar.data} zone={zone} day={day} />}
             <div>
-                {visible.map(({ task, at }) => (
-                    <button
-                        key={task.id}
-                        className="event"
-                        onClick={() => {
-                            toggle.reset();
-                            setSelected(task);
-                        }}
-                    >
-                        <time className="time">{at.slice(11) || '—'}</time>
-                        <span className={`grow ${task.kind === 'reminder' ? '' : 'auto'}`}>
-                            <h3>{task.title}</h3>
-                            <span className="sub">
-                                {filter === 'All tasks' && at ? `${at.slice(0, 10)} · ` : ''}
-                                {!task.enabled ? 'Paused · ' : ''}
-                                {task.kind || 'agent'} · {task.mode}
+                {visible.map((entry) => {
+                    if ('event' in entry) {
+                        const { event, key, firstDay, start, source } = entry;
+                        return (
+                            <button key={key} className="event" onClick={() => setEventKey(key)}>
+                                <time className="time">
+                                    {event.allDay ? 'All day' : firstDay < day ? 'Ongoing' : start.slice(11)}
+                                </time>
+                                <span className="grow ext">
+                                    <h3>{event.title}</h3>
+                                    <span className="sub">{source?.name || event.provider} · Read only</span>
+                                </span>
+                                <Icon name="go" />
+                            </button>
+                        );
+                    }
+                    const { task, at } = entry;
+                    return (
+                        <button
+                            key={task.id}
+                            className="event"
+                            onClick={() => {
+                                toggle.reset();
+                                setSelected(task);
+                            }}
+                        >
+                            <time className="time">{at.slice(11) || '—'}</time>
+                            <span className={`grow ${task.kind === 'reminder' ? '' : 'auto'}`}>
+                                <h3>{task.title}</h3>
+                                <span className="sub">
+                                    {filter === 'All tasks' && at ? `${at.slice(0, 10)} · ` : ''}
+                                    {!task.enabled ? 'Paused · ' : ''}
+                                    {task.kind || 'agent'} · {task.mode}
+                                </span>
                             </span>
-                        </span>
-                        <Icon name="go" />
-                    </button>
-                ))}
+                            <Icon name="go" />
+                        </button>
+                    );
+                })}
                 {calendar.data && !visible.length && (
-                    <div className="ghost">Nothing scheduled for this view.</div>
+                    <div className="ghost">No entries returned for this view.</div>
                 )}
             </div>
             <div className="cell">
@@ -257,6 +362,26 @@ export function Calendar({
                     onClick={() => setEdit(true)}
                 />
             </div>
+            {detail && (
+                <Sheet title={detail.event.title} close={close}>
+                    <div className="card stack">
+                        <span className="eyebrow">
+                            {detail.source?.name || detail.event.provider} · Read only
+                        </span>
+                        <h2>
+                            {detail.start.replace('T', ' ')}
+                            {detail.start !== detail.end && ` – ${detail.end.replace('T', ' ')}`}
+                        </h2>
+                        <span className="mono">
+                            {detail.event.allDay && 'All day · '}
+                            {detail.event.start.length === 10 ? 'Calendar dates' : zone}
+                        </span>
+                        {detail.event.sourceTimeZone && <p>Source zone · {detail.event.sourceTimeZone}</p>}
+                        {detail.source?.accountLabel && <p>{detail.source.accountLabel}</p>}
+                    </div>
+                    <p>Make changes on the original calendar.</p>
+                </Sheet>
+            )}
             {(selected || edit) && (
                 <Sheet
                     title={edit ? (selected ? 'Edit schedule' : 'Add to calendar') : selected!.title}

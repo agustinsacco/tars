@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build --assetsInlineLimit 0",
     "dev": "vite",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:browser": "npm run build && playwright test"

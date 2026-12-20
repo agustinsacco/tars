@@ -1,5 +1,5 @@
 import { type Client, native } from './api';
-import { maxSeconds, SpeechDetector, wav } from './wav';
+import { maxSeconds, speechChunks, SpeechDetector, wav } from './wav';
 
 export interface AudioPrefs {
     haptic: boolean;
@@ -50,7 +50,13 @@ export class Voice {
         this.render(this.stage);
     }
     private haptic() {
-        if (this.prefs.haptic) native('haptic');
+        if (this.prefs.haptic) native({ type: 'haptic' });
+    }
+    private audioActive = false;
+    private focus(active: boolean) {
+        if (active === this.audioActive) return;
+        this.audioActive = active;
+        native({ type: 'audio', active });
     }
     private cut() {
         this.abort.abort();
@@ -71,6 +77,7 @@ export class Voice {
         }
         this.input?.getTracks().forEach((t) => t.stop());
         this.input = undefined;
+        this.focus(false);
         this.inputMeter = undefined;
         this.frames = [];
     }
@@ -138,6 +145,7 @@ export class Voice {
             return false;
         }
         this.input = stream;
+        this.focus(true);
         stream.getAudioTracks()[0].onended = () => {
             if (id === this.epoch) this.fail(Error('Microphone disconnected.'));
         };
@@ -202,8 +210,14 @@ export class Voice {
             if (id === this.epoch) this.fail(error);
         }
     }
-    async answer(text: string) {
+    answer(text: string) {
         if (this.stage?.phase !== 'checking') return;
+        const chunks = speechChunks(text);
+        if (!chunks.length) return this.end();
+        void this.speak(text, chunks, 0);
+    }
+    private async speak(reply: string, chunks: string[], index: number) {
+        const text = chunks[index];
         this.show('preparing', text);
         const id = this.epoch,
             signal = this.abort.signal;
@@ -225,15 +239,23 @@ export class Voice {
                     if (vad.speaking) this.listen(recent);
                 };
             }
-            this.play(buffer, text);
+            this.play(buffer, text, () => {
+                if (id !== this.epoch || signal.aborted) return;
+                this.release();
+                if (index + 1 < chunks.length) void this.speak(reply, chunks, index + 1);
+                else {
+                    this.reset();
+                    this.show('reply', reply);
+                }
+            });
         } catch (error) {
-            if (id === this.epoch)
+            if (id === this.epoch && !signal.aborted)
                 this.fail(
-                    Error(`${error instanceof Error ? error.message : 'Speech unavailable'} · ${text}`)
+                    Error(`${error instanceof Error ? error.message : 'Speech unavailable'} · ${reply}`)
                 );
         }
     }
-    private play(buffer: AudioBuffer, text: string) {
+    private play(buffer: AudioBuffer, text: string, ended?: () => void) {
         const audio = this.audio!,
             clip = (this.clip = audio.createBufferSource()),
             meter = this.meter();
@@ -243,12 +265,12 @@ export class Voice {
         clip.connect(meter);
         meter.connect(audio.destination);
         clip.onended = () => {
-            if (test) this.end();
-            else {
-                this.reset();
-                this.show('reply', text);
-            }
+            clip.disconnect();
+            this.clip = undefined;
+            if (ended) ended();
+            else this.end();
         };
+        this.focus(true);
         clip.start(0, 0, test ? Math.min(45, buffer.duration) : buffer.duration);
         this.show('speaking', text, meter);
     }

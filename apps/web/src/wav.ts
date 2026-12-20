@@ -59,3 +59,26 @@ export class SpeechDetector {
         return this.speaking && this.quietMs > 1000;
     }
 }
+
+/** Prefer complete phrases, then words. A long unbroken word may need a Unicode-safe cut. */
+export function speechChunks(reply: string) {
+    const chunks: string[] = [];
+    let text = reply.trim();
+    while (text.length > 240) {
+        const prefix = text.slice(0, 240);
+        const sentence = [...prefix.matchAll(/[.!?。！？](?=\s|$)/gu)].at(-1)?.index;
+        const space = prefix.search(/\s+\S*$/u);
+        const end =
+            sentence !== undefined && sentence >= 120
+                ? sentence + 1
+                : space > 0
+                  ? space
+                  : /[\uD800-\uDBFF]$/.test(prefix)
+                    ? 239
+                    : 240;
+        chunks.push(text.slice(0, end).trimEnd());
+        text = text.slice(end).trimStart();
+    }
+    if (text) chunks.push(text);
+    return chunks;
+}

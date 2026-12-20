@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
-import { useConnection, useSnapshot, type Item } from './api';
+import { mobile, useConnection, useSnapshot, type Item } from './api';
 import { Brand, Icon, IconButton, Loading, Row, Sheet, Tile } from './ui';
 import { Browser, Devices, Preferences, SettingsView, Sound, sections, type Section } from './Settings';
-import { Calendar, taskTime } from './Calendar';
-import { localZone } from './dates';
+import { Calendar } from './Calendar';
+import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
 import { Talk } from './Talk';
 import { useConversation } from './conversation';
@@ -12,6 +12,7 @@ import type { AudioPrefs, Mode } from './voice';
 const tabs = { talk: 'Talk', plan: 'Calendar', inbox: 'Inbox', settings: 'Settings' };
 type Tab = keyof typeof tabs;
 function preferences(): AudioPrefs {
+    if (mobile) return { speed: '1.0×', haptic: true, barge: true };
     try {
         const data = JSON.parse(localStorage.getItem('tars.audio') || '{}');
         return {
@@ -39,10 +40,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
         zone = settings.data?.zone || localZone;
     const items = inbox.data?.items.filter(isOpen),
         first = items?.[0];
-    const next = calendar.data?.tasks
-        .filter((t) => t.enabled && Date.parse(t.nextRun) >= Date.now())
-        .sort((a, b) => Date.parse(a.nextRun) - Date.parse(b.nextRun))[0];
-    const nextTime = next && taskTime(next, zone);
+    const next = [
+        ...(calendar.data?.tasks || [])
+            .filter((task) => task.enabled)
+            .map((task) => ({ title: task.title, time: Date.parse(task.nextRun) })),
+        ...(calendar.data?.events || [])
+            .filter((event) => !event.allDay)
+            .map((event) => ({ title: event.title, time: Date.parse(event.start) }))
+    ]
+        .filter((entry) => entry.time >= Date.now())
+        .sort((a, b) => a.time - b.time)[0];
+    const nextTime = next && wallTime(new Date(next.time), zone);
     const summary = first
         ? `${items!.length} ${items!.length === 1 ? 'item needs' : 'items need'} your attention.`
         : next
@@ -65,6 +73,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
     }
     function changePrefs(value: AudioPrefs) {
         setPrefs(value);
+        if (mobile) return;
         try {
             localStorage.setItem('tars.audio', JSON.stringify(value));
         } catch {
@@ -380,14 +389,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     <Row
                         icon="clock"
                         title={next?.title || 'Calendar'}
-                        detail={nextTime?.replace('T', ' · ') || 'No upcoming tasks'}
+                        detail={nextTime?.replace('T', ' · ') || 'No upcoming times reported'}
                         onClick={() => go('plan', nextTime?.slice(0, 10))}
                     />
                 )}
                 <div className="eyebrow label">Your assistant</div>
                 <Row
                     icon="star"
-                    title="Model routing"
+                    title="Conversation model"
                     detail={settings.data?.model}
                     onClick={() => open('models')}
                 />

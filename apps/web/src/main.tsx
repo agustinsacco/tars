@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, useQuery, useMutation } from '@tanstack/react-query';
 import { Client, Connection, mobile, native, type Session, type Host } from './api';
 import { Brand, Problem } from './ui';
+import { InstallButton, InstallProvider } from './Install';
 import { App } from './App';
 import './style.css';
 
@@ -17,11 +18,12 @@ function storedSession(): Session | null {
 function Pair({ host, api, paired }: { host: Host; api: Client; paired: (s: Session) => void }) {
     const [code, setCode] = useState(''),
         [name, setName] = useState('Web browser');
+    const compact = code.replace(/[\s-]/g, '');
     const start = useMutation({
         mutationFn: () =>
             api.request<{ id: string; secret: string }>('pair/start', 'POST', {
                 name: name.trim(),
-                code: code.trim()
+                code: compact
             }),
         onSuccess: () => setCode('')
     });
@@ -95,7 +97,7 @@ function Pair({ host, api, paired }: { host: Host; api: Client; paired: (s: Sess
                         <input
                             required
                             minLength={8}
-                            maxLength={8}
+                            maxLength={32}
                             autoComplete="one-time-code"
                             value={code}
                             onChange={(e) => setCode(e.target.value)}
@@ -104,10 +106,11 @@ function Pair({ host, api, paired }: { host: Host; api: Client; paired: (s: Sess
                     <Problem error={start.error} />
                     <button
                         className="solid"
-                        disabled={code.trim().length !== 8 || !name.trim() || start.isPending}
+                        disabled={compact.length !== 8 || !name.trim() || start.isPending}
                     >
                         Fingerprint matches · Pair device
                     </button>
+                    <InstallButton />
                 </form>
             )}
         </main>
@@ -128,7 +131,7 @@ function Root() {
         [session, expired]
     );
     function logout() {
-        if (mobile) native('logout');
+        if (mobile) native({ type: 'logout' });
         else {
             try {
                 sessionStorage.removeItem('tars.session');
@@ -221,4 +224,18 @@ function Root() {
         </QueryClientProvider>
     );
 }
-createRoot(document.getElementById('root')!).render(<Root />);
+const root = document.getElementById('root')!;
+if (!mobile) {
+    // Do not restore a private screen from the back/forward cache after revocation.
+    window.addEventListener('pagehide', (event) => {
+        if (event.persisted) root.hidden = true;
+    });
+    window.addEventListener('pageshow', (event) => {
+        if (event.persisted) location.reload();
+    });
+}
+createRoot(root).render(
+    <InstallProvider>
+        <Root />
+    </InstallProvider>
+);

@@ -77,10 +77,12 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         document.addEventListener('visibilitychange', hide);
         window.addEventListener('pagehide', stopMedia);
         window.addEventListener('offline', stopMedia);
+        window.addEventListener('tars:interrupt', stopMedia);
         return () => {
             document.removeEventListener('visibilitychange', hide);
             window.removeEventListener('pagehide', stopMedia);
             window.removeEventListener('offline', stopMedia);
+            window.removeEventListener('tars:interrupt', stopMedia);
             stopMedia();
         };
     }, [stopMedia]);
@@ -90,10 +92,14 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
     useEffect(() => {
         if (!id || sending || !busy.current) return;
         const turn = status.data;
-        if (status.error instanceof ApiError && status.error.status === 404) {
+        if (status.error instanceof ApiError && [404, 410].includes(status.error.status)) {
             const missing = submission.current;
             setDraft((current) => current || missing);
-            setError(Error('This turn could not be found. Check history before sending again.'));
+            setError(
+                status.error.status === 410
+                    ? status.error
+                    : Error('This turn could not be found. Check history before sending again.')
+            );
             clear();
             stopMedia();
             return;

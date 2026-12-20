@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
+import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
 import type { AudioPrefs, Mode } from './voice';
 
@@ -94,6 +95,7 @@ export function SettingsView({ open, privateMode }: { open: (s: Section) => void
                     onClick={() => open('activity')}
                 />
             </div>
+            <InstallButton />
             <button className="soft" onClick={() => open('pair')}>
                 Pair a device
             </button>
@@ -114,8 +116,16 @@ export function Preferences({
     const [name, setName] = useState(settings.name),
         [tone, setTone] = useState(settings.tone),
         [detail, setDetail] = useState(settings.detail),
-        [quiet, setQuiet] = useState(settings.quiet),
-        [model, setModel] = useState(settings.model);
+        [quiet, setQuiet] = useState(settings.quiet);
+    if (section === 'models')
+        return (
+            <>
+                <div className="cell">
+                    <Row icon="star" title="Conversation model" detail={settings.model || 'Not reported'} />
+                </div>
+                <p>The model and provider are managed on the host. Check your plan there before switching.</p>
+            </>
+        );
     if (section === 'accounts')
         return (
             <>
@@ -131,12 +141,8 @@ export function Preferences({
                 )}
             </>
         );
-    const patch =
-        section === 'persona'
-            ? { name: name.trim(), tone, detail }
-            : section === 'pulse'
-              ? { quiet }
-              : { model };
+    const validName = name.trim().length <= 48 && /^[\p{L}\p{M}\p{N} .’'-]+$/u.test(name.trim());
+    const patch = section === 'persona' ? { name: name.trim(), tone, detail } : { quiet };
     return (
         <form
             className="stack"
@@ -150,7 +156,15 @@ export function Preferences({
                 <>
                     <label className="field">
                         Assistant name
-                        <input required value={name} onChange={(e) => setName(e.target.value)} />
+                        <input
+                            required
+                            maxLength={48}
+                            value={name}
+                            onChange={(e) => setName(e.target.value)}
+                        />
+                        {!validName && (
+                            <small>Use letters, numbers, spaces, periods, apostrophes or hyphens.</small>
+                        )}
                     </label>
                     <Select
                         label="Humor"
@@ -166,7 +180,7 @@ export function Preferences({
                     />
                     <p>Style changes don’t change permissions.</p>
                 </>
-            ) : section === 'pulse' ? (
+            ) : (
                 <>
                     <div className="cell">
                         <Row
@@ -179,33 +193,11 @@ export function Preferences({
                     </div>
                     <p>Delivery rules are applied by the host. Check your inbox for updates.</p>
                 </>
-            ) : (
-                <>
-                    <p>
-                        Choose the host’s conversation model. Confirm your provider and plan before changing
-                        routes.
-                    </p>
-                    {settings.models.length ? (
-                        <Select
-                            label="Conversation"
-                            options={settings.models}
-                            value={model}
-                            onChange={setModel}
-                        />
-                    ) : (
-                        <div className="ghost">No selectable models reported.</div>
-                    )}
-                </>
             )}
             <Problem error={save.error} />
             <button
                 className="solid"
-                disabled={
-                    !online ||
-                    save.isPending ||
-                    (section === 'persona' && !name.trim()) ||
-                    (section === 'models' && !settings.models.includes(model))
-                }
+                disabled={!online || save.isPending || (section === 'persona' && !validName)}
             >
                 Save settings
             </button>
@@ -298,7 +290,7 @@ export function Devices({ pair }: { pair: () => void }) {
     const [selected, setSelected] = useState<Device>(),
         [forget, setForget] = useState(false);
     const revoke = useWrite('devices', () => {
-        if (selected?.id === deviceId) logout();
+        if (selected?.current || selected?.id === deviceId) logout();
         else setSelected(undefined);
     });
     if (forget)
@@ -356,7 +348,7 @@ export function Devices({ pair }: { pair: () => void }) {
                         key={d.id}
                         icon="shield"
                         title={d.name}
-                        detail={`${deviceId === d.id ? 'This session · ' : ''}${d.id}`}
+                        detail={`${d.current || deviceId === d.id ? 'This session · ' : ''}${d.id}`}
                         onClick={() => setSelected(d)}
                     />
                 ))}

@@ -643,6 +643,9 @@ button.row:hover {
     border-left: 2px solid var(--strong);
     padding: 0 0 0 13px;
 }
+.event .ext {
+    border-color: #a1a1aa;
+}
 .event .auto {
     border-left-style: dashed;
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { wav, SpeechDetector } from '../src/wav.ts';
+import { wav, speechChunks, SpeechDetector } from '../src/wav.ts';
 
 test('48 kHz samples become clipped, mono PCM16 16 kHz WAV', async () => {
     const blob = wav(new Float32Array([-2, -2, -2, 0, 0, 0, 1, 1, 1]), 48000);
@@ -33,4 +33,15 @@ test('barge-in ignores impulses and endpointing waits for speech then silence', 
     assert.equal(detector.speaking, true);
     for (let i = 0; i < 50; i++) assert.equal(detector.push(quiet, 16000), false);
     assert.equal(detector.push(quiet, 16000), true);
+});
+
+test('speech chunks prefer sentences, preserve words and never send empty or broken Unicode', () => {
+    const sentence = 'A useful word '.repeat(12).trim() + '.';
+    assert.deepEqual(speechChunks(` ${sentence}\n${sentence} `), [sentence, sentence]);
+    const text = 'a'.repeat(239) + '📅'.repeat(241);
+    const chunks = speechChunks(text);
+    assert.equal(chunks.join(''), text);
+    assert.ok(chunks.every((part) => part.length <= 240 && part.length && part.isWellFormed()));
+    assert.deepEqual(speechChunks('   \n  '), []);
+    assert.deepEqual(speechChunks('five '.repeat(49)), ['five '.repeat(48).trim(), 'five']);
 });

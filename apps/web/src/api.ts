@@ -8,8 +8,8 @@ declare global {
     }
 }
 export const mobile = window.__TARS_MOBILE__ === true;
-export function native(type: 'haptic' | 'logout') {
-    window.ReactNativeWebView?.postMessage(JSON.stringify({ type }));
+export function native(message: { type: 'haptic' | 'logout' } | { type: 'audio'; active: boolean }) {
+    if (mobile) window.ReactNativeWebView?.postMessage(JSON.stringify(message));
 }
 export interface Host {
     version: 2;
@@ -60,6 +60,35 @@ export interface Task {
     mode: string;
     enabled: boolean;
 }
+export interface CalendarEvent {
+    accountId: string;
+    provider: 'google' | 'microsoft';
+    id: string;
+    title: string;
+    start: string;
+    end: string;
+    allDay: boolean;
+    sourceTimeZone?: string;
+}
+export interface CalendarSource {
+    provider: CalendarEvent['provider'];
+    name: string;
+    accountId?: string;
+    accountLabel?: string;
+    status: string;
+    operations: string[];
+    checkedAt?: string;
+    lastReadAt?: string;
+    detail?: string;
+    complete: boolean;
+}
+export interface CalendarSnapshot {
+    tasks: Task[];
+    events: CalendarEvent[];
+    sources: CalendarSource[];
+    from?: string;
+    to?: string;
+}
 export interface Version {
     value: string;
     revision: number;
@@ -71,6 +100,7 @@ export interface Memory extends Version {
     scope: string;
 }
 export interface Device {
+    current?: boolean;
     id: string;
     name: string;
 }
@@ -83,7 +113,7 @@ interface Snapshot {
     settings: Settings;
     history: { messages: Message[] };
     inbox: { items: Item[] };
-    calendar: { tasks: Task[] };
+    calendar: CalendarSnapshot;
     memory: { memories: Memory[] };
     devices: { devices: Device[] };
     browser: BrowserState;

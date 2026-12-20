@@ -36,3 +36,16 @@ export function daysFor(day: string, month: boolean) {
     const start = dayAt(anchor, -back);
     return Array.from({ length: month ? 42 : 7 }, (_, i) => dayAt(start, i));
 }
+
+/** Date-only provider days float; timed events and Microsoft instants use the host zone. */
+export function eventTimes(event: { start: string; end: string; allDay: boolean }, zone: string) {
+    if (event.allDay && event.start.length === 10) {
+        const lastDay = dayAt(event.end, -1);
+        return { start: event.start, end: lastDay, firstDay: event.start, lastDay };
+    }
+    const start = wallTime(new Date(event.start), zone);
+    const end = wallTime(new Date(event.end), zone);
+    // An exclusive midnight end must not place the event on an extra day.
+    const last = Math.max(Date.parse(event.start), Date.parse(event.end) - 1);
+    return { start, end, firstDay: start.slice(0, 10), lastDay: wallTime(new Date(last), zone).slice(0, 10) };
+}
