@@ -78,9 +78,9 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
     // Reopening an admitted turn must resume polling by ID, never repeat the POST.
     await send(phone, slowQuestion);
     await expect.poll(() => calls.length).toBe(2);
-    await expect(phone.getByRole('status').filter({ hasText: 'running' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
     await phone.reload();
-    await expect(phone.getByRole('status').filter({ hasText: 'running' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
     await button(phone, 'Cancel work').click();
     await expect(phone.getByText('Turn cancelled.')).toBeVisible();
     expect(submissions).toEqual([question, slowQuestion]);
@@ -221,6 +221,7 @@ test('two paired browsers share durable companion state but not private turns', 
                 return '**Packed:** compass and water.';
             }
             if (text === slowQuestion) {
+                live?.update({ activity: 'Planning route' });
                 return new Promise<string>((_, reject) => {
                     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                 });

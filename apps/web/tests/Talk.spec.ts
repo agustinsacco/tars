@@ -199,6 +199,10 @@ test('Composer accepts file selection, drop and paste; sends only retained attac
         await chooser
     ).setFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('one') });
     await expect(button(page, 'Remove notes.txt')).toBeVisible();
+    await button(page, 'Preview notes.txt').click();
+    await expect(page.getByRole('dialog').getByText('one', { exact: true })).toBeVisible();
+    await button(page, 'Close').click();
+    expect(turns).toEqual([]);
     for (const action of ['paste', 'drop']) {
         await field(page).evaluate((el, action) => {
             const data = new DataTransfer();

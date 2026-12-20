@@ -367,6 +367,25 @@
     padding: 0 0 0 9px;
     max-width: min(100%, 240px);
 }
+.chatInspect {
+    min-width: 0;
+    min-height: 40px;
+}
+.chatInspect img {
+    object-fit: cover;
+    border-radius: 5px;
+}
+.chatPreview {
+    width: 100%;
+    max-height: 60dvh;
+    object-fit: contain;
+}
+.chatFileText {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 0;
+    font: 13px/1.6 var(--code);
+}
 .chatFile .icon {
     border-radius: 8px;
 }

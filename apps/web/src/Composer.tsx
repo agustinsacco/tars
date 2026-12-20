@@ -6,11 +6,44 @@ import {
     useState,
     type RefObject
 } from 'react';
-import { useConnection } from './api';
+import { useConnection, type Attachment } from './api';
 import { prepareAttachments } from './attachments';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
 import { Icon, IconButton, Sheet } from './ui';
+
+function Preview({ file, close }: { file: Attachment; close: () => void }) {
+    return (
+        <div
+            onKeyDown={(event) => {
+                if (event.key === 'Escape') event.stopPropagation();
+            }}
+        >
+            <Sheet title={file.name} close={close}>
+                <div className="eyebrow label">
+                    Ready to send · {Math.ceil((file.data.length * 0.75) / 1024)} KiB
+                </div>
+                {file.mime === 'text/plain' ? (
+                    <pre className="chatFileText">
+                        {new TextDecoder().decode(
+                            Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0))
+                        )}
+                    </pre>
+                ) : (
+                    <img
+                        className="chatPreview"
+                        src={`data:${file.mime};base64,${file.data}`}
+                        alt={file.name}
+                    />
+                )}
+                <p className="sub">
+                    This is the prepared content your model will receive. The original file stays on
+                    your device.
+                </p>
+            </Sheet>
+        </div>
+    );
+}
 
 const pickers = [
     { icon: 'camera', label: 'Take a photo', accept: 'image/*' },
@@ -40,6 +73,7 @@ export function Composer({
     const { draft, setDraft, attachments, setAttachments, id, voice } = chat;
     const { online } = useConnection();
     const [menu, setMenu] = useState(false);
+    const [preview, setPreview] = useState<Attachment>();
     const [preparing, setPreparing] = useState(false);
     const [dragging, setDragging] = useState(false);
     const [issue, setIssue] = useState('');
@@ -138,10 +172,24 @@ export function Composer({
                     <div className="chatFiles flex" aria-label="Attachments" role="group">
                         {attachments.map((file, index) => (
                             <span className="chatFile flex" key={index} title={file.name}>
-                                <ChatIcon
-                                    name={file.mime.startsWith('image/') ? 'photo' : 'file'}
-                                />
-                                <span className="truncate">{file.name}</span>
+                                <button
+                                    type="button"
+                                    className="flex chatInspect"
+                                    aria-label={`Preview ${file.name}`}
+                                    onClick={() => setPreview(file)}
+                                >
+                                    {file.mime.startsWith('image/') ? (
+                                        <img
+                                            src={`data:${file.mime};base64,${file.data}`}
+                                            width="30"
+                                            height="30"
+                                            alt=""
+                                        />
+                                    ) : (
+                                        <ChatIcon name="file" />
+                                    )}
+                                    <span className="truncate">{file.name}</span>
+                                </button>
                                 <IconButton
                                     name="x"
                                     label={`Remove ${file.name}`}
@@ -161,6 +209,7 @@ export function Composer({
                 <textarea
                     ref={field}
                     rows={1}
+                    maxLength={32000}
                     aria-label={`Message ${name}`}
                     aria-describedby="chatKeys"
                     placeholder={`Ask ${name}…`}
@@ -232,6 +281,7 @@ export function Composer({
                     }}
                 />
             ))}
+            {preview && <Preview file={preview} close={() => setPreview(undefined)} />}
             {menu && (
                 <div
                     onKeyDown={(event) => {
