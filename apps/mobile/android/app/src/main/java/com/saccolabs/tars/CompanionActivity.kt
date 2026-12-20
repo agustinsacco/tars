@@ -22,7 +22,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.ProgressBar
+import android.widget.FrameLayout
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -33,6 +33,21 @@ import org.json.JSONObject
 class CompanionActivity : Activity() {
     private val workers = Executors.newFixedThreadPool(4)
     private val store by lazy { SessionStore(this) }
+    private val drafts = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
+        java.util.concurrent.TimeUnit.MILLISECONDS, java.util.concurrent.ArrayBlockingQueue<Runnable>(1),
+        java.util.concurrent.ThreadPoolExecutor.DiscardOldestPolicy())
+    private var cover: OpeningView? = null
+    private lateinit var surface: FrameLayout
+
+    private fun reveal(web: WebView) {
+        if (browser !== web) return
+        val overlay = cover ?: return
+        cover = null
+        web.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        overlay.animate().alpha(0f).setDuration(180).withEndAction {
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }.start()
+    }
     private var transport: CompanionTransport? = null
     private var pairedSession: Session? = null
     private var browser: WebView? = null
@@ -65,7 +80,11 @@ class CompanionActivity : Activity() {
         val attempt = ++generation
         val retained = transport
         val previousSession = pairedSession
-        if (retained == null) setContentView(ProgressBar(this))
+        if (retained == null) {
+            surface = FrameLayout(this)
+            setContentView(surface)
+        }
+        cover = OpeningView(this).also { surface.addView(it) }
         workers.execute {
             try {
                 val session = checkNotNull(store.load())
@@ -77,6 +96,7 @@ class CompanionActivity : Activity() {
                     if (retained == null) channel.close()
                     throw error
                 }
+                val resume = runCatching { store.workspace(session) }.getOrDefault("")
                 runCatching { DeviceReminders.onOpen(this, session) }
                 runOnUiThread {
                     if (generation == attempt && !isFinishing) {
@@ -84,7 +104,7 @@ class CompanionActivity : Activity() {
                         if (retained == null) {
                             transport = channel
                             pairedSession = session
-                            showCompanion(channel)
+                            showCompanion(channel, resume)
                         } else resumeVerifiedPage()
                     } else if (retained == null) channel.close()
                 }
@@ -96,7 +116,7 @@ class CompanionActivity : Activity() {
         }
     }
 
-    private fun showCompanion(channel: CompanionTransport) {
+    private fun showCompanion(channel: CompanionTransport, resume: String) {
         val view = WebView(this)
         browser = view
         val host = channel.host
@@ -114,6 +134,10 @@ class CompanionActivity : Activity() {
         }
         CookieManager.getInstance().setAcceptCookie(false)
         view.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(web: WebView, url: String) {
+                // Older hosts have no ready event. Never leave a permanent overlay.
+                web.postDelayed({ reveal(web) }, 1800L)
+            }
             // The companion is a single document. No external intents or replacement pages.
             override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest) = true
 
@@ -165,8 +189,12 @@ class CompanionActivity : Activity() {
             }
         }
         val script = assets.open("transport.js").bufferedReader().use { it.readText() }
-        WebViewCompat.addDocumentStartJavaScript(view, script, origins)
-        setContentView(view)
+        WebViewCompat.addDocumentStartJavaScript(view, resume + script, origins)
+        view.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        surface.addView(view, 0)
+        view.postDelayed({
+            if (browser === view && cover != null) exit("Opening Tars timed out. Check your private connection and retry.")
+        }, 30000L)
         view.loadUrl("${host.origin}/")
     }
 
@@ -201,6 +229,16 @@ class CompanionActivity : Activity() {
                         } else reply.postMessage((if (verified) response else failure).toString())
                     }
                 }
+            }
+            "ready" -> if (transport === channel) browser?.let { web ->
+                web.postVisualStateCallback(0, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) { reveal(web) }
+                })
+            }
+            "workspace" -> if (transport === channel && raw.length <= 200000) {
+                val session = pairedSession ?: return
+                val state = message.optJSONObject("value") ?: return
+                drafts.execute { runCatching { store.saveWorkspace(session, state) } }
             }
             "abort" -> channel.abort(message.optLong("id"))
             "oauth" -> if (resumed && picker?.pending != true && channel === transport) {
@@ -279,6 +317,7 @@ class CompanionActivity : Activity() {
         browser?.onResume()
         answerMic()
         picker?.resume()
+        if (picker != null) browser?.let { reveal(it) }
     }
 
     override fun onPause() {
@@ -333,6 +372,7 @@ class CompanionActivity : Activity() {
 
     override fun onDestroy() {
         destroyPage()
+        drafts.shutdown()
         workers.shutdownNow()
         super.onDestroy()
     }
