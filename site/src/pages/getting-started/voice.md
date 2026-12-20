@@ -95,10 +95,11 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 
 ## Speak, dictate or type
 
-- **Talk:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
+- **Live voice:** start from Talk in personal mode. A ready Haru host and compatible app stream speech in both directions. On Android, update the signed app in place for the native microphone, speaker and persistent connection. No new pairing is required.
+- **Standard voice:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
   submits the recording. Tars listens again after each spoken reply while the app is open.
   For a single turn, hold the mark until listening, then release to finish.
-  Talk sends a final transcript directly; a recognized reminder can schedule work.
+  Standard voice sends a final transcript directly; a recognized reminder can schedule work.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
   before pressing Send. **Settings → Voice & touch** has local mic and clip tests, not a host
   inference test.
@@ -115,7 +116,17 @@ devices. Restart the host speech service after an upgrade. Voice Studio lets you
 and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
 different with other text or a different runtime.
 
-**Realtime Lab** is experimental. It uses a separate local Haru runtime, not the normal Talk voice. Open **Settings → Haru voice** to change the tone, accent or authorized reference for your next session. Haru can speak while listening, but it cannot verify facts or take actions. Review a microphone transcript and confirm before sending it to Core. Use **Read Core reply aloud** for the actual reply. See the [runtime requirements](https://github.com/agustinsacco/tars/tree/main/services/voice#haru-realtime-lab).
+Live voice uses local Haru for conversation. Adjust tone, accent or an authorized reference in voice settings. Haru cannot check facts or take actions. Review the microphone transcript before sending it to Core. You can keep talking while Core works. Only trust the separate Core result. Verified replies use the standard speech voice. When Haru refreshes its temporary context it forgets its side of the conversation, not your Core history.
+
+For [supported hosts](https://github.com/agustinsacco/tars/tree/main/services/voice#haru-realtime-voice), install the runtime separately. After reviewing the download and hardware requirements, run:
+
+```bash
+tars voice realtime install --yes
+tars voice realtime enable --yes
+tars voice realtime status
+```
+
+The app never restarts your microphone after a disconnect. Check permissions and the private connection, then tap to start again.
 
 Open **Settings → Activity → Diagnostics** for this device’s recent trace events. Select a session or turn to inspect timing and rate a reply. Use `tars companion logs` on the host for content-free traces across devices. Private turns are excluded.
 
@@ -127,5 +138,5 @@ when playback starts. They include the network but exclude the initial pause and
 Use a current browser with microphone permission and AudioWorklet support. Serve `/capture.js` as
 same-origin JavaScript. Each recording is limited to 30 seconds; synthesis accepts up to 240
 characters per request. Recognition processes one utterance at a time. Qwen synthesis can stream audio.
-There is no wake phrase, background listening or full-duplex speech model. If speech is busy, unavailable
+There is no wake phrase or background listening. If speech is busy, unavailable
 or denied, return to Talk and type. Check the transcript and Calendar before repeating a request.

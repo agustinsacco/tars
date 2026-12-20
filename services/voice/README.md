@@ -2,17 +2,17 @@
 
 This optional Linux service handles push-to-talk transcription and spoken replies without a cloud speech provider. The Tars gateway remains the authenticated public API; the sidecar listens **only** on `<Tars home>/voice/sidecar.sock` (an owner-only Unix socket). Start both as the same unprivileged user. Do not publish the socket or proxy it separately. Keep text available when voice is not installed, not ready, busy, or times out.
 
-## Haru Realtime Lab
+## Haru realtime voice
 
-This is an opt-in local speech-to-speech experiment, **not a supported replacement for Talk**. Normal speech, dictation and Core playback still require the existing voice services. Haru has no tool access. The engine accepts its voice and style at session start only. See the [usage and privacy guide](../../docs/companion.md#realtime-lab-experimental).
+Talk can stream directly to the local speech model. Standard speech, dictation, microphone transcripts and verified Core playback still use the existing services. Haru has no tool access. The engine accepts its voice and style at session start only. See the [usage and privacy guide](../../docs/companion.md#live-voice).
 
 Target: Ubuntu 24.04 x86-64 with AMD Strix Halo gfx1151, ROCm 7.2.4, CWSR enabled, working unprivileged Bubblewrap namespaces, current render group access to `/dev/kfd` and `/dev/dri/renderD128`, Python 3.12, CMake 3.28, GNU make, g++, ROCm clang++, curl, tar, pkg-config and FFmpeg development libraries. Reserve 14 GiB disk. The launcher requires at least 13 GiB **plus one eighth of physical memory** available. The engine can still refuse to start. Do not disable safety reserves to force a load.
 
 1. Review the [model terms](https://huggingface.co/higurashi-ai/Haru-4B), [unofficial conversion](https://huggingface.co/jsaigou/Haru-4B-bf16-radiance) and [engine fork](https://github.com/jsaigou/radiance-strix/tree/3eafc2440bb0794ab62c48ebe47116bd95ea5c49). This includes third-party native GPU code. A GPU sandbox is not a guarantee against GPU faults.
 2. As the Tars user, run `tars voice realtime install --yes` only if you consent to downloading and building those assets. The installer verifies pinned hashes, adapts the FFmpeg callback for Ubuntu and builds without network access. It does not replace an existing installation or start a service.
-3. Run `tars voice realtime run` in a separate terminal. Keep this process in the foreground. It checks the model checksum and available memory before launching a single lane. It does not unload any other runtime.
-4. Run `tars voice realtime status` in another terminal. Open the Lab only when ready. Stop the foreground process with Ctrl+C. Do not publish a port. The gateway uses the private Unix socket `data/gateway/duplex/engine.sock`. The engine listens only inside its own network namespace.
-5. Qualify latency with normal Core traffic before relying on it. Check frame p95 against 133 ms and check interruptions, overheard speech, echo, memory pressure and Core cache reuse. Stop if playback falls behind. No hardware qualification or voice quality is implied by a successful build.
+3. Choose one launcher. For persistent service on Linux with a systemd user manager, run `tars voice realtime enable --yes`. This starts a user service and enables it at login. Use `tars voice realtime stop`, `start` or `restart` for that service. Use `tars voice realtime disable` to stop it and turn off automatic startup. This does not remove models, profiles or history. An existing operator service is never taken over. As an alternative for testing, use `tars voice realtime run` in a separate terminal and keep the process in the foreground. Both launchers check model integrity and available memory before loading the single lane. Neither unloads another runtime.
+4. Run `tars voice realtime status` in another terminal. Start live audio in Talk only when ready. Stop the foreground process with Ctrl+C. Do not publish a port. The gateway uses the private Unix socket `data/gateway/duplex/engine.sock`. The engine listens only inside its own network namespace.
+5. Keep the private HTTPS proxy configured for same-origin WebSocket upgrades at `/v2/realtime/socket`. Never proxy the engine directly. Qualify latency with normal Core traffic before relying on it. Check frame p95 against 133 ms and check interruptions, overheard speech, echo, memory pressure and Core cache reuse. Stop if playback falls behind. No hardware qualification or voice quality is implied by a successful build.
 
 ## Managed CPU setup (recommended)
 

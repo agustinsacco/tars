@@ -21,6 +21,10 @@ tars doctor
 `status` reports the PM2 process and active session. Use logs for heartbeat, cron, extension, and
 task diagnostics.
 
+## Voice diagnostics
+
+Use `tars voice realtime status` for Haru, `tars voice status` for recognition and fallback speech, and `tars voice studio status` for verified reply synthesis. A working engine probe is not a mobile microphone test. Check `tars companion logs --limit 150` for capture, stream readiness, engine frames, network timing and disconnects before restarting anything. Never log audio, session tickets or message content. Check that no one is using live voice first. Only use `tars voice realtime restart` on a TARS-managed unit. Install and enable require separate informed consent. Do not change the Core allocation, signing settings or host reserves as a voice troubleshooting shortcut.
+
 ## Secrets
 
 Ask the operator to run secret entry in their own interactive shell. Do not request the value in
