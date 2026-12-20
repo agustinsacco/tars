@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.59.0](https://github.com/agustinsacco/tars/compare/v1.58.0...v1.59.0) (2026-12-20)
+
+
+### Features
+
+* unify Talk with native Android audio and authenticated realtime streaming ([#214](https://github.com/agustinsacco/tars/issues/214)) ([14f9b8f](https://github.com/agustinsacco/tars/commit/14f9b8f2bafb0c9e2f319a8bf1fc848366eb0f37))
+
 ## [1.58.0](https://github.com/agustinsacco/tars/compare/v1.57.0...v1.58.0) (2026-12-20)
 
 
