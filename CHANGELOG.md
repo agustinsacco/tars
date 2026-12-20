@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.57.0](https://github.com/agustinsacco/tars/compare/v1.56.0...v1.57.0) (2026-12-20)
+
+
+### Features
+
+* keep voice conversations hands-free and recover Android sessions safely ([#210](https://github.com/agustinsacco/tars/issues/210)) ([0673e6f](https://github.com/agustinsacco/tars/commit/0673e6fa89f186efebd0b6fafc5a84c33794f18d))
+
 ## [1.56.0](https://github.com/agustinsacco/tars/compare/v1.55.0...v1.56.0) (2026-12-20)
 
 
