@@ -333,6 +333,7 @@ export class DiscordChannel implements CommunicationChannel {
             const channelMessage: ChannelMessage = {
                 content: userPrompt,
                 senderId: message.author.id,
+                metadata: { guild: Boolean(message.guildId) },
                 senderName: message.author.username,
                 channelId: message.channelId,
                 attachments,

@@ -812,6 +812,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // 5. Inject Interface into Engine
     tarsEngine.setChannelManager(channelManager);
     tarsEngine.setSessionManager(sessionManager);
+    tarsEngine.setMemoryBridge(memory);
     await tarsEngine.initialize();
 
     // 6. Initialize Background Services
@@ -858,7 +859,8 @@ export function wireMessageRouting(
         // live status message and never carries the context footer.
         const isLaneRelay = Boolean(message.metadata?.relay);
 
-        if (!isLaneRelay && rawPrompt.startsWith('/')) {
+        const isolated = isLaneRelay || message.metadata?.guild === true;
+        if (!isolated && rawPrompt.startsWith('/')) {
             const parts = rawPrompt.split(' ');
             const command = parts[0].toLowerCase();
 
@@ -1039,7 +1041,8 @@ export function wireMessageRouting(
                 },
                 undefined,
                 message.attachments,
-                statusEnabled && !isLaneRelay ? updateStatus : undefined
+                statusEnabled && !isolated ? updateStatus : undefined,
+                { isolated }
             );
         } catch (error: unknown) {
             const errorMsg = error instanceof Error ? error.message : String(error);

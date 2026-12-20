@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { resolveMemoryMode } from '../memory/ledger-bridge.js';
 import logger from '../utils/logger.js';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -290,6 +291,10 @@ export async function startCompanion(options: HostOptions) {
     const { home } = options;
     const network = listener(home);
     if (!network?.enabled) return;
+    if (resolveMemoryMode(home).kind !== 'ledger')
+        throw new Error(
+            'Stop Tars. Preview tars companion migrate, then run tars companion migrate --apply before starting the companion.'
+        );
     const gateway = new GatewayServer({
         home,
         port: network.port,

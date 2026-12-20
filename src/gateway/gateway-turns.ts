@@ -220,19 +220,14 @@ export class GatewayTurns {
         timer.unref?.();
         try {
             const reply = await Promise.resolve().then(() =>
-                this.run(
-                    live.text,
-                    controller.signal,
-                    live.isPrivate,
-                    live.isPrivate
-                        ? undefined
-                        : {
-                              turnId: live.id,
-                              committed: () => {
-                                  live.committed = true;
-                              }
+                live.isPrivate
+                    ? this.run(live.text, controller.signal, true)
+                    : this.run(live.text, controller.signal, false, {
+                          turnId: live.id,
+                          committed: () => {
+                              live.committed = true;
                           }
-                )
+                      })
             );
             // Discard late model output, never a receipt for an already committed effect.
             if (live.cause && (!live.committed || live.cause === 'revoked'))

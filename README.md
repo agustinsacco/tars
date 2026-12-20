@@ -57,6 +57,8 @@ to the public internet. See [Companion setup and rollback](docs/companion.md).
 npm install -g @saccolabs/tars
 tars setup             # select a model, configure optional Discord and initialize the workspace
 tars companion setup   # enter your private HTTPS origin and configure your proxy
+tars companion migrate # inspect the memory preview before applying it
+tars companion migrate --apply  # only while stopped
 tars start             # launch the PM2-managed supervisor
 tars companion pair    # approve each device on the host
 ```

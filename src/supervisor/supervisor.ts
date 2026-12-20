@@ -31,6 +31,7 @@ const WORKER_EVENT_DEADLINE_MS = 5 * 60 * 1000;
 export type RunPriority = 'owner' | 'background';
 
 export interface SupervisorRunOptions {
+    readonly isolated?: boolean;
     /** Cancels the turn while it is queued or running. */
     readonly signal?: AbortSignal;
 }
@@ -142,13 +143,27 @@ export class Supervisor extends EventEmitter {
             throw new Error(SUPERVISOR_BUSY_MESSAGE);
         }
         try {
-            await this.withRunSlot('owner', options.signal, false, (run) =>
-                this.executeOwnerTurn(content, onEvent, run, {
+            await this.withRunSlot('owner', options.signal, false, async (run) => {
+                if (options.isolated) {
+                    const answer = await this.executePrivateTurn(
+                        content,
+                        run,
+                        'This is a shared or relayed request. No owner context, tools or external effects are available.'
+                    );
+                    await onEvent({
+                        type: 'text',
+                        content: DLPService.scrub(answer),
+                        role: 'assistant'
+                    });
+                    await onEvent({ type: 'done' });
+                    return;
+                }
+                await this.executeOwnerTurn(content, onEvent, run, {
                     sessionId,
                     attachments,
                     onStatus
-                })
-            );
+                });
+            });
         } catch (error: unknown) {
             const errorMessage =
                 error instanceof RunCancelledError

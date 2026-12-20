@@ -33,9 +33,9 @@ import type { WorkerLifecycle } from '../workers/worker-lifecycle.js';
 import { ManageWorkersTool } from '../tools/manage-workers.js';
 import type { BrokerClient } from '../workers/broker-client.js';
 import { ManageTarsTool } from '../tools/manage-tars.js';
-import { MemoryTool } from '../tools/memory-tool.js';
+import { selectMemoryTools } from '../tools/ledger-memory-tools.js';
 import { routeMcpTools } from '../tools/mcp-tool-router.js';
-import { WorkspaceStore } from '../memory/workspace-store.js';
+import { MemoryBridge } from '../memory/ledger-bridge.js';
 
 import { SessionIdSchema, type SessionManager } from './session-manager.js';
 import { LocalRateLimiter } from './rate-limiter.js';
@@ -489,7 +489,8 @@ export class TarsEngine extends EventEmitter {
     private mcpBridge!: McpBridge;
     private allTools: RuntimeTool[] = [];
     public activeTools: ToolStatus[] = [];
-    private readonly workspace: WorkspaceStore;
+    private memoryBridge: MemoryBridge;
+    private unsubscribeMemory?: () => void;
     private workspacePromptSnapshot: string | null = null;
     /** One compactor per session history; concurrent requests share its result. */
     private readonly compactionsInFlight = new Map<string, Promise<boolean>>();
@@ -504,7 +505,17 @@ export class TarsEngine extends EventEmitter {
             tarsConfig.maxRPM || 14,
             tarsConfig.maxTPM || 900000
         );
-        this.workspace = new WorkspaceStore(tarsConfig.homeDir);
+        this.memoryBridge = MemoryBridge.open(tarsConfig.homeDir);
+        this.setMemoryBridge(this.memoryBridge);
+    }
+
+    public setMemoryBridge(memory: MemoryBridge) {
+        this.unsubscribeMemory?.();
+        this.memoryBridge = memory;
+        this.workspacePromptSnapshot = null;
+        this.unsubscribeMemory = memory.onChange(() => {
+            this.workspacePromptSnapshot = null;
+        });
     }
 
     /** Provide the passive broker and explicit owned-process lifecycle to native worker tools. */
@@ -547,10 +558,11 @@ export class TarsEngine extends EventEmitter {
         }
 
         // Gather native tools
-        const routedMcpTools = routeMcpTools(mcpTools);
+        const memoryTools = selectMemoryTools(this.memoryBridge, mcpTools);
+        const routedMcpTools = routeMcpTools(memoryTools.mcpTools);
         const nativeTools: RuntimeTool[] = [
             new ManageTarsTool(this.tarsConfig) as RuntimeTool,
-            new MemoryTool(this.workspace) as RuntimeTool,
+            ...(memoryTools.memoryTool ? [memoryTools.memoryTool as RuntimeTool] : []),
             ...(routedMcpTools.routerTools as RuntimeTool[])
         ];
         if (routedMcpTools.routerTools.length > 0) {
@@ -604,17 +616,7 @@ export class TarsEngine extends EventEmitter {
     private async ensureWorkspaceSnapshot(): Promise<void> {
         if (this.workspacePromptSnapshot !== null) return;
         try {
-            const snapshot = await this.workspace.snapshot();
-            const sections: string[] = [];
-            if (snapshot.soul) sections.push(`## Identity (workspace/SOUL.md)\n\n${snapshot.soul}`);
-            if (snapshot.memory) sections.push(snapshot.memory);
-            if (snapshot.user) sections.push(snapshot.user);
-            sections.push(
-                'When the memory tool is available, use it to keep MEMORY and USER PROFILE current: save durable facts, preferences, and corrections; consolidate instead of hoarding. These sections refresh at the next session boundary.'
-            );
-            if (snapshot.bootstrap) {
-                sections.push(`## FIRST RUN (workspace/BOOTSTRAP.md)\n\n${snapshot.bootstrap}`);
-            }
+            const sections = await this.memoryBridge.promptSections();
             this.workspacePromptSnapshot = `\n\n${sections.join('\n\n')}`;
         } catch (error: unknown) {
             logger.warn(`⚠️ Failed to load memory workspace: ${getErrorMessage(error)}`);
@@ -692,7 +694,14 @@ export class TarsEngine extends EventEmitter {
         if (recallWorkspace) await this.ensureWorkspaceSnapshot();
         const promptOptions = {
             recallWorkspace,
-            extraSystemInstruction: options.extraSystemInstruction
+            extraSystemInstruction: [
+                options.extraSystemInstruction,
+                ...(recallWorkspace && !options.ephemeral && !options.tools
+                    ? [this.memoryBridge.recallBlock(prompt)]
+                    : [])
+            ]
+                .filter(Boolean)
+                .join('\n')
         };
         const systemPrompt = this.getSystemPrompt(promptOptions);
 
@@ -706,7 +715,8 @@ export class TarsEngine extends EventEmitter {
         const tools = (options.tools ?? this.allTools).filter(({ name }) => {
             if (options.allowedToolNames && !options.allowedToolNames.includes(name)) return false;
             if (name === 'send_notification' && options.allowNotifications === false) return false;
-            if (name === 'memory' && !allowMemoryWrites) return false;
+            if (['memory', 'manage_facts', 'manage_notes'].includes(name) && !allowMemoryWrites)
+                return false;
             return true;
         });
         const exposedToolNames = new Set(tools.map(({ name }) => name));

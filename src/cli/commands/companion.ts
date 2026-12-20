@@ -109,27 +109,28 @@ export function registerCompanion(program: Command) {
         .description('Preview legacy memory import; print counts only')
         .option('--apply', 'Import after a successful preview. Preserve original files.')
         .action(async (options: { apply?: boolean }) => {
-            const {
-                previewLegacyImport,
-                openMemoryLedger,
-                importLegacyMemory,
-                closeMemoryLedgers
-            } = await import('../../memory/ledger.js');
+            const { cutoverLegacyMemory } = await import('../../memory/ledger-bridge.js');
+            const { closeMemoryLedgers } = await import('../../memory/ledger.js');
+            const { assertTarsHomeInactive } = await import('../../utils/pm2-processes.js');
+            const { withTarsHomeMutationLease } = await import('../../utils/tars-home-lease.js');
             const home = getTarsHome();
             try {
-                const preview = previewLegacyImport(home);
-                if (!preview.balanced || !preview.originalsUnchanged)
-                    throw new Error('Import preview failed verification.');
-                const result = options.apply
-                    ? importLegacyMemory(openMemoryLedger(home), home, { dryRun: false })
-                    : preview;
+                const result = await withTarsHomeMutationLease(
+                    home,
+                    'review memory cutover',
+                    async () => {
+                        if (options.apply)
+                            await assertTarsHomeInactive(home, 'switch memory stores');
+                        return cutoverLegacyMemory(home, { dryRun: !options.apply });
+                    }
+                );
                 console.log(
                     JSON.stringify(
                         {
                             dryRun: result.dryRun,
                             batchId: result.batchId,
                             counts: result.totals,
-                            deferred: result.deferred.length,
+                            status: result.status,
                             balanced: result.balanced,
                             originalsUnchanged: result.originalsUnchanged
                         },
