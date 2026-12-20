@@ -12,6 +12,7 @@ import {
 } from './api';
 import { Brand, Problem } from './ui';
 import { InstallButton, InstallProvider } from './Install';
+import { clearWorkspace, readWorkspace } from './workspace';
 import { App } from './App';
 import './style.css';
 
@@ -228,6 +229,7 @@ function Root() {
         setExpired(false);
     }
     function forget() {
+        if (session) clearWorkspace(session);
         if (mobile) native({ type: 'logout' });
         else {
             try {
@@ -351,6 +353,13 @@ function Gateway({
                     if (current.deviceId !== session.deviceId)
                         throw Error('Trusted device changed. Pair again.');
                 }
+                // Never reveal a saved draft before the host accepts this device.
+                if (!trusted && (mobile || session) && readWorkspace(session?.deviceId).draft) {
+                    await cache.fetchQuery({
+                        queryKey: ['settings'],
+                        queryFn: () => api.request('settings', 'GET', undefined, signal)
+                    });
+                }
                 setOffline(false);
                 return value;
             },
@@ -380,6 +389,23 @@ function Gateway({
         },
         [cache]
     );
+    const opening = !hello.data && !hello.error && !(expired && mobile) && window.isSecureContext;
+    useEffect(() => {
+        const launch = document.getElementById('launch')!;
+        launch.hidden = false;
+        launch.classList.toggle('out', !opening);
+        if (opening) return;
+        launch.setAttribute('aria-hidden', 'true');
+        const done = window.setTimeout(() => {
+            launch.hidden = true;
+        }, 220);
+        if (mobile) window.ReactNativeWebView?.postMessage(JSON.stringify({ type: 'ready' }));
+        return () => {
+            window.clearTimeout(done);
+            launch.removeAttribute('aria-hidden');
+        };
+    }, [opening]);
+    if (opening) return null;
     if ((expired && mobile) || !hello.data || !window.isSecureContext)
         return (
             <main className="pair stack">

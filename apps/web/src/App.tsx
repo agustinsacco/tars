@@ -14,6 +14,7 @@ import { Calendar } from './Calendar';
 import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
 import { Talk } from './Talk';
+import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
 
@@ -33,7 +34,8 @@ function preferences(): AudioPrefs {
     }
 }
 export function App({ reconnect }: { reconnect: () => void }) {
-    const { online, host } = useConnection();
+    const { online, host, deviceId, trusted } = useConnection();
+    const [workspace] = useState(() => readWorkspace(deviceId, trusted));
     const settings = useSnapshot('settings', 60000),
         inbox = useSnapshot('inbox', 15000),
         calendar = useSnapshot('calendar', 30000);
@@ -41,9 +43,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
         [tab, setTab] = useState<Tab>('talk'),
         [day, setDay] = useState<string>();
     const [privateMode, setPrivate] = useState(false),
-        [showChat, setShowChat] = useState(false),
+        [showChat, setShowChat] = useState(workspace.chat || !!workspace.pending),
         [panel, setPanel] = useState<Section | Item>();
-    const chat = useConversation(privateMode, prefs, () => setShowChat(true));
+    const chat = useConversation(privateMode, prefs, () => setShowChat(true), workspace);
+    useEffect(() => {
+        if (privateMode) return;
+        writeWorkspace(
+            { draft: chat.draft, chat: showChat, pending: chat.id ?? undefined },
+            deviceId,
+            trusted
+        );
+    }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
+    const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
         zone = settings.data?.zone || localZone;
     const items = inbox.data?.items.filter(isOpen),
@@ -94,7 +105,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 e.preventDefault();
                 open('commands');
             }
-            if (e.key === 'Escape' && !panel) {
+            if (e.key === 'Escape' && !panel && !e.defaultPrevented) {
                 if (chat.stage) chat.stopMedia();
                 else setShowChat(false);
             }
@@ -242,14 +253,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
                                 onClick={() => {
                                     chat.switchScope();
                                     setPrivate(!privateMode);
-                                    setShowChat(false);
+                                    setShowChat(
+                                        privateMode && readWorkspace(deviceId, trusted).chat
+                                    );
                                     go('talk');
                                 }}
                             />
                         </div>
                         <p>
-                            Switching clears this draft and any private messages on this device.
-                            Provider retention policies are separate.
+                            Personal text drafts stay on this device. Leaving private mode clears
+                            private messages and drafts. Attachments are not saved. Provider
+                            retention policies are separate.
                         </p>
                         {chat.id && (
                             <p>Wait for this turn to finish or cancel it before switching.</p>
@@ -262,7 +276,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         <div className="eyebrow">Current turn</div>
                         <pre className="tui">
                             {chat.id
-                                ? `${chat.id}\n${chat.state}`
+                                ? chat.status.data?.activity || chat.state
                                 : 'No active turn on this device.'}
                         </pre>
                         <div className="cell">
@@ -282,6 +296,34 @@ export function App({ reconnect }: { reconnect: () => void }) {
                                 onClick={() => go('inbox')}
                             />
                         </div>
+                        {!privateMode && (
+                            <>
+                                <div className="eyebrow label">Background work</div>
+                                <Loading query={activity} />
+                                {activity.data && !activity.data.available && (
+                                    <p className="sub">Worker status unavailable.</p>
+                                )}
+                                {activity.data?.available && !activity.data.workers.length && (
+                                    <p className="sub">No background runs reported.</p>
+                                )}
+                                {activity.data?.workers.map((worker) => (
+                                    <Row
+                                        key={worker.id}
+                                        icon="pulse"
+                                        title={worker.name}
+                                        signal={
+                                            worker.state === 'running' ||
+                                            worker.state === 'awaiting_direction'
+                                        }
+                                        detail={
+                                            worker.state.replaceAll('_', ' ') +
+                                            ' · ' +
+                                            new Date(worker.updatedAt).toLocaleString()
+                                        }
+                                    />
+                                ))}
+                            </>
+                        )}
                         <Loading query={inbox} />
                         {inbox.data?.items.map((i) => (
                             <details key={i.id}>
@@ -378,6 +420,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 {tab === 'talk' ? (
                     <Talk
                         chat={chat}
+                        openChat={() => setShowChat(true)}
                         showChat={showChat}
                         name={name}
                         privateMode={privateMode}

@@ -6,9 +6,11 @@ import {
     resource,
     useConnection,
     useSnapshot,
+    type Attachment,
     type Message,
     type Turn
 } from './api';
+import { readWorkspace, type Workspace } from './workspace';
 import { Voice, type AudioPrefs, type Stage } from './voice';
 
 function pendingId() {
@@ -27,17 +29,23 @@ function remember(id?: string) {
         /* In-memory tab */
     }
 }
-export function useConversation(privateMode: boolean, prefs: AudioPrefs, openChat: () => void) {
-    const { api, online } = useConnection(),
+export function useConversation(
+    privateMode: boolean,
+    prefs: AudioPrefs,
+    openChat: () => void,
+    workspace: Workspace
+) {
+    const { api, online, deviceId, trusted } = useConnection(),
         cache = useQueryClient();
-    const [draft, setDraft] = useState(''),
+    const [attachments, setAttachments] = useState<Attachment[]>([]);
+    const submittedFiles = useRef<Attachment[]>([]);
+    const [draft, setDraft] = useState(workspace.draft),
         [error, setError] = useState<Error | null>(null);
     const [ephemeral, setEphemeral] = useState<Message[]>([]);
     // An admitted turn may not yet be in the host's history projection.
     const [recent, setRecent] = useState<Message[]>([]);
-    const previousIds = useRef(new Set<string>());
     const [stage, setStage] = useState<Stage>();
-    const [id, setId] = useState(pendingId),
+    const [id, setId] = useState(() => workspace.pending ?? pendingId()),
         [sending, setSending] = useState(false);
     const submission = useRef(''),
         busy = useRef(!!id);
@@ -55,18 +63,7 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
     const saved = history.data?.messages || [];
     const messages = privateMode
         ? ephemeral
-        : [
-              ...saved,
-              ...recent.filter(
-                  (m) =>
-                      !saved.some(
-                          (s) =>
-                              !previousIds.current.has(s.id) &&
-                              s.role === m.role &&
-                              s.text === m.text
-                      )
-              )
-          ];
+        : [...saved, ...recent.filter((m) => !saved.some((s) => s.id === m.id))];
     const status = useQuery({
         queryKey: ['turns', id],
         enabled: !!id && online && !sending,
@@ -75,9 +72,11 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         refetchInterval: (q) =>
             q.state.error
                 ? false
-                : stage?.phase === 'checking' && q.state.dataUpdateCount < 40
-                  ? 125
-                  : 900,
+                : q.state.dataUpdateCount < 40
+                  ? stage?.phase === 'checking'
+                      ? 125
+                      : 200
+                  : 700,
         gcTime: 0
     });
     const cancel = useMutation({
@@ -89,6 +88,7 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         setId(null);
         busy.current = false;
         submission.current = '';
+        submittedFiles.current = [];
     }, []);
     const stopMedia = useCallback(() => {
         if (voice.active) voice.end();
@@ -118,6 +118,8 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         if (status.error instanceof ApiError && [404, 410].includes(status.error.status)) {
             const missing = submission.current;
             setDraft((current) => current || missing);
+            const files = submittedFiles.current;
+            if (files.length) setAttachments((current) => (current.length ? current : files));
             setError(
                 status.error.status === 410
                     ? status.error
@@ -138,7 +140,12 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         if (turn.state === 'done') {
             (privateMode ? setEphemeral : setRecent)((prev) => [
                 ...prev,
-                { role: 'assistant', text: turn.text, id, at: new Date().toISOString() }
+                {
+                    role: 'assistant',
+                    text: turn.text,
+                    id: id + '.assistant',
+                    at: new Date().toISOString()
+                }
             ]);
             if (turn.text && online) void voice.answer(turn.text);
             else stopMedia();
@@ -161,7 +168,8 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         stopMedia
     ]);
     async function send(text: string, spoken = false) {
-        text = text.trim();
+        const files = spoken ? [] : attachments;
+        text = text.trim() || (files.length ? 'Please review the attached files.' : '');
         if (!text || busy.current) return;
         if (!online || !navigator.onLine) {
             setDraft(text);
@@ -171,16 +179,19 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         const turnId = crypto.randomUUID();
         if (!privateMode) {
             remember(turnId);
-            previousIds.current = new Set(saved.map((s) => s.id));
             setRecent([]);
         }
         busy.current = true;
         submission.current = text;
+        submittedFiles.current = files;
         setId(turnId);
         setSending(true);
         setError(null);
         cancel.reset();
-        setDraft('');
+        if (!spoken) {
+            setDraft('');
+            setAttachments([]);
+        }
         openChat();
         if (!spoken) stopMedia();
         try {
@@ -188,6 +199,7 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
                 id: turnId,
                 text,
                 private: privateMode,
+                ...(files.length && { attachments: files }),
                 ...(spoken && {
                     voice: {
                         transcript: text,
@@ -198,7 +210,13 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
             });
             (privateMode ? setEphemeral : setRecent)((prev) => [
                 ...prev,
-                { role: 'user', text, id: turnId + ':user', at: new Date().toISOString() }
+                {
+                    role: 'user',
+                    text,
+                    id: turnId + '.user',
+                    at: new Date().toISOString(),
+                    ...(files.length && { files: files.map(({ name, mime }) => ({ name, mime })) })
+                }
             ]);
             if (!privateMode) void cache.invalidateQueries({ queryKey: ['history'] });
         } catch (e) {
@@ -206,7 +224,10 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
             if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
                 clear();
                 setError(e);
-                setDraft(text);
+                if (!spoken) {
+                    setDraft((current) => current || text);
+                    setAttachments((current) => (current.length ? current : files));
+                }
                 stopMedia();
             }
         } finally {
@@ -224,13 +245,16 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         stopMedia();
         setEphemeral([]);
         setRecent([]);
-        setDraft('');
+        setAttachments([]);
+        setDraft(privateMode ? readWorkspace(deviceId, trusted).draft : '');
         setError(null);
     }
     const state = id ? (sending ? 'Sending' : status.data?.state || 'Checking') : null;
     return {
         draft,
         setDraft,
+        attachments,
+        setAttachments,
         error,
         messages,
         stage,

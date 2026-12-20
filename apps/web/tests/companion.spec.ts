@@ -138,13 +138,13 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
                     messages.push(
                         {
                             role: 'user',
-                            id: 'u' + body.id,
+                            id: body.id + '.user',
                             text: body.text,
                             at: new Date().toISOString()
                         },
                         {
                             role: 'assistant',
-                            id: body.id,
+                            id: body.id + '.assistant',
                             text: turn.text,
                             at: new Date().toISOString()
                         }

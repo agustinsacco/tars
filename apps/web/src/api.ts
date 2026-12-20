@@ -40,13 +40,21 @@ export interface Settings {
     models: string[];
     connections: { name: string; status: string }[];
 }
+export interface Attachment {
+    name: string;
+    mime: string;
+    data: string;
+}
 export interface Message {
+    files?: Pick<Attachment, 'name' | 'mime'>[];
     id: string;
     role: 'user' | 'assistant';
     text: string;
     at: string;
 }
 export interface Turn {
+    partial?: string;
+    activity?: string;
     id: string;
     state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
     text: string;
@@ -120,6 +128,10 @@ export interface BrowserState {
 }
 interface Snapshot {
     settings: Settings;
+    activity: {
+        available: boolean;
+        workers: { name: string; id: string; state: string; updatedAt: string }[];
+    };
     history: { messages: Message[] };
     inbox: { items: Item[] };
     calendar: CalendarSnapshot;

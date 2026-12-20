@@ -16,6 +16,16 @@ The default web session lasts for one tab. On a personal HTTPS device you can op
 
 ## Speech and accounts
 
+## One conversation
+
+Open **Conversation** from Talk. Search the shared timeline or load older messages. Compaction shortens the model's working context, not the companion transcript. A typed question and a spoken follow-up use the same owner session. While an answer is in progress, the app displays available response text and activity. **Settings → Activity** also shows reported worker states. It does not start jobs or grant permissions.
+
+A personal text draft stays on that device: in the tab for a temporary web session, in local browser storage for a trusted device, or encrypted with Android Keystore on the updated app. Sign out to clear the local draft. Attachments and private drafts do not resume. An unfinished personal turn is checked by ID, never automatically sent again.
+
+Use the composer to attach photos, documents or source text. The client prepares images and extracts document text locally. The host sends this material to the **configured reasoning model**. If that model is remote, so is the analysis. Choose a local model with vision for local image analysis. Files cannot authorize actions. Shared history retains file names, the question and the answer, which can quote file contents. Attach the file again if the model needs the original.
+
+## Speech and accounts
+
 Open **Settings → Voice & touch** or run `tars voice setup` on the host. [Local speech](../services/voice/README.md) uses Whisper and Piper. [Voice Studio](../services/voice/gufo.md) adds optional streaming Qwen synthesis on supported AMD hosts. Test, preview and save a profile before using it for conversation. Recording still uses short clips. TARS does not run an always-on microphone or a second full-duplex reasoning model.
 
 Speech and typed messages share one owner conversation. The conversational frontend passes the original transcript plus a separate suggestion for TARS Core. The transcript controls the request. Suggestions cannot authorize actions. Try “Keep your replies short”, “Set humor to dry”, “Turn on quiet mode” or “Pause my reminder to check the mail”. A preference such as “I prefer morning meetings” creates an Inbox suggestion, not an approved fact. Private turns skip these actions.

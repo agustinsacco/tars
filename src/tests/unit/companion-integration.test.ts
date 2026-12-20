@@ -9,6 +9,7 @@ import {
     approvePairing,
     revokeGatewayDevice
 } from '../../gateway/index.js';
+import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
 import { closeMemoryLedgers } from '../../memory/ledger.js';
 import { putAttentionItem } from '../../attention/attention-service.js';
@@ -28,10 +29,27 @@ async function paired() {
             _private: boolean,
             _instruction?: string,
             _tools?: unknown,
-            _suggestion?: string
+            _suggestion?: string,
+            _live?: LiveTurn
         ) => 'Ready.'
     );
-    const options = { home, model: 'local', supervisor: { runCompanion } };
+    const options = {
+        home,
+        model: 'local',
+        supervisor: { runCompanion },
+        listWorkers: async () => [
+            {
+                id: randomUUID(),
+                name: 'Research',
+                emoji: '📚',
+                state: 'running',
+                scope: 'private scope',
+                objective: 'sensitive objective',
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString()
+            }
+        ]
+    };
     const committed = vi.fn();
     const gateway = new GatewayServer({
         home,
@@ -100,6 +118,67 @@ describe('companion over a paired HTTP session', () => {
         revokeGatewayDevice(home, deviceId);
         await api('history', undefined, 'GET', 401);
     });
+    it('reports background worker state without exposing prompts or scope', async () => {
+        const { api } = await paired();
+        const activity = await api('activity');
+        expect(activity).toMatchObject({
+            available: true,
+            workers: [{ name: 'Research', state: 'running' }]
+        });
+        expect(Object.keys(activity.workers[0]).sort()).toEqual([
+            'id',
+            'name',
+            'state',
+            'updatedAt'
+        ]);
+    });
+
+    it('streams a file turn without triggering direct commands or recording the payload', async () => {
+        const { api, runCompanion } = await paired();
+        const id = randomUUID(),
+            text = 'Remind me in ten minutes to call.';
+        const attachment = {
+            name: 'sample.txt',
+            mime: 'text/plain',
+            data: Buffer.from('Example file body').toString('base64')
+        };
+        let release!: () => void;
+        const finish = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        runCompanion.mockImplementationOnce(
+            async (_text, _signal, _private, _instruction, tools, _suggestion, live) => {
+                expect(tools).toEqual([]);
+                expect(live?.attachments).toEqual([attachment]);
+                live?.update({ activity: 'Writing', delta: 'First words' });
+                await finish;
+                return 'First words and last.';
+            }
+        );
+        try {
+            await api('turns', { id, text, attachments: [attachment] });
+            await vi.waitFor(async () =>
+                expect(await api('turns/' + id)).toMatchObject({
+                    state: 'running',
+                    partial: 'First words',
+                    activity: 'Writing'
+                })
+            );
+        } finally {
+            release();
+        }
+        await vi.waitFor(async () =>
+            expect(await api('turns/' + id)).toMatchObject({
+                state: 'done',
+                text: 'First words and last.'
+            })
+        );
+        expect((await api('calendar')).tasks).toHaveLength(0);
+        const history = await api('history', { query: 'call' });
+        expect(history.messages[0].files).toEqual([{ name: 'sample.txt', mime: 'text/plain' }]);
+        expect(JSON.stringify(history)).not.toContain(attachment.data);
+    });
+
     it('manages settings and existing reminders by voice without granting model authority', async () => {
         const { api, turn, runCompanion } = await paired();
         await turn('Keep your answers brief.');

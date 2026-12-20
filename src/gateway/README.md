@@ -40,7 +40,7 @@ await gateway.start();
 await gateway.stop();
 ```
 
-### `run(text: string, signal: AbortSignal, isPrivate: boolean): Promise<string>`
+### `run(text, signal, isPrivate, effect?, voice?, live?): Promise<string>`
 
 Runs one owner turn and resolves with the final reply text.
 
@@ -78,18 +78,20 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 ## Endpoints owned by the gateway
 
-| Endpoint                    | Auth   | Result                                                                      |
-| --------------------------- | ------ | --------------------------------------------------------------------------- |
-| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                          |
-| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                |
-| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                   |
-| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                            |
-| `POST /v2/turns`            | yes    | `{id, text, private?, voice?}` → `202 {id, state}`; identical retry → `200` |
-| `GET /v2/turns/:id`         | yes    | `{id, state, text}`                                                         |
-| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window               |
-| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages           |
-| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                    |
-| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                        |
+| Endpoint                    | Auth   | Result                                                                                           |
+| --------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
+| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                                               |
+| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                                     |
+| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                        |
+| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                 |
+| `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`        |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?}`                                                         |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                    |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                |
+| `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. |
+| `GET /v2/activity`          | yes    | Reported worker names and states only. No prompts, commands or worker results.                   |
+| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                                         |
+| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                                             |
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.
@@ -99,6 +101,13 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
 - Turn ids are chosen by the client: 8–128 characters from `A–Z a–z 0–9 _ -`. They are durable
   idempotency keys. Retrying the same id with the same device, text and privacy returns the
   original receipt. Any change gets `409`.
+- A turn can include up to four `{name, mime, data}` attachments. Data is base64 of JPEG, PNG
+  or UTF-8 text. Limit: 4 MiB decoded total, 2 MiB per image, 64 KiB of text combined.
+  Do not combine attachments and voice. The model sees the payload only for this turn.
+  Shared history may have `files: [{name,mime}]`. The answer can quote the supplied material.
+- While running, `live.update` projects cumulative answer text and current activity for polling.
+  These temporary updates are not final receipts. Reconnect with the same turn ID. Never resubmit
+  after an unknown outcome. Cancellation and revocation discard the preview.
 - A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
   equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
   the saved conversation or a grant. Only the transcript drives deterministic actions and recall.
