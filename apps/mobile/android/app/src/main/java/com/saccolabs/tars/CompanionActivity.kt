@@ -11,9 +11,11 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -35,6 +37,8 @@ class CompanionActivity : Activity() {
     private var pairedSession: Session? = null
     private var browser: WebView? = null
     private var microphone: PermissionRequest? = null
+    private var picker: CompanionPicker? = null
+    @Volatile private var verified = false
     private var resumed = false
     private var generation = 0
     private val audio by lazy { checkNotNull(getSystemService(AudioManager::class.java)) }
@@ -59,24 +63,30 @@ class CompanionActivity : Activity() {
             return
         }
         val attempt = ++generation
-        setContentView(ProgressBar(this))
+        val retained = transport
+        val previousSession = pairedSession
+        if (retained == null) setContentView(ProgressBar(this))
         workers.execute {
             try {
                 val session = checkNotNull(store.load())
-                val channel = CompanionTransport(session) { bytes ->
+                if (retained != null) check(session.matches(previousSession))
+                val channel = retained ?: CompanionTransport(session) { bytes ->
                     runCatching { DeviceReminders.onCalendar(this, session, bytes) }
                 }
                 try { check(channel.host.hello() == session.identity) } catch (error: Exception) {
-                    channel.close()
+                    if (retained == null) channel.close()
                     throw error
                 }
                 runCatching { DeviceReminders.onOpen(this, session) }
                 runOnUiThread {
                     if (generation == attempt && !isFinishing) {
-                        transport = channel
-                        pairedSession = session
-                        showCompanion(channel)
-                    } else channel.close()
+                        verified = true
+                        if (retained == null) {
+                            transport = channel
+                            pairedSession = session
+                            showCompanion(channel)
+                        } else resumeVerifiedPage()
+                    } else if (retained == null) channel.close()
                 }
             } catch (_: Exception) {
                 runOnUiThread {
@@ -108,6 +118,7 @@ class CompanionActivity : Activity() {
             override fun shouldOverrideUrlLoading(web: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(web: WebView, request: WebResourceRequest): WebResourceResponse {
+                if (!verified) return channel.blocked()
                 val response = try { channel.asset(request) } catch (_: Exception) { channel.blocked() }
                 if (request.isForMainFrame && response.statusCode != 200) {
                     runOnUiThread { if (browser === web) exit("Could not load the companion on this host.") }
@@ -116,8 +127,23 @@ class CompanionActivity : Activity() {
             }
         }
         view.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(web: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                if (!resumed || !verified || isFinishing || browser !== web || transport !== channel ||
+                    microphone != null || picker?.pending == true || !host.sameOrigin(web.url.orEmpty())) return false
+                val request = CompanionPicker.create(this@CompanionActivity, workers, params, callback) ?: return false
+                picker?.cancel()
+                picker = request
+                // Do not retain a page during a picker until its capture tracks have been interrupted.
+                interrupt { stopped ->
+                    if (stopped == "true" && picker === request && resumed && verified && !isFinishing) request.start()
+                    else request.cancel()
+                }
+                return true
+            }
+
             override fun onPermissionRequest(request: PermissionRequest) {
-                if (!resumed || microphone != null || browser !== view || !host.sameOrigin(request.origin.toString()) ||
+                if (!resumed || !verified || picker?.pending == true || microphone != null ||
+                    browser !== view || !host.sameOrigin(request.origin.toString()) ||
                     !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) {
                     request.deny()
                     return
@@ -147,10 +173,13 @@ class CompanionActivity : Activity() {
     private fun receive(raw: String, channel: CompanionTransport, reply: JavaScriptReplyProxy) {
         if (isFinishing || raw.length > 12 * 1024 * 1024) return
         val message = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        when (message.optString("type")) {
+        val type = message.optString("type")
+        if (!verified && type != "fetch") return
+        when (type) {
             "fetch" -> {
                 val id = message.optLong("id")
                 val failure = JSONObject().put("id", id).put("error", true)
+                if (!verified) return reply.postMessage(failure.toString())
                 val session = pairedSession ?: return reply.postMessage(failure.toString())
                 if (!channel.reserve(id)) return reply.postMessage(failure.toString())
                 workers.execute {
@@ -169,12 +198,12 @@ class CompanionActivity : Activity() {
                         if (revoked) {
                             interrupt()
                             exit(status)
-                        } else reply.postMessage(response.toString())
+                        } else reply.postMessage((if (verified) response else failure).toString())
                     }
                 }
             }
             "abort" -> channel.abort(message.optLong("id"))
-            "oauth" -> if (resumed && channel === transport) {
+            "oauth" -> if (resumed && picker?.pending != true && channel === transport) {
                 val origin = pairedSession?.identity?.origin ?: return
                 val url = message.optString("url")
                 if (!isProviderAuthorization(url, origin)) return
@@ -188,7 +217,7 @@ class CompanionActivity : Activity() {
             }
             "logout" -> forget(null)
             "haptic" -> if (resumed) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            "audio" -> if (message.optBoolean("active") && resumed) {
+            "audio" -> if (message.optBoolean("active") && resumed && picker?.pending != true) {
                 if (!focused) focused = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 if (focused) mutePlayback(false) else interrupt()
             } else releaseFocus()
@@ -206,9 +235,9 @@ class CompanionActivity : Activity() {
         }
     }
 
-    private fun interrupt() {
+    private fun interrupt(after: ValueCallback<String>? = null) {
         mutePlayback(true)
-        browser?.evaluateJavascript("window.dispatchEvent(new Event('tars:interrupt'))", null)
+        browser?.evaluateJavascript("window.dispatchEvent(new Event('tars:interrupt'))", after)
         releaseFocus()
     }
 
@@ -224,17 +253,37 @@ class CompanionActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
         if (requestCode == 1) answerMic()
+        if (requestCode == CompanionPicker.REQUEST) {
+            picker?.permissionResult()
+            if (resumed && verified && !isFinishing) picker?.resume()
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == CompanionPicker.REQUEST) {
+            picker?.result(resultCode, data)
+            if (resumed && verified && !isFinishing) picker?.resume()
+        }
     }
 
     override fun onResume() {
         super.onResume()
         resumed = true
+        resumeVerifiedPage()
+    }
+
+    private fun resumeVerifiedPage() {
+        if (!resumed || !verified || isFinishing) return
+        browser?.visibility = View.VISIBLE
         browser?.onResume()
         answerMic()
+        picker?.resume()
     }
 
     override fun onPause() {
         resumed = false
+        if (picker?.pending == true && picker?.external != true) picker?.cancel()
         if (microphone == null) {
             interrupt()
             browser?.onPause()
@@ -258,11 +307,20 @@ class CompanionActivity : Activity() {
     }
 
     override fun onStop() {
-        // Never keep an unattended microphone or page alive, even if its JS has stalled.
         generation++
+        verified = false
         releaseFocus()
         microphone?.deny()
         microphone = null
+        // Only a launched system picker may retain its paused, muted WebView and file callback.
+        if (!isFinishing && picker?.external == true) browser?.visibility = View.INVISIBLE
+        else destroyPage()
+        super.onStop()
+    }
+
+    private fun destroyPage() {
+        picker?.cancel()
+        picker = null
         transport?.close()
         transport = null
         pairedSession = null
@@ -271,10 +329,10 @@ class CompanionActivity : Activity() {
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }
-        super.onStop()
     }
 
     override fun onDestroy() {
+        destroyPage()
         workers.shutdownNow()
         super.onDestroy()
     }

@@ -16,6 +16,8 @@
         android:fullBackupContent="false"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="false">
+        <provider android:name=".PickerProvider" android:authorities="${applicationId}.picker"
+            android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".ReminderJobService" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <activity android:name=".CompanionActivity" android:exported="false"
