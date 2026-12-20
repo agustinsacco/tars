@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.56.0](https://github.com/agustinsacco/tars/compare/v1.55.0...v1.56.0) (2026-12-20)
+
+
+### Features
+
+* restore scoped Core tools and efficient conversation context for voice and text ([#209](https://github.com/agustinsacco/tars/issues/209)) ([c1e5391](https://github.com/agustinsacco/tars/commit/c1e5391359d7c8b17a51a644e79c274f5b19f7f4))
+
+
+### Bug Fixes
+
+* publish Android updates with a stable signing identity ([#207](https://github.com/agustinsacco/tars/issues/207)) ([0dfa550](https://github.com/agustinsacco/tars/commit/0dfa55095345b292aee59a8256eec4491707f90b))
+
 ## [1.55.0](https://github.com/agustinsacco/tars/compare/v1.54.0...v1.55.0) (2026-12-20)
 
 
