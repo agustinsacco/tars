@@ -15,7 +15,12 @@ assets. Every other authenticated `/v2` endpoint is forwarded to an injected `ha
   allowed for local use.
 - `Strict-Transport-Security` is sent only when the proxy sets `X-Forwarded-Proto: https`.
 - API requests that carry `Origin` must be same-origin (`https`, or `http` on loopback).
-  `Sec-Fetch-Site: cross-site` is refused. Clients send no cookies and no CORS headers.
+  `Sec-Fetch-Site: cross-site` is refused. The gateway grants no CORS access.
+- Use a dedicated HTTPS hostname for trusted browser sessions. **Cookies span ports**: every
+  other HTTPS service on the same hostname and the private proxy must be trusted, even though
+  the gateway binds a session to the exact `Host` (including port). Do not log cookies or
+  authorization headers. Preserve `Host`, `Origin`, `X-Tars-Trusted` and browser fetch metadata;
+  if the proxy sends `X-Forwarded-Proto`, overwrite it with the actual external scheme.
 
 ## Wiring (parent integration)
 
@@ -73,17 +78,18 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 ## Endpoints owned by the gateway
 
-| Endpoint                    | Auth | Result                                                              |
-| --------------------------- | ---- | ------------------------------------------------------------------- |
-| `GET /v2/hello`             | no   | `{version:2, host, fingerprint}`                                    |
-| `POST /v2/pair/start`       | no   | `{code, name}` → `{id, secret}`; consumes the owner's invite        |
-| `POST /v2/pair/claim`       | no   | `{id, secret}` → `{pending:true}` or `{token, deviceId}` (once)     |
-| `POST /v2/turns`            | yes  | `{id, text, private?}` → `202 {id, state}`; identical retry → `200` |
-| `GET /v2/turns/:id`         | yes  | `{id, state, text}`                                                 |
-| `POST /v2/turns/:id/cancel` | yes  | `{id, state, text}`, the real state after a 2 s settle window       |
-| `GET /v2/history`           | yes  | `{messages:[{id, role, text, at}]}`, the last 200 shared messages   |
-| `GET /v2/devices`           | yes  | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`            |
-| `DELETE /v2/devices/:id`    | yes  | `{id, revoked:true}`                                                |
+| Endpoint                    | Auth   | Result                                                              |
+| --------------------------- | ------ | ------------------------------------------------------------------- |
+| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                  |
+| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite        |
+| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)           |
+| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                    |
+| `POST /v2/turns`            | yes    | `{id, text, private?}` → `202 {id, state}`; identical retry → `200` |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text}`                                                 |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window       |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages   |
+| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`            |
+| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                |
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.
@@ -117,7 +123,7 @@ from the TUI/CLI process:
 
 Flow: owner runs the invite command → app `GET /v2/hello` (compare fingerprint) →
 `POST /v2/pair/start` → poll `POST /v2/pair/claim` → owner approves on the TUI → the next claim
-returns the device token exactly once.
+returns `{token, deviceId}` exactly once by default; earlier polls return `{pending:true}`.
 
 Safeguards:
 
@@ -125,8 +131,29 @@ Safeguards:
 - After 5 wrong codes in a row, the active invite is burned.
 - At most 5 pending pairings at a time. Pairings expire 10 minutes after creation or approval.
 
-Tokens (`tars_dev_` + 256 random bits) and pairing secrets are stored only as SHA-256 digests.
-Tokens are accepted only in `Authorization: Bearer`, never in the URL.
+Bearer tokens (`tars_dev_` + 256 random bits), cookie credentials and pairing secrets are stored
+only as SHA-256 digests. Credentials are never accepted in URLs.
+
+### Optional trusted browser or installed web app
+
+By default web pairing still returns a tab-scoped bearer; Android still uses its native broker.
+`GET /v2/hello` advertises `trustedSessions: true` only on configured non-loopback hosts where
+`X-Forwarded-Proto` is absent or `https`. Only offer trust on a secure HTTPS page.
+
+- With explicit opt-in, `POST /v2/pair/claim` adds `X-Tars-Trusted: enroll`. After owner approval
+  it returns `{trusted:true, deviceId}` instead of a bearer. The separate random credential is set
+  as a host-only `__Host-tars` cookie (`Path=/; HttpOnly; Secure; SameSite=Strict`). It expires
+  after 30 days from issue on both browser and host, without sliding renewal.
+- Cookie-authenticated requests must supply `X-Tars-Trusted: <deviceId>`. Require same-origin
+  fetch metadata when present, and an exact matching HTTPS `Origin` for every non-GET request,
+  including enrollment. An explicit `Authorization` header never falls back to a cookie.
+- The browser stores only the device ID and host fingerprint as a restore marker. Relaunch checks
+  the fingerprint, then `GET /v2/session` → `{deviceId}` before showing the app. API traffic is
+  never cached or queued by the service worker. A missing marker disables automatic restore.
+- Signing out forgets the marker across tabs and, when connected, revokes the current device via
+  `DELETE /v2/devices/:id`, which expires its cookie. If revocation cannot be confirmed, **clear
+  site data and revoke the device on the host**. Offline logout cannot invalidate a server-side
+  credential; the app does not replay the deletion on reconnect.
 
 Revocation, whether through the API or `revokeGatewayDevice`:
 

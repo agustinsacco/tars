@@ -4,7 +4,12 @@ import { z } from 'zod';
 import { isDeviceTokenShape } from './gateway-secrets.js';
 import { serveOAuthReturn, serveOAuthResult, type OAuthReturn } from './oauth-return.js';
 import { resolveWebRoot, serveStatic } from './gateway-static.js';
-import { GatewayStore, gatewayDatabasePath, type GatewayDevice } from './gateway-store.js';
+import {
+    GatewayStore,
+    gatewayDatabasePath,
+    TRUSTED_SESSION_TTL_MS,
+    type GatewayDevice
+} from './gateway-store.js';
 import { GatewayTurns } from './gateway-turns.js';
 import {
     GatewayError,
@@ -24,6 +29,7 @@ const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const AUDIO_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav']);
 const OWNED_PATHS = /^\/v2\/(hello|pair\/[^/]+|turns(\/.*)?|history|devices(\/.*)?)$/;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const TRUSTED_COOKIE = '__Host-tars';
 const REVOCATION_POLL_MS = 1000;
 const MAX_FAILED_INVITE_CODES = 5;
 const STOP_GRACE_MS = 2000;
@@ -120,6 +126,37 @@ function hostnameOf(hostHeader: string): string {
     if (host.startsWith('[')) return host.slice(0, host.indexOf(']') + 1);
     const colon = host.lastIndexOf(':');
     return colon >= 0 ? host.slice(0, colon) : host;
+}
+
+// Tailscale Serve preserves Host but need not send X-Forwarded-Proto. Host has already
+// been allowlisted; never enable ambient credentials for the loopback HTTP listener.
+function trustedHost(request: IncomingMessage): string | null {
+    const host = request.headers.host!.toLowerCase();
+    const proto = request.headers['x-forwarded-proto'];
+    if (LOOPBACK_HOSTNAMES.has(hostnameOf(host)) || (proto !== undefined && proto !== 'https'))
+        return null;
+    return host;
+}
+
+function checkTrustedRequest(request: IncomingMessage): string {
+    const host = trustedHost(request);
+    const site = request.headers['sec-fetch-site'];
+    const origin = request.headers.origin;
+    if (
+        !host ||
+        (site !== undefined && site !== 'same-origin') ||
+        ((request.method !== 'GET' || origin !== undefined) && origin !== `https://${host}`)
+    )
+        throw new GatewayError(403, 'Trusted sessions require same-origin HTTPS');
+    return host;
+}
+
+function setTrustedCookie(response: ServerResponse, token: string): void {
+    const maxAge = token ? TRUSTED_SESSION_TTL_MS / 1000 : 0;
+    response.setHeader(
+        'Set-Cookie',
+        `${TRUSTED_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${maxAge}`
+    );
 }
 
 function setCommonHeaders(response: ServerResponse, viaHttps: boolean): void {
@@ -327,7 +364,7 @@ export class GatewayServer {
 
     /**
      * Browser requests to the API must come from the app's own origin. Native clients send no
-     * Origin header. Tokens travel only in the Authorization header, never cookies.
+     * Origin header. Trusted web requests additionally require a custom header and HTTPS.
      */
     private checkSameOrigin(request: IncomingMessage, hostHeader: string): void {
         if (request.headers['sec-fetch-site'] === 'cross-site')
@@ -380,6 +417,20 @@ export class GatewayServer {
     }
 
     private authenticate(request: IncomingMessage): GatewayDevice {
+        // An explicit Authorization header is authoritative, even if malformed. Never
+        // silently switch to another device via an ambient browser cookie.
+        const trustedId = request.headers['x-tars-trusted'];
+        if (request.headers.authorization === undefined && trustedId !== undefined) {
+            const host = checkTrustedRequest(request);
+            const prefix = `${TRUSTED_COOKIE}=`;
+            const cookies = request.headers.cookie
+                ?.split(/;\s*/)
+                .filter((entry) => entry.startsWith(prefix));
+            const token = cookies?.length === 1 ? cookies[0].slice(prefix.length) : '';
+            const device = token && this.store.authenticate(token, host);
+            if (!device || device.id !== trustedId) throw new GatewayError(401, 'Unauthorized');
+            return device;
+        }
         const match = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '');
         const token = match?.[1];
         const device = token && isDeviceTokenShape(token) ? this.store.authenticate(token) : null;
@@ -398,7 +449,8 @@ export class GatewayServer {
             sendJson(response, 200, {
                 version: GATEWAY_PROTOCOL_VERSION,
                 host: this.hostName,
-                fingerprint: this.store.fingerprint()
+                fingerprint: this.store.fingerprint(),
+                ...(trustedHost(request) && { trustedSessions: true })
             });
             return;
         }
@@ -408,15 +460,25 @@ export class GatewayServer {
             sendJson(
                 response,
                 200,
-                pathname === '/v2/pair/start' ? this.pairStart(body) : this.pairClaim(body)
+                pathname === '/v2/pair/start'
+                    ? this.pairStart(body)
+                    : this.pairClaim(body, request, response)
             );
             return;
         }
         // Authenticate before reading the body, so unauthenticated clients cannot upload.
         const device = this.authenticate(request);
         const body = await this.readBody(request, method);
+        // Uploads can outlive logout or owner revocation.
+        if (!this.store.isDeviceActive(device.id)) throw new GatewayError(401, 'Unauthorized');
+        const trusted = request.headers.authorization === undefined;
+        if (trusted && pathname === '/v2/session') {
+            if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
+            sendJson(response, 200, { deviceId: device.id });
+            return;
+        }
         if (OWNED_PATHS.test(pathname)) {
-            await this.owned(response, method, pathname, body, device);
+            await this.owned(response, method, pathname, body, device, trusted);
             return;
         }
         await this.delegate(response, method, pathname, body, device);
@@ -449,16 +511,34 @@ export class GatewayServer {
         return started;
     }
 
-    private pairClaim(body: unknown): { pending: true } | { token: string; deviceId: string } {
+    private pairClaim(
+        body: unknown,
+        request: IncomingMessage,
+        response: ServerResponse
+    ):
+        | { pending: true }
+        | { token: string; deviceId: string }
+        | { trusted: true; deviceId: string } {
         if (!this.pairClaimLimiter.take())
             throw new GatewayError(429, 'Too many pairing attempts; try again shortly');
         const input = parse(PairClaimBody, body);
-        const result = this.store.claimPairing(input.id, input.secret);
+        const trusted = request.headers['x-tars-trusted'];
+        if (
+            trusted !== undefined &&
+            (trusted !== 'enroll' || request.headers.authorization !== undefined)
+        )
+            throw new GatewayError(400, 'Invalid trusted session request');
+        const host = trusted ? checkTrustedRequest(request) : null;
+        const result = this.store.claimPairing(input.id, input.secret, host);
         switch (result.kind) {
             case 'pending':
                 return { pending: true };
             case 'issued':
                 this.log(`Gateway device ${result.deviceId} enrolled`);
+                if (host) {
+                    setTrustedCookie(response, result.token);
+                    return { trusted: true, deviceId: result.deviceId };
+                }
                 return { token: result.token, deviceId: result.deviceId };
             case 'declined':
                 throw new GatewayError(403, 'Pairing was declined');
@@ -476,7 +556,8 @@ export class GatewayServer {
         method: string,
         pathname: string,
         body: unknown,
-        device: GatewayDevice
+        device: GatewayDevice,
+        trusted: boolean
     ): Promise<void> {
         const segments = pathname.split('/').slice(2);
         const [resource, id, action] = segments;
@@ -498,6 +579,7 @@ export class GatewayServer {
                 if (!DEVICE_ID_PATTERN.test(id) || !this.store.revokeDevice(id))
                     throw new GatewayError(404, 'Device not found');
                 this.fence(id);
+                if (trusted && id === device.id) setTrustedCookie(response, '');
                 sendJson(response, 200, { id, revoked: true });
                 return;
             }

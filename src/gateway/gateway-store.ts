@@ -22,7 +22,9 @@ export const INVITE_TTL_MS = 2 * 60 * 1000;
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const MAX_PENDING_PAIRINGS = 5;
 const LAST_SEEN_RESOLUTION_MS = 60 * 1000;
-const SCHEMA_VERSION = 1;
+export const TRUSTED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SCHEMA_VERSION = 2;
+const ACTIVE_DEVICE = 'revoked_at IS NULL AND (trusted_host IS NULL OR created_at > ?)';
 
 export interface GatewayDevice {
     id: string;
@@ -156,12 +158,20 @@ export class GatewayStore {
             this.db
                 .exec(`CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS invites(code_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER);
+            CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER, revoked_at INTEGER, trusted_host TEXT);
             CREATE TABLE IF NOT EXISTS pairings(id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','claimed')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, device_id TEXT REFERENCES devices(id));
             CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), private INTEGER NOT NULL CHECK(private IN (0,1)), request_mac TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','cancelled')), result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS turns_active ON turns(state) WHERE state IN ('queued','running');
             CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL REFERENCES turns(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
+            // Recheck under the write lock: the CLI and gateway can open a v1 database together.
+            if (
+                version === 1 &&
+                !this.db
+                    .prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='trusted_host'")
+                    .get()
+            )
+                this.db.exec('ALTER TABLE devices ADD COLUMN trusted_host TEXT');
             const insertMeta = this.db.prepare(
                 'INSERT OR IGNORE INTO meta(key, value) VALUES (?,?)'
             );
@@ -258,7 +268,7 @@ export class GatewayStore {
      * Exchanges an approved pairing for a device token exactly once. A wrong secret is reported as
      * not found so the endpoint does not reveal which pairing ids exist.
      */
-    claimPairing(id: string, secret: string): ClaimResult {
+    claimPairing(id: string, secret: string, trustedHost: string | null = null): ClaimResult {
         const now = this.now();
         return this.transaction((): ClaimResult => {
             const raw = this.db.prepare('SELECT * FROM pairings WHERE id=?').get(id);
@@ -269,13 +279,14 @@ export class GatewayStore {
             if (pairing.state === 'declined') return { kind: 'declined' };
             if (pairing.expires_at <= now) return { kind: 'expired' };
             if (pairing.state === 'pending') return { kind: 'pending' };
-            const token = createDeviceToken();
+            // Cookie credentials cannot be presented to an explicit bearer client or vice versa.
+            const token = trustedHost ? randomKey() : createDeviceToken();
             const deviceId = randomId('dev');
             this.db
                 .prepare(
-                    'INSERT INTO devices(id, name, token_hash, created_at, last_seen_at) VALUES (?,?,?,?,?)'
+                    'INSERT INTO devices(id, name, token_hash, created_at, last_seen_at, trusted_host) VALUES (?,?,?,?,?,?)'
                 )
-                .run(deviceId, pairing.name, sha256Hex(token), now, now);
+                .run(deviceId, pairing.name, sha256Hex(token), now, now, trustedHost);
             this.db
                 .prepare("UPDATE pairings SET state='claimed', device_id=? WHERE id=?")
                 .run(deviceId, id);
@@ -319,16 +330,16 @@ export class GatewayStore {
 
     // ---- Devices -----------------------------------------------------------------------------
 
-    /** Returns the active device for a bearer token, or null. Refreshes last-seen coarsely. */
-    authenticate(token: string): GatewayDevice | null {
+    /** Returns the active device for the specified credential and transport, or null. Refreshes last-seen coarsely. */
+    authenticate(token: string, trustedHost: string | null = null): GatewayDevice | null {
+        const now = this.now();
         const raw = this.db
             .prepare(
-                'SELECT id, name, created_at, last_seen_at FROM devices WHERE token_hash=? AND revoked_at IS NULL'
+                `SELECT id, name, created_at, last_seen_at FROM devices WHERE token_hash=? AND trusted_host IS ? AND ${ACTIVE_DEVICE}`
             )
-            .get(sha256Hex(token));
+            .get(sha256Hex(token), trustedHost, now - TRUSTED_SESSION_TTL_MS);
         if (!raw) return null;
         const device = DeviceRow.parse(raw);
-        const now = this.now();
         if (device.last_seen_at === null || now - device.last_seen_at >= LAST_SEEN_RESOLUTION_MS) {
             this.db.prepare('UPDATE devices SET last_seen_at=? WHERE id=?').run(now, device.id);
             device.last_seen_at = now;
@@ -338,16 +349,16 @@ export class GatewayStore {
     isDeviceActive(id: string): boolean {
         return Boolean(
             this.db
-                .prepare('SELECT 1 AS one FROM devices WHERE id=? AND revoked_at IS NULL')
-                .get(id)
+                .prepare(`SELECT 1 AS one FROM devices WHERE id=? AND ${ACTIVE_DEVICE}`)
+                .get(id, this.now() - TRUSTED_SESSION_TTL_MS)
         );
     }
     listDevices(): GatewayDevice[] {
         return this.db
             .prepare(
-                'SELECT id, name, created_at, last_seen_at FROM devices WHERE revoked_at IS NULL ORDER BY created_at'
+                `SELECT id, name, created_at, last_seen_at FROM devices WHERE ${ACTIVE_DEVICE} ORDER BY created_at`
             )
-            .all()
+            .all(this.now() - TRUSTED_SESSION_TTL_MS)
             .map(toDevice);
     }
     /** Returns false when the device is unknown or already revoked. */
