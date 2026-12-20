@@ -248,7 +248,7 @@ test('Activity shows timing, cache reuse and verified tool counts for the last p
     await page.getByLabel('Message Tars').press('Enter');
     await expect(page.getByText('Received.')).toBeVisible();
     await button(page, 'Settings').click();
-    await page.getByText('Activity', { exact: true }).click();
+    await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
     await expect(page.getByText(/0.62 s in Core · 2 tool calls/)).toBeVisible();
     await expect(page.getByText('99% of input reported cached')).toBeVisible();
 });
