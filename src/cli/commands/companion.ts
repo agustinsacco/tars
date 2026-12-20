@@ -105,6 +105,45 @@ export function registerCompanion(program: Command) {
         .command('companion')
         .description('Manage the private web and phone gateway');
     group
+        .command('migrate')
+        .description('Preview legacy memory import; print counts only')
+        .option('--apply', 'Import after a successful preview. Preserve original files.')
+        .action(async (options: { apply?: boolean }) => {
+            const {
+                previewLegacyImport,
+                openMemoryLedger,
+                importLegacyMemory,
+                closeMemoryLedgers
+            } = await import('../../memory/ledger.js');
+            const home = getTarsHome();
+            try {
+                const preview = previewLegacyImport(home);
+                if (!preview.balanced || !preview.originalsUnchanged)
+                    throw new Error('Import preview failed verification.');
+                const result = options.apply
+                    ? importLegacyMemory(openMemoryLedger(home), home, { dryRun: false })
+                    : preview;
+                console.log(
+                    JSON.stringify(
+                        {
+                            dryRun: result.dryRun,
+                            batchId: result.batchId,
+                            counts: result.totals,
+                            deferred: result.deferred.length,
+                            balanced: result.balanced,
+                            originalsUnchanged: result.originalsUnchanged
+                        },
+                        null,
+                        2
+                    )
+                );
+                if (!result.balanced || !result.originalsUnchanged)
+                    throw new Error('Import failed verification.');
+            } finally {
+                closeMemoryLedgers();
+            }
+        });
+    group
         .command('setup')
         .description('Set the private HTTPS address and local listener')
         .option('--url <origin>', 'Private HTTPS origin')

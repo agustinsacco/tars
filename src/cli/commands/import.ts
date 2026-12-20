@@ -259,6 +259,13 @@ async function readCoreJson(filePath: string, label: string): Promise<unknown> {
 
 async function validateImportedBrain(stagedHome: string): Promise<void> {
     await validateExtractedTree(stagedHome);
+    for (const hostState of ['data/gateway', 'companion/listener.json', 'connectors-v2']) {
+        if (fs.existsSync(path.join(stagedHome, hostState))) {
+            throw new Error(
+                'Archive contains machine-bound identity. Export a portable brain and pair again.'
+            );
+        }
+    }
 
     const metadataPath = path.join(stagedHome, 'metadata.json');
     const configPath = path.join(stagedHome, 'config.json');

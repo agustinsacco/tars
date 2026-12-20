@@ -61,6 +61,19 @@ export function isSecretExportPath(relativePath: string): boolean {
     );
 }
 
+// Device trust and live transports must never be restored from a portable brain,
+// even when the operator opted into exporting provider secrets.
+export function isMachineLocalPath(relativePath: string): boolean {
+    const [dir, child] = relativePath.split(path.sep);
+    return (
+        (dir === 'data' && child === 'gateway') ||
+        (dir === 'companion' && child === 'listener.json') ||
+        dir === 'voice' ||
+        dir === 'connectors-v2' ||
+        (dir === '.config' && child === 'gws')
+    );
+}
+
 function isHeavyExportPath(relativePath: string): boolean {
     const segments = relativePath.split(path.sep);
     if (
@@ -108,7 +121,7 @@ async function shouldCopyPath(
 ): Promise<boolean> {
     const relativePath = path.relative(tarsHome, sourcePath);
     if (relativePath === '') return true;
-    if (isHeavyExportPath(relativePath)) return false;
+    if (isMachineLocalPath(relativePath) || isHeavyExportPath(relativePath)) return false;
 
     const stats = await fsp.lstat(sourcePath);
     const isOfflineArtifact = isOfflineExtensionArtifactPath(relativePath);
@@ -126,6 +139,7 @@ async function shouldCopyPath(
         const realPath = await fsp.realpath(sourcePath);
         return (
             isPathInside(realTarsHome, realPath) &&
+            !isMachineLocalPath(path.relative(realTarsHome, realPath)) &&
             (includeSecrets ||
                 isOfflineArtifact ||
                 !isSecretExportPath(path.relative(realTarsHome, realPath)))

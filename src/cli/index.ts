@@ -3,6 +3,7 @@ import './suppress-warnings.js';
 import { Command } from 'commander';
 import { setup } from './commands/setup.js';
 import { registerCompanion } from './commands/companion.js';
+import { getTarsHome } from '../utils/paths.js';
 import { start } from './commands/start.js';
 import { stop } from './commands/stop.js';
 import { restart } from './commands/restart.js';
@@ -37,6 +38,14 @@ program
     .action(start);
 
 program.command('stop').description('Stop the assistant supervisor').action(stop);
+
+program
+    .command('connect [args...]')
+    .description('Manage read-only Google and Microsoft connections')
+    .action(async (args: string[]) => {
+        const { runConnectorCli } = await import('../connectors/cli.js');
+        process.exitCode = await runConnectorCli(getTarsHome(), args);
+    });
 
 program
     .command('chat')
