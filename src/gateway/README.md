@@ -78,18 +78,18 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 ## Endpoints owned by the gateway
 
-| Endpoint                    | Auth   | Result                                                              |
-| --------------------------- | ------ | ------------------------------------------------------------------- |
-| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                  |
-| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite        |
-| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)           |
-| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                    |
-| `POST /v2/turns`            | yes    | `{id, text, private?}` → `202 {id, state}`; identical retry → `200` |
-| `GET /v2/turns/:id`         | yes    | `{id, state, text}`                                                 |
-| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window       |
-| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages   |
-| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`            |
-| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                |
+| Endpoint                    | Auth   | Result                                                                      |
+| --------------------------- | ------ | --------------------------------------------------------------------------- |
+| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                          |
+| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                |
+| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                   |
+| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                            |
+| `POST /v2/turns`            | yes    | `{id, text, private?, voice?}` → `202 {id, state}`; identical retry → `200` |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text}`                                                         |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window               |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages           |
+| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                    |
+| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                        |
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.
@@ -99,6 +99,15 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
 - Turn ids are chosen by the client: 8–128 characters from `A–Z a–z 0–9 _ -`. They are durable
   idempotency keys. Retrying the same id with the same device, text and privacy returns the
   original receipt. Any change gets `409`.
+- A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
+  equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
+  the saved conversation or a grant. Only the transcript drives deterministic actions and recall.
+- Authenticated `GET /v2/studio/status` lists runtimes, voices and saved settings. POST
+  `install` (explicit consent), `load`, `profile` or `test` under the same prefix.
+  POST `stream` with `{text, preview?}` (up to 240 characters, optional unsaved profile).
+  Pull with POST `next` or interrupt with POST `cancel`, passing `{id}`. Each response
+  is `{id, pcm, done}`: base64 24 kHz mono signed 16-bit little-endian samples. IDs are
+  device-bound. Never retry a consumed packet or replay partially audible speech.
 - A turn is admitted (`202`) only after it is committed to SQLite. Shared turns write the user
   message to history in the same transaction. The assistant reply is added only when the turn
   reaches `done`.

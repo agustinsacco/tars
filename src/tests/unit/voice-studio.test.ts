@@ -79,6 +79,19 @@ describe('local voice providers', () => {
         expect((await restart.command('load', { engine: 'piper' }, signal)).streaming).toBe(false);
         expect((await restart.status()).profile).toEqual(profile);
     });
+    it('resumes only saved, installed voices and respects explicit unload after restart', async () => {
+        const { studio, home, signal, profile, registry, state } = setup();
+        await studio.command('install', { engine: 'alternate', consent: true }, signal);
+        await studio.command('load', { engine: 'alternate' }, signal);
+        await studio.command('profile', profile, signal);
+        state.active = null;
+        const restart = new VoiceStudio(home, registry);
+        await restart.restore();
+        expect(state.active).toBe('alternate');
+        await restart.command('load', { engine: 'piper' }, signal);
+        await new VoiceStudio(home, registry).restore();
+        expect(state.active).toBeNull();
+    });
     it('rejects model injection, unsupported controls, missing consent and unloaded models', async () => {
         const { studio, signal, profile, manage, fake } = setup();
         expect(() => new SpeechRegistry([fake, fake])).toThrow();

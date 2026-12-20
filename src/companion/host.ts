@@ -32,6 +32,7 @@ import {
 import { type Supervisor } from '../supervisor/supervisor.js';
 import { handleVoice, VOICE_INPUT_WAV_MAX_BYTES } from '../voice/voice-service.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { handleSpeechStream, cancelSpeechStreams } from '../voice/stream.js';
 import { VoiceStudio } from '../voice/studio.js';
 import { handleVoiceManagement } from '../voice/management.js';
 import { finishOAuthReturn, handleAccountManagement } from '../connectors/management.js';
@@ -237,6 +238,15 @@ export function companionRoutes({ home, model }: HostOptions): GatewayHandle {
                 };
             }
             if (path === '/v2/studio/status' && method === 'GET') return await studio.status();
+            if (/^\/v2\/studio\/(stream|next|cancel)$/.test(path))
+                return await handleSpeechStream(
+                    home,
+                    method,
+                    path,
+                    body,
+                    context,
+                    studio.render.bind(studio)
+                );
             if (path.startsWith('/v2/studio/') && method === 'POST')
                 return await studio.command(path.slice('/v2/studio/'.length), body, signal);
             if (path.startsWith('/v2/speech/'))
@@ -299,6 +309,7 @@ export function companionRoutes({ home, model }: HostOptions): GatewayHandle {
                 return await handleAttention(home, method, path, body);
             return undefined;
         } catch (error) {
+            if (error instanceof GatewayError && path.startsWith('/v2/studio/')) throw error;
             if (error instanceof LedgerError)
                 throw new GatewayError(memoryErrorStatus(error), error.message);
             if (error instanceof z.ZodError)
@@ -322,6 +333,7 @@ export async function startCompanion(options: HostOptions) {
         home,
         port: network.port,
         allowedHosts: [new URL(network.origin).hostname],
+        onDeviceRevoked: (id) => cancelSpeechStreams(home, id),
         oauthReturn: { origin: network.origin, finish: (url) => finishOAuthReturn(home, url) },
         maxAudioBytes: VOICE_INPUT_WAV_MAX_BYTES,
         log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
@@ -346,8 +358,12 @@ export async function startCompanion(options: HostOptions) {
         }
     });
     await gateway.start();
+    void new VoiceStudio(home)
+        .restore()
+        .catch(() => logger.warn('Voice Studio could not resume. Check Voice & touch.'));
     return {
         async stop() {
+            cancelSpeechStreams(home);
             await gateway.stop();
             await stopBrowser(home).catch(() => undefined);
             closeMemoryLedgers();

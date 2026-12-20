@@ -41,6 +41,7 @@ export interface GatewayServerOptions {
     onCommitted?: (id: string, text: string, reply: string) => void;
     handle: GatewayHandle;
     oauthReturn?: OAuthReturn;
+    onDeviceRevoked?: (deviceId: string) => void;
     /** Loopback TCP port. 0 picks a free port. */
     port?: number;
     /** Only loopback addresses are accepted; remote access goes through a private HTTPS proxy. */
@@ -317,6 +318,7 @@ export class GatewayServer {
     private fence(deviceId: string): void {
         this.fenced.add(deviceId);
         this.turns.fenceDevice(deviceId);
+        this.options.onDeviceRevoked?.(deviceId);
         for (const controller of this.requests.get(deviceId) ?? [])
             controller.abort(new Error('Device revoked'));
         this.log(`Gateway device ${deviceId} revoked; its work was stopped`);

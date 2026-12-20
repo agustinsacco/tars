@@ -65,8 +65,10 @@ tars companion pair
    time in Calendar. To test your model too, ask a simple question. [Add speech](/getting-started/voice)
    only after text works.
 
-The browser stores a bearer token in tab-scoped `sessionStorage`. Closing the tab is **not** host
-revocation. Use a trusted browser profile; don't share the device. Repeat pairing for a new session.
+By default, each tab has its own session. Optionally trust a personal browser for up to 30 days.
+This uses a Secure, HttpOnly cookie shared by HTTPS ports on the same hostname. Do not opt in
+on a shared computer or when another service on that host is untrusted. Closing the tab is
+**not** revocation. If you sign out offline, revoke the browser on the host too.
 
 ## Recover or revoke access
 

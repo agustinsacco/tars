@@ -64,6 +64,15 @@ export class VoiceStudio {
             })
         );
     }
+    /** Only a saved, previously loaded model may resume. Starting TARS never installs files. */
+    async restore() {
+        const { engine } = this.profile();
+        if (engine === 'piper' || this.read('resume.json') !== engine) return;
+        const provider = this.models.provider(engine);
+        const state = await provider.manage(this.home, 'status');
+        if (state.supported && !state.busy && !state.active && state.installed.includes(engine))
+            await provider.manage(this.home, 'load', engine);
+    }
     async status() {
         const profile = this.profile();
         const states = await this.states();
@@ -105,6 +114,7 @@ export class VoiceStudio {
                     action === 'install' ? model.extend({ consent: z.literal(true) }) : model
                 ).parse(body);
                 if (action === 'load' && engine === 'piper') {
+                    this.save('resume.json', null);
                     for (const { provider, state } of await this.states()) {
                         signal.throwIfAborted();
                         if (state.active) await provider.manage(this.home, action, engine);
@@ -112,7 +122,9 @@ export class VoiceStudio {
                 } else {
                     const provider = this.models.provider(engine);
                     const result = await provider.manage(this.home, action, engine);
-                    if (result.failed)
+                    if (action === 'load' && !result.failed && this.profile().engine === engine)
+                        this.save('resume.json', engine);
+                    if (!result.supported || result.failed)
                         throw new GatewayError(409, result.message || 'Speech operation failed.');
                 }
                 break;
@@ -133,6 +145,7 @@ export class VoiceStudio {
                 }
                 signal.throwIfAborted();
                 this.save('profile.json', profile);
+                this.save('resume.json', profile.engine);
                 break;
             }
             case 'test': {

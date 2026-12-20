@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
+import { VoiceStudio } from './VoiceStudio';
 import { VoiceManager } from './VoiceManager';
 import { AccountManager } from './AccountManager';
 import type { AudioPrefs, Mode } from './voice';
@@ -228,6 +229,7 @@ export function Sound({
         file = useRef<HTMLInputElement>(null);
     return (
         <>
+            <VoiceStudio />
             <VoiceManager />
             <div className="eyebrow">This device</div>
             <div className="cell">

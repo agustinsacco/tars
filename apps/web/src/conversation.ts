@@ -72,7 +72,12 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         enabled: !!id && online && !sending,
         queryFn: ({ signal }) =>
             api.request<Turn>(resource('turns', id!), 'GET', undefined, signal),
-        refetchInterval: (q) => (q.state.error ? false : 900),
+        refetchInterval: (q) =>
+            q.state.error
+                ? false
+                : stage?.phase === 'checking' && q.state.dataUpdateCount < 40
+                  ? 125
+                  : 900,
         gcTime: 0
     });
     const cancel = useMutation({
