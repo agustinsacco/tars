@@ -1,0 +1,35 @@
+# Tars for Android
+
+The React Native launcher pairs with **your** Tars host. No account, public relay, Metro server or cloud scanner is required. The companion UI is served by the paired host, not packaged into the APK. This build supports **protocol 2 only**, Android 8+ on arm64 or x86_64, and a current Android System WebView with document-start scripts and origin-scoped web messages.
+
+## Install and pair
+
+1. For testing, download `tars-android-preview` from the **Android APK** workflow. Unzip and run `sha256sum -c tars-preview.apk.sha256`, then install `tars-preview.apk` on the device or use `adb install tars-preview.apk`. This non-debuggable preview uses a disposable signing key and a separate `.preview` application ID. Uninstall an earlier preview before installing a new one. Don't use preview builds for production.
+2. Join your private network. The HTTPS origin must have a system-trusted certificate and resolve **only** to RFC 1918, Tailscale/CGNAT `100.64.0.0/10` or IPv6 ULA addresses. No path, query, credentials, public IP, redirect, cleartext fallback or trust override is supported.
+3. Run `tars pair` on the host. Scan the invite (JSON `{url, code, fingerprint}`) or enter the private HTTPS origin and one-time code. Camera access is optional. Confirm the displayed origin and **exact fingerprint** against your terminal before sending the code. Approve the matching request ID locally. The app polls for approval for up to two minutes.
+4. Use Android Back to return to the launcher. **Forget this phone** deletes the local pairing; revoke the device on the host too. An expired/revoked token (HTTP 401) clears pairing. If the host identity or TLS public key changes, the app refuses to reconnect. Verify the change locally, revoke the old device, forget, then pair again.
+
+The native launcher pins the leaf public key observed during authenticated HTTPS `/v2/hello` and verifies the protocol fingerprint on reconnect. It calls `/v2/pair/start` and `/v2/pair/claim` itself. Pair secrets stay in native memory; the bearer and pinned identity are encrypted with an Android Keystore AES-GCM key in app-private storage. Android backup, screenshots, WebView cookies, DOM storage and file/content access are disabled. Treat the paired host as trusted: its page can use authenticated APIs, although the bearer is never exposed to JavaScript.
+
+## Web contract
+
+- Serve `GET /` (`text/html`) and external scripts, styles, fonts and images from the **same origin**, without redirects. The single-page companion must not require inline scripts, `eval`, iframes, remote CDNs, cookies, web storage, service workers or extra navigations. Use correct MIME types. Native interception supplies CSP and no-store headers. Unhandled navigations are blocked, not opened in another app.
+- `window.__TARS_MOBILE__ === true` is installed at document start. Skip browser pairing and storage. Use `fetch('/v2/...')` with `GET`, `POST`, `PATCH` or `DELETE`, request `Content-Type: application/json` for JSON, or `audio/wav` for `POST /v2/voice/transcribe`. The native transport inserts Authorization, does not forward arbitrary browser headers, and returns status, Content-Type and response bytes (including WAV). Body and response limits are 8 MiB each. Aborting fetch does not roll back an admitted operation. Pairing endpoints are native only.
+- `window.ReactNativeWebView.postMessage(JSON.stringify({type: 'haptic'}))` requests system haptic feedback. Send `{type: 'audio', active: true}` on capture or playback start and `active: false` when finished. On `window` event `tars:interrupt` or document hidden, stop playback, discard stale audio and release the mic. `getUserMedia({audio: true})` requests the Android mic permission on use, never camera access. Android routes media to the active speaker/headset; the app does not force speakerphone. Leaving the foreground destroys the page and stops media. Returning reloads the host, **not unsaved drafts**. `{type: 'logout'}` clears the local key and closes the page.
+
+## Build and sign
+
+From `apps/mobile`, with Node 22.22+, JDK 17, Android SDK 36, build-tools 36.0.0, NDK 27.1.12297006 and CMake 3.22.1:
+
+```sh
+npm ci --ignore-scripts
+npm run typecheck && npm test
+cd android
+./gradlew -Ppreview :app:testReleaseUnitTest :app:assembleRelease
+```
+
+Gradle emits an **unsigned** standalone Hermes release APK; the workflow signs and verifies it outside Gradle. The lockfile pins the RN toolchain; Gradle 9.3.1 uses a verified distribution checksum, and native library versions are fixed directly or by the locked React Native Gradle plugin. No signing keys belong in this tree.
+
+For production, configure GitHub environment **android-release** with required reviewers, deployments restricted to `main`, secrets `TARS_KEYSTORE_BASE64`, `TARS_STORE_PASSWORD`, `TARS_KEY_ALIAS`, `TARS_KEY_PASSWORD` and variable `TARS_SIGNER_SHA256` (lowercase SHA-256 of the production signing certificate, no separators). Back up the keystore securely. Dispatch **Android APK** on `main` with **release** checked. The separate signing job checks the package ID and signing identity, and uploads `tars-android-release` with `tars.apk` and `tars.apk.sha256`. Verify the checksum and `apksigner verify --print-certs tars.apk` against the independently recorded certificate before installing. Upgrades use the same identity and an increasing workflow run number as the version code.
+
+Before release, exercise pairing mismatch/expiry, denied camera and mic, approval and revocation, changing networks, process death, screen lock during capture and playback, headset routing, large text and an upgrade retaining the existing key on real hardware. A CI build alone is not evidence for these checks.
