@@ -10,8 +10,108 @@
         <meta name="referrer" content="no-referrer" />
         <link rel="icon" type="image/png" sizes="192x192" href="/tars-192.png" />
         <title>Tars</title>
+        <style>
+            html,
+            body {
+                margin: 0;
+                background: #050505;
+                color-scheme: dark;
+            }
+            #launch {
+                position: fixed;
+                inset: 0;
+                z-index: 9999;
+                display: grid;
+                place-content: center;
+                justify-items: center;
+                background: #050505;
+                color: #e4e4e7;
+                transition: opacity 0.2s ease-out;
+            }
+            #launch[hidden] {
+                display: none;
+            }
+            #launch.out {
+                opacity: 0;
+                pointer-events: none;
+            }
+            #launch img {
+                width: 96px;
+                height: 96px;
+            }
+            #launch strong {
+                margin: 16px 0 22px;
+                font:
+                    700 17px/22px system-ui,
+                    sans-serif;
+                letter-spacing: 5px;
+                padding-left: 5px;
+            }
+            #launch i {
+                display: block;
+                overflow: hidden;
+                width: 88px;
+                height: 2px;
+                background: #29292c;
+            }
+            #launch i::after {
+                content: '';
+                display: block;
+                width: 45%;
+                height: 100%;
+                background: #fb923c;
+                animation: scan 1.25s ease-in-out infinite alternate;
+            }
+            #launch span {
+                position: absolute;
+                left: 0;
+                right: 0;
+                top: calc(50% + 112px);
+                text-align: center;
+                font: 12px/18px monospace;
+                color: #a1a1aa;
+                opacity: 0;
+                animation: hint 0.3s 1.3s forwards;
+            }
+            #launch a {
+                color: #fb923c;
+                display: block;
+                margin-top: 16px;
+                visibility: hidden;
+                animation: retry 0s 18s forwards;
+            }
+            @keyframes scan {
+                to {
+                    transform: translateX(123%);
+                }
+            }
+            @keyframes hint {
+                to {
+                    opacity: 1;
+                }
+            }
+            @keyframes retry {
+                to {
+                    visibility: visible;
+                }
+            }
+            @media (prefers-reduced-motion: reduce) {
+                #launch i::after {
+                    animation: none;
+                    width: 100%;
+                }
+                #launch {
+                    transition: none;
+                }
+            }
+        </style>
     </head>
     <body>
+        <div id="launch" role="status" aria-label="Opening Tars">
+            <img src="/tars-192.png" alt="" width="96" height="96" />
+            <strong>TARS</strong><i aria-hidden="true"></i>
+            <span>Connecting to your host…<a href="/">Reload</a></span>
+        </div>
         <div id="root"></div>
         <script type="module" src="/src/main.tsx"></script>
     </body>

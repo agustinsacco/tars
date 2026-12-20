@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { type MicrosoftAccount, type MicrosoftTokens } from './store.js';
+import { type MicrosoftAccount, type OAuthClient, type OAuthTokens } from './store.js';
 import { httpFailure, throwIfCancelled, type ConnectorRuntime } from './transport.js';
 import {
     address,
@@ -18,6 +18,7 @@ import {
 } from './types.js';
 
 const AUTH = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/';
+export const microsoftAuthorization = new URL('authorize', AUTH).href;
 const GRAPH = 'https://graph.microsoft.com/v1.0/';
 const permission = { calendar: 'Calendars.ReadBasic', mail: 'Mail.ReadBasic' } as const;
 const id = z.string().min(1).max(512);
@@ -85,7 +86,7 @@ export interface MicrosoftDevicePrompt {
     expiresAt: string;
 }
 
-function scopes(operations: ConnectorOperation[]): string[] {
+export function microsoftScopes(operations: ConnectorOperation[]): string[] {
     return ['offline_access', 'User.Read', ...operations.map((operation) => permission[operation])];
 }
 
@@ -137,10 +138,10 @@ export class MicrosoftConnector {
     private tokens(
         body: unknown,
         operations: ConnectorOperation[],
-        previous?: MicrosoftTokens
-    ): MicrosoftTokens {
+        previous?: OAuthTokens
+    ): OAuthTokens {
         const result = providerData(tokenResponse, body);
-        const requested = scopes(operations).map((scope) => scope.toLowerCase());
+        const requested = microsoftScopes(operations).map((scope) => scope.toLowerCase());
         const granted = result.scope
             .trim()
             .split(/\s+/)
@@ -167,10 +168,10 @@ export class MicrosoftConnector {
         operations: ConnectorOperation[],
         prompt: (details: MicrosoftDevicePrompt) => void,
         signal?: AbortSignal
-    ): Promise<MicrosoftTokens> {
+    ): Promise<OAuthTokens> {
         const response = await this.oauth(
             'devicecode',
-            { client_id: clientId, scope: scopes(operations).join(' ') },
+            { client_id: clientId, scope: microsoftScopes(operations).join(' ') },
             signal
         );
         if (response.status !== 200)
@@ -219,20 +220,41 @@ export class MicrosoftConnector {
         throw new ConnectorError('expired');
     }
 
-    async refresh(account: MicrosoftAccount, signal?: AbortSignal): Promise<MicrosoftTokens> {
+    async exchange(
+        client: OAuthClient,
+        operations: ConnectorOperation[],
+        code: string,
+        verifier: string
+    ): Promise<OAuthTokens> {
+        const result = await this.oauth('token', {
+            grant_type: 'authorization_code',
+            client_id: client.clientId,
+            client_secret: client.clientSecret,
+            redirect_uri: client.redirectUri,
+            code,
+            code_verifier: verifier,
+            scope: microsoftScopes(operations).join(' ')
+        });
+        if (result.status !== 200)
+            throw authFailure(oauthError.safeParse(result.body).data?.error, result.status);
+        return this.tokens(result.body, operations);
+    }
+
+    async refresh(account: MicrosoftAccount, signal?: AbortSignal): Promise<OAuthTokens> {
         const result = await this.oauth(
             'token',
             {
                 grant_type: 'refresh_token',
                 client_id: account.clientId,
-                scope: scopes(account.operations).join(' '),
+                ...(account.clientSecret ? { client_secret: account.clientSecret } : {}),
+                scope: microsoftScopes(account.consented ?? account.operations).join(' '),
                 refresh_token: account.tokens.refreshToken
             },
             signal
         );
         if (result.status !== 200)
             throw authFailure(oauthError.safeParse(result.body).data?.error, result.status);
-        return this.tokens(result.body, account.operations, account.tokens);
+        return this.tokens(result.body, account.consented ?? account.operations, account.tokens);
     }
 
     private async get(

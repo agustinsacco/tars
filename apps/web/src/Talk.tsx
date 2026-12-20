@@ -1,8 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import { useConnection } from './api';
 import type { Conversation } from './conversation';
 import { Mark } from './Mark';
-import { IconButton, Loading, Problem } from './ui';
+import { Icon, IconButton, Problem } from './ui';
+import { Timeline } from './Timeline';
+import { Composer } from './Composer';
+import './Talk.css';
 
 function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void }) {
     const { voice, stage, cancel, state, status } = chat;
@@ -117,6 +120,7 @@ export function Talk({
     chat,
     name,
     showChat,
+    openChat,
     privateMode,
     actions,
     sound,
@@ -126,6 +130,7 @@ export function Talk({
     chat: Conversation;
     name: string;
     showChat: boolean;
+    openChat: () => void;
     privateMode: boolean;
     actions: () => void;
     sound: () => void;
@@ -133,11 +138,17 @@ export function Talk({
     summary: string;
 }) {
     const { online } = useConnection();
-    const { voice, draft, setDraft, messages, stage, sending, id } = chat;
-    const list = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-        if (list.current) list.current.scrollTop = list.current.scrollHeight;
-    }, [showChat, messages.length, id, stage]);
+    const { voice, setDraft, stage, sending, id } = chat;
+    const field = useRef<HTMLTextAreaElement>(null);
+    const quote = useCallback(
+        (text: string) => {
+            const block = text.replace(/^/gm, '> ');
+            setDraft((value) => `${value ? `${value}\n\n` : ''}${block}\n\n`);
+            field.current?.focus();
+        },
+        [setDraft]
+    );
+    const scope = privateMode ? 'private' : 'personal';
     const hour = new Date().getHours();
     const start = () => {
         if (online && !id) void voice.begin();
@@ -158,22 +169,13 @@ export function Talk({
     return (
         <>
             {showChat ? (
-                <div className="scroll stack" ref={list}>
-                    <div className="eyebrow">
-                        {privateMode ? 'Private' : 'Personal'} / Conversation
-                    </div>
-                    {!privateMode && <Loading query={chat.history} />}
-                    {!messages.length && !id && <div className="ghost">No messages here yet.</div>}
-                    {messages.map((m) => (
-                        <div
-                            key={`${m.role}:${m.id}`}
-                            className={`msg ${m.role === 'user' ? 'mine' : ''}`}
-                            title={new Date(m.at).toLocaleString()}
-                        >
-                            {m.text}
-                        </div>
-                    ))}
-                </div>
+                <Timeline
+                    key={scope}
+                    chat={chat}
+                    name={name}
+                    privateMode={privateMode}
+                    quote={quote}
+                />
             ) : (
                 <section className="hero">
                     <Mark
@@ -189,16 +191,20 @@ export function Talk({
                         Good <em>{hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'}.</em>
                     </h2>
                     <p>{privateMode ? 'Private conversation' : summary}</p>
+                    <button type="button" className="chip chatShortcut" onClick={openChat}>
+                        <Icon name="talk" /> Conversation <Icon name="go" />
+                    </button>
                 </section>
             )}
-            <div className="dock stack">
+            <div className="dock stack chatDock">
                 {!showChat && !privateMode && !id && peek}
                 <Problem error={chat.error} />
                 {id && (
                     <>
                         <div className="between">
-                            <span className="eyebrow signal" role="status">
-                                {chat.state}
+                            <span className="chatActivity flex" role="status">
+                                <span className="dot" />
+                                {chat.status.data?.activity || chat.state}
                             </span>
                             <button
                                 className="chip"
@@ -212,39 +218,15 @@ export function Talk({
                         <Problem error={chat.cancel.error} />
                     </>
                 )}
-                <form
-                    className="compose"
-                    onSubmit={(e) => {
-                        e.preventDefault();
-                        void chat.send(draft);
-                    }}
-                >
-                    <IconButton name="plus" label="Quick actions" onClick={actions} />
-                    <input
-                        aria-label={`Message ${name}`}
-                        placeholder={`Ask ${name}…`}
-                        value={draft}
-                        autoComplete="off"
-                        onChange={(e) => setDraft(e.target.value)}
-                    />
-                    {draft.trim() ? (
-                        <IconButton
-                            type="submit"
-                            name="send"
-                            label="Send message"
-                            className="primary"
-                            disabled={!!id || !online}
-                        />
-                    ) : (
-                        <IconButton
-                            name="mic"
-                            label="Talk"
-                            className="primary"
-                            onClick={start}
-                            disabled={!!id || !online}
-                        />
-                    )}
-                </form>
+                <Composer
+                    key={scope}
+                    chat={chat}
+                    name={name}
+                    privateMode={privateMode}
+                    actions={actions}
+                    start={start}
+                    field={field}
+                />
             </div>
         </>
     );

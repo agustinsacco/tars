@@ -15,6 +15,7 @@ export function native(
 }
 export interface Host {
     version: 2;
+    trustedSessions?: boolean;
     host: string;
     fingerprint: string;
 }
@@ -23,6 +24,12 @@ export interface Session {
     deviceId: string;
     fingerprint: string;
 }
+export interface TrustedSession {
+    trusted: true;
+    deviceId: string;
+    fingerprint: string;
+}
+export type WebSession = Session | TrustedSession;
 export interface Settings {
     name: string;
     tone: string;
@@ -33,13 +40,21 @@ export interface Settings {
     models: string[];
     connections: { name: string; status: string }[];
 }
+export interface Attachment {
+    name: string;
+    mime: string;
+    data: string;
+}
 export interface Message {
+    files?: Pick<Attachment, 'name' | 'mime'>[];
     id: string;
     role: 'user' | 'assistant';
     text: string;
     at: string;
 }
 export interface Turn {
+    partial?: string;
+    activity?: string;
     id: string;
     state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
     text: string;
@@ -113,6 +128,10 @@ export interface BrowserState {
 }
 interface Snapshot {
     settings: Settings;
+    activity: {
+        available: boolean;
+        workers: { name: string; id: string; state: string; updatedAt: string }[];
+    };
     history: { messages: Message[] };
     inbox: { items: Item[] };
     calendar: CalendarSnapshot;
@@ -133,27 +152,43 @@ export function resource(base: string, id: string) {
     return `${base}/${encodeURIComponent(id)}`;
 }
 export class Client {
+    private revoked = false;
     constructor(
-        private session: Session | null,
+        private session: WebSession | null,
         private offline: () => void,
         private expired: () => void
     ) {}
+    async revokeTrusted() {
+        if (!this.revoked && this.session && 'trusted' in this.session)
+            await this.request(resource('devices', this.session.deviceId), 'DELETE');
+    }
     async request<T>(
         path: string,
         method = 'GET',
         body?: unknown,
-        signal?: AbortSignal
+        signal?: AbortSignal,
+        enrollTrusted = false
     ): Promise<T> {
         const headers = new Headers();
         const auth = path !== 'hello' && !path.startsWith('pair/');
         if (auth && !mobile) {
             if (!this.session) throw Error('Pair this device first.');
-            headers.set('Authorization', `Bearer ${this.session.token}`);
+            if ('trusted' in this.session) headers.set('X-Tars-Trusted', this.session.deviceId);
+            else headers.set('Authorization', `Bearer ${this.session.token}`);
         }
+        if (!mobile && path === 'pair/claim' && enrollTrusted)
+            headers.set('X-Tars-Trusted', 'enroll');
+        const trusted = headers.has('X-Tars-Trusted');
+        if (trusted && (!window.isSecureContext || location.protocol !== 'https:'))
+            throw Error('Trusted devices require private HTTPS.');
         const audio = body instanceof Blob;
         if (body !== undefined)
             headers.set('Content-Type', audio ? 'audio/wav' : 'application/json');
-        const timeout = AbortSignal.timeout(path.startsWith('voice/') ? 90000 : 15000);
+        // Let the gateway's 15-second packet deadline settle before attempting Piper.
+        const speechRead = path === 'studio/stream' || path === 'studio/next';
+        const timeout = AbortSignal.timeout(
+            path.startsWith('voice/') ? 90000 : speechRead ? 22000 : 15000
+        );
         let response: Response;
         try {
             response = await fetch(`/v2/${path}`, {
@@ -162,11 +197,13 @@ export class Client {
                 body: audio ? body : JSON.stringify(body),
                 cache: 'no-store',
                 redirect: 'error',
-                credentials: 'omit',
+                credentials: trusted ? 'same-origin' : 'omit',
+                referrerPolicy: trusted ? 'same-origin' : 'no-referrer',
                 signal: signal ? AbortSignal.any([signal, timeout]) : timeout
             });
         } catch (error) {
             if (signal?.aborted) throw error;
+            if (speechRead && timeout.aborted) throw new ApiError('Speech timed out.', 504);
             this.offline();
             throw new ApiError('Could not reach the host. Check your private connection.', 0);
         }
@@ -180,6 +217,13 @@ export class Client {
                 response.status
             );
         }
+        if (
+            trusted &&
+            this.session &&
+            method === 'DELETE' &&
+            path === resource('devices', this.session.deviceId)
+        )
+            this.revoked = true;
         if (path === 'voice/speak') return (await response.arrayBuffer()) as T;
         if (response.status === 204) return undefined as T;
         return (await response.json()) as T;
@@ -191,6 +235,7 @@ export interface AppContext {
     online: boolean;
     logout: () => void;
     deviceId?: string;
+    trusted?: boolean;
 }
 export const Connection = createContext<AppContext | null>(null);
 export function useConnection() {

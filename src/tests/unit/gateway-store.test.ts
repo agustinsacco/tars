@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     GatewayStore,
@@ -160,6 +161,36 @@ describe('GatewayStore', () => {
         expect(store.dataVersion()).not.toBe(before);
         expect(store.authenticate(claim.token)).toBeNull();
         expect(store.revokedDeviceIds()).toEqual([claim.deviceId]);
+    });
+
+    it('migrates v2 history and persists only file names and types on new user messages', () => {
+        const home = tempHome();
+        const original = openStore(home);
+        const { deviceId } = enroll(original);
+        const input = {
+            id: 'shared-old',
+            deviceId,
+            isPrivate: false,
+            requestMac: 'a',
+            text: 'old'
+        };
+        original.admitTurn(input);
+        original.close();
+        const db = new DatabaseSync(gatewayDatabasePath(home));
+        db.exec('ALTER TABLE messages DROP COLUMN files; PRAGMA user_version=2');
+        db.close();
+        const migrated = openStore(home);
+        const file = { name: 'note.txt', mime: 'text/plain', data: 'never persist this' };
+        migrated.admitTurn({ ...input, id: 'shared-new', text: 'new', files: [file] });
+        migrated.close();
+        expect(fs.readFileSync(gatewayDatabasePath(home)).toString('latin1')).not.toContain(
+            file.data
+        );
+        const history = openStore(home).listHistory(10);
+        expect(history.map(({ text, files }) => [text, files])).toEqual([
+            ['old', undefined],
+            ['new', [{ name: file.name, mime: file.mime }]]
+        ]);
     });
 
     it('keeps private turns out of history and never overwrites a terminal turn', () => {

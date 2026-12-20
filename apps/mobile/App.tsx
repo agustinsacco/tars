@@ -67,6 +67,7 @@ export default function App() {
     const [saved, setSaved] = useState<string | null>(null);
     const [reminders, setReminders] = useState<ReminderStatus>('off');
     const [busy, setBusy] = useState(true);
+    const [launching, setLaunching] = useState(true);
     const [claiming, setClaiming] = useState(false);
     const [error, setError] = useState('');
 
@@ -83,7 +84,13 @@ export default function App() {
     }
 
     async function open() {
-        const status = await pairing.open();
+        setLaunching(true);
+        let status;
+        try {
+            status = await pairing.open();
+        } finally {
+            setLaunching(false);
+        }
         setSaved(await pairing.saved());
         setReminders(await pairing.reminderStatus());
         if (status) setError(status);
@@ -107,7 +114,7 @@ export default function App() {
             }
             setSaved(origin);
             if (origin) await open();
-        });
+        }).finally(() => setLaunching(false));
     }, []);
 
     useEffect(() => {
@@ -200,6 +207,14 @@ export default function App() {
         );
     }
 
+    if (launching)
+        return (
+            <View style={styles.launch} accessible accessibilityLabel="Opening Tars">
+                <Image source={{ uri: 'tars' }} style={{ width: 96, height: 96 }} />
+                <Text style={[styles.wordmark, { marginTop: 16, marginBottom: 22 }]}>TARS</Text>
+                <View style={{ height: 2, width: 88, backgroundColor: '#fb923c' }} />
+            </View>
+        );
     return (
         <ScrollView
             style={styles.page}
@@ -397,6 +412,7 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
+    launch: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#050505' },
     page: { backgroundColor: '#050505' },
     scroll: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
     content: { width: '100%', maxWidth: 440, gap: 12 },

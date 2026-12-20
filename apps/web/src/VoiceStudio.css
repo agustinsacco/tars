@@ -1,0 +1,52 @@
+.voice-studio.stack {
+    flex: none;
+    gap: 12px;
+    padding: clamp(12px, 3.5vw, 16px);
+}
+.voice-studio .field {
+    grid-template-columns: minmax(0, 1fr);
+}
+.voice-studio .field textarea[rows='2'] {
+    min-height: 66px;
+}
+.voice-studio .row {
+    padding: 0;
+}
+.voice-studio .studio-count {
+    white-space: nowrap;
+}
+.studio-seed.flex {
+    align-items: end;
+}
+.studio-seed .soft,
+.studio-actions .soft,
+.studio-actions .solid {
+    padding: 10px;
+}
+.studio-actions {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
+}
+.studio-runtime {
+    border-top: 1px solid var(--edge);
+    padding-top: 12px;
+    font-size: 12px;
+}
+.studio-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    align-items: end;
+}
+.studio-metrics b {
+    display: block;
+    font: 12px/1.6 var(--code);
+    color: var(--signal);
+}
+.voice-studio select {
+    text-overflow: ellipsis;
+}
+.studio-metrics .eyebrow {
+    grid-column: 1 / -1;
+}

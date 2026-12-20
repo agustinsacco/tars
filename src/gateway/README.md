@@ -15,7 +15,12 @@ assets. Every other authenticated `/v2` endpoint is forwarded to an injected `ha
   allowed for local use.
 - `Strict-Transport-Security` is sent only when the proxy sets `X-Forwarded-Proto: https`.
 - API requests that carry `Origin` must be same-origin (`https`, or `http` on loopback).
-  `Sec-Fetch-Site: cross-site` is refused. Clients send no cookies and no CORS headers.
+  `Sec-Fetch-Site: cross-site` is refused. The gateway grants no CORS access.
+- Use a dedicated HTTPS hostname for trusted browser sessions. **Cookies span ports**: every
+  other HTTPS service on the same hostname and the private proxy must be trusted, even though
+  the gateway binds a session to the exact `Host` (including port). Do not log cookies or
+  authorization headers. Preserve `Host`, `Origin`, `X-Tars-Trusted` and browser fetch metadata;
+  if the proxy sends `X-Forwarded-Proto`, overwrite it with the actual external scheme.
 
 ## Wiring (parent integration)
 
@@ -35,7 +40,7 @@ await gateway.start();
 await gateway.stop();
 ```
 
-### `run(text: string, signal: AbortSignal, isPrivate: boolean): Promise<string>`
+### `run(text, signal, isPrivate, effect?, voice?, live?): Promise<string>`
 
 Runs one owner turn and resolves with the final reply text.
 
@@ -73,17 +78,20 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 ## Endpoints owned by the gateway
 
-| Endpoint                    | Auth | Result                                                              |
-| --------------------------- | ---- | ------------------------------------------------------------------- |
-| `GET /v2/hello`             | no   | `{version:2, host, fingerprint}`                                    |
-| `POST /v2/pair/start`       | no   | `{code, name}` → `{id, secret}`; consumes the owner's invite        |
-| `POST /v2/pair/claim`       | no   | `{id, secret}` → `{pending:true}` or `{token, deviceId}` (once)     |
-| `POST /v2/turns`            | yes  | `{id, text, private?}` → `202 {id, state}`; identical retry → `200` |
-| `GET /v2/turns/:id`         | yes  | `{id, state, text}`                                                 |
-| `POST /v2/turns/:id/cancel` | yes  | `{id, state, text}`, the real state after a 2 s settle window       |
-| `GET /v2/history`           | yes  | `{messages:[{id, role, text, at}]}`, the last 200 shared messages   |
-| `GET /v2/devices`           | yes  | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`            |
-| `DELETE /v2/devices/:id`    | yes  | `{id, revoked:true}`                                                |
+| Endpoint                    | Auth   | Result                                                                                                                        |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                                                                            |
+| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                                                                  |
+| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                                                     |
+| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                                              |
+| `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`                                     |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?}`                                                                                      |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                                                 |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                                             |
+| `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. Query limit: 200 characters. |
+| `GET /v2/activity`          | yes    | Reported worker names and states only. No prompts, commands or worker results.                                                |
+| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                                                                      |
+| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                                                                          |
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.
@@ -93,6 +101,22 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
 - Turn ids are chosen by the client: 8–128 characters from `A–Z a–z 0–9 _ -`. They are durable
   idempotency keys. Retrying the same id with the same device, text and privacy returns the
   original receipt. Any change gets `409`.
+- A turn can include up to four `{name, mime, data}` attachments. Data is base64 of JPEG, PNG
+  or UTF-8 text. Limit: 4 MiB decoded total, 2 MiB per image, 64 KiB of text combined.
+  Do not combine attachments and voice. The model sees the payload only for this turn.
+  Shared history may have `files: [{name,mime}]`. The answer can quote the supplied material.
+- While running, `live.update` projects cumulative answer text and current activity for polling.
+  These temporary updates are not final receipts. Reconnect with the same turn ID. Never resubmit
+  after an unknown outcome. Cancellation and revocation discard the preview.
+- A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
+  equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
+  the saved conversation or a grant. Only the transcript drives deterministic actions and recall.
+- Authenticated `GET /v2/studio/status` lists runtimes, voices and saved settings. POST
+  `install` (explicit consent), `load`, `profile` or `test` under the same prefix.
+  POST `stream` with `{text, preview?}` (up to 240 characters, optional unsaved profile).
+  Pull with POST `next` or interrupt with POST `cancel`, passing `{id}`. Each response
+  is `{id, pcm, done}`: base64 24 kHz mono signed 16-bit little-endian samples. IDs are
+  device-bound. Never retry a consumed packet or replay partially audible speech.
 - A turn is admitted (`202`) only after it is committed to SQLite. Shared turns write the user
   message to history in the same transaction. The assistant reply is added only when the turn
   reaches `done`.
@@ -117,7 +141,7 @@ from the TUI/CLI process:
 
 Flow: owner runs the invite command → app `GET /v2/hello` (compare fingerprint) →
 `POST /v2/pair/start` → poll `POST /v2/pair/claim` → owner approves on the TUI → the next claim
-returns the device token exactly once.
+returns `{token, deviceId}` exactly once by default; earlier polls return `{pending:true}`.
 
 Safeguards:
 
@@ -125,8 +149,29 @@ Safeguards:
 - After 5 wrong codes in a row, the active invite is burned.
 - At most 5 pending pairings at a time. Pairings expire 10 minutes after creation or approval.
 
-Tokens (`tars_dev_` + 256 random bits) and pairing secrets are stored only as SHA-256 digests.
-Tokens are accepted only in `Authorization: Bearer`, never in the URL.
+Bearer tokens (`tars_dev_` + 256 random bits), cookie credentials and pairing secrets are stored
+only as SHA-256 digests. Credentials are never accepted in URLs.
+
+### Optional trusted browser or installed web app
+
+By default web pairing still returns a tab-scoped bearer; Android still uses its native broker.
+`GET /v2/hello` advertises `trustedSessions: true` only on configured non-loopback hosts where
+`X-Forwarded-Proto` is absent or `https`. Only offer trust on a secure HTTPS page.
+
+- With explicit opt-in, `POST /v2/pair/claim` adds `X-Tars-Trusted: enroll`. After owner approval
+  it returns `{trusted:true, deviceId}` instead of a bearer. The separate random credential is set
+  as a host-only `__Host-tars` cookie (`Path=/; HttpOnly; Secure; SameSite=Strict`). It expires
+  after 30 days from issue on both browser and host, without sliding renewal.
+- Cookie-authenticated requests must supply `X-Tars-Trusted: <deviceId>`. Require same-origin
+  fetch metadata when present, and an exact matching HTTPS `Origin` for every non-GET request,
+  including enrollment. An explicit `Authorization` header never falls back to a cookie.
+- The browser stores only the device ID and host fingerprint as a restore marker. Relaunch checks
+  the fingerprint, then `GET /v2/session` → `{deviceId}` before showing the app. API traffic is
+  never cached or queued by the service worker. A missing marker disables automatic restore.
+- Signing out forgets the marker across tabs and, when connected, revokes the current device via
+  `DELETE /v2/devices/:id`, which expires its cookie. If revocation cannot be confirmed, **clear
+  site data and revoke the device on the host**. Offline logout cannot invalidate a server-side
+  credential; the app does not replay the deletion on reconnect.
 
 Revocation, whether through the API or `revokeGatewayDevice`:
 

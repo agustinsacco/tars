@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import type { LiveTurn } from '../../src/gateway/gateway-types.js';
 import { chromium, expect, type Browser, type Page } from 'playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -11,6 +12,7 @@ const composer = (page: Page) => page.getByRole('textbox', { name: /^Message Tar
 const question = 'Which trail should I take?';
 const answer = 'Try the lakeside loop. It is a short walk with a great view.';
 const slowQuestion = 'Plan a longer hike.';
+const fileQuestion = 'What is on this packing list?';
 const privateNote = 'Remember that I prefer the ridge trail.';
 const reminder = 'Remind me in 10 minutes to pack the map.';
 
@@ -76,9 +78,9 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
     // Reopening an admitted turn must resume polling by ID, never repeat the POST.
     await send(phone, slowQuestion);
     await expect.poll(() => calls.length).toBe(2);
-    await expect(phone.getByRole('status').filter({ hasText: 'running' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
     await phone.reload();
-    await expect(phone.getByRole('status').filter({ hasText: 'running' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
     await button(phone, 'Cancel work').click();
     await expect(phone.getByText('Turn cancelled.')).toBeVisible();
     expect(submissions).toEqual([question, slowQuestion]);
@@ -126,6 +128,8 @@ async function reviewOnDesktop(desktop: Page) {
     await button(desktop, 'Quick actions').click();
     await desktop.getByText('Review messages').click();
     await expect(desktop.getByText(answer)).toBeVisible();
+    await expect(desktop.getByText('supplies.txt', { exact: true }).first()).toBeVisible();
+    await expect(desktop.locator('strong').filter({ hasText: 'Packed:' })).toBeVisible();
     await expect(desktop.getByText(reminder)).toHaveCount(1);
     await expect(desktop.getByText(privateNote)).toHaveCount(0);
     await expect(desktop.getByText('Private reply.')).toHaveCount(0);
@@ -189,10 +193,35 @@ test('two paired browsers share durable companion state but not private turns', 
         at: new Date().toISOString()
     });
     const calls: CompanionCall[] = [];
+    let finishFile!: () => void;
+    const fileReady = new Promise<void>((resolve) => {
+        finishFile = resolve;
+    });
     const supervisor = {
-        async runCompanion(text: string, signal: AbortSignal, isPrivate: boolean) {
+        async runCompanion(
+            text: string,
+            signal: AbortSignal,
+            isPrivate: boolean,
+            _instruction?: string,
+            _tools?: unknown,
+            _hint?: string,
+            live?: LiveTurn
+        ) {
             calls.push({ text, signal, isPrivate });
+            if (text === fileQuestion) {
+                expect(live?.attachments[0]).toMatchObject({
+                    name: 'supplies.txt',
+                    mime: 'text/plain'
+                });
+                expect(Buffer.from(live!.attachments[0].data, 'base64').toString()).toContain(
+                    'Compass'
+                );
+                live!.update({ activity: 'Writing', delta: 'Checking supplies' });
+                await fileReady;
+                return '**Packed:** compass and water.';
+            }
             if (text === slowQuestion) {
+                live?.update({ activity: 'Planning route' });
                 return new Promise<string>((_, reject) => {
                     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                 });
@@ -227,6 +256,28 @@ test('two paired browsers share durable companion state but not private turns', 
         }
         await pair(phone, origin, home, 'Trail phone');
         await exerciseTurns(phone, origin, calls);
+        await composer(phone).evaluate((field) => {
+            const data = new DataTransfer();
+            data.items.add(new File(['Compass and water'], 'supplies.txt', { type: 'text/plain' }));
+            field.dispatchEvent(
+                new ClipboardEvent('paste', {
+                    bubbles: true,
+                    cancelable: true,
+                    clipboardData: data
+                })
+            );
+        });
+        await expect(phone.getByText('supplies.txt', { exact: true }).first()).toBeVisible();
+        await send(phone, fileQuestion);
+        try {
+            await expect(
+                phone.getByText('Checking supplies', { exact: false }).first()
+            ).toBeVisible();
+        } finally {
+            finishFile();
+        }
+        await expect(phone.locator('strong').filter({ hasText: 'Packed:' })).toBeVisible();
+        await capture(phone, 'phone-attachment');
         await pair(desktop, origin, home, 'Basecamp computer');
         await reviewOnDesktop(desktop);
         await manageMemory(desktop);
@@ -243,6 +294,7 @@ test('two paired browsers share durable companion state but not private turns', 
         );
         expect(errors).toEqual([]);
     } finally {
+        finishFile();
         await browser?.close();
         await gateway.stop();
         closeMemoryLedgers();

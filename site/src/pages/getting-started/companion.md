@@ -65,8 +65,25 @@ tars companion pair
    time in Calendar. To test your model too, ask a simple question. [Add speech](/getting-started/voice)
    only after text works.
 
-The browser stores a bearer token in tab-scoped `sessionStorage`. Closing the tab is **not** host
-revocation. Use a trusted browser profile; don't share the device. Repeat pairing for a new session.
+By default, each tab has its own session. Optionally trust a personal browser for up to 30 days.
+This uses a Secure, HttpOnly cookie shared by HTTPS ports on the same hostname. Do not opt in
+on a shared computer or when another service on that host is untrusted. Closing the tab is
+**not** revocation. If you sign out offline, revoke the browser on the host too.
+
+## Continue a conversation
+
+Open **Conversation** to see the same owner timeline on your paired devices. Search for a phrase,
+load older messages or return to Talk. Tars can summarize older model context without resetting
+the transcript. During a turn, watch the reply appear or choose **Cancel work**. Reopening checks
+the status of a pending personal turn instead of sending it again.
+
+Text drafts stay on the device, not the host. A temporary browser session keeps them only in its
+tab. Trusted browsers store them in local site storage. Private drafts and attachments do not resume.
+
+Attach up to four items. The app prepares photos and document text locally, then sends the
+prepared content to your configured reasoning model. Choose a local vision model for private
+image analysis. Personal history retains the filenames and answer, not the original files.
+The answer can quote sensitive content. Use private mode if you do not want a saved conversation.
 
 ## Recover or revoke access
 

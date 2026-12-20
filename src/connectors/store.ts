@@ -13,17 +13,42 @@ import {
     connectorOperations,
     failure,
     instant,
+    localOperations,
     providerData,
     type ConnectorProvider
 } from './types.js';
 
 export const microsoftClientId = z.uuid();
 const secret = z.string().min(1).max(32_768);
+const tokens = z.object({
+    accessToken: secret,
+    refreshToken: secret,
+    expiresAt: z.number().int().positive()
+});
+export type OAuthTokens = z.infer<typeof tokens>;
+const oauthClient = z.strictObject({
+    clientId: z.string().regex(/^[a-zA-Z0-9._-]{1,256}$/),
+    clientSecret: z.string().min(1).max(1024).regex(/^\S+$/),
+    redirectUri: z.url({ protocol: /^https$/ }).max(540)
+});
+export type OAuthClient = z.infer<typeof oauthClient>;
+const attempt = z.strictObject({
+    id: accountIdSchema,
+    previousId: accountIdSchema.optional(),
+    state: z.string(),
+    verifier: z.string(),
+    expiresAt: z.number().int(),
+    operations: connectorOperations,
+    email: address,
+    stage: z.enum(['waiting', 'exchanging', 'failed'])
+});
+export type OAuthAttempt = z.infer<typeof attempt>;
 const common = {
     version: z.literal(1),
     id: accountIdSchema,
     accountLabel: z.string().min(1).max(256),
-    operations: connectorOperations,
+    operations: localOperations,
+    consented: connectorOperations.optional(),
     checkedAt: instant,
     lastReadAt: instant.optional(),
     status: z.union([z.literal('ready'), failure])
@@ -33,6 +58,7 @@ const googleAccount = z
     .object({
         ...common,
         provider: z.literal('google'),
+        oauth: oauthClient.extend({ tokens }).optional(),
         calendarId: z.string().min(1).max(512).optional(),
         mailAddress: address.optional()
     })
@@ -47,17 +73,13 @@ const microsoftAccount = z.object({
     provider: z.literal('microsoft'),
     clientId: microsoftClientId,
     profileId: z.string().min(1).max(512),
-    tokens: z.object({
-        accessToken: secret,
-        refreshToken: secret,
-        expiresAt: z.number().int().positive()
-    })
+    clientSecret: secret.optional(),
+    tokens
 });
 
 export type GoogleAccount = z.infer<typeof googleAccount>;
 export type MicrosoftAccount = z.infer<typeof microsoftAccount>;
 export type Account = GoogleAccount | MicrosoftAccount;
-export type MicrosoftTokens = MicrosoftAccount['tokens'];
 
 export function isMissing(error: unknown): boolean {
     return error instanceof Error && 'code' in error && error.code === 'ENOENT';
@@ -76,12 +98,10 @@ export class ConnectionStore {
         this.directory = path.join(home, 'connectors-v2');
     }
 
-    private file(provider: ConnectorProvider): string {
-        // The existing brain exporter excludes filenames with a '.secret.' component by default.
-        return path.join(
-            this.directory,
-            provider === 'microsoft' ? 'microsoft.secret.json' : 'google.json'
-        );
+    private file(provider: ConnectorProvider, kind: 'client' | 'attempt' | 'account'): string {
+        // Ordinary brain exports exclude files with a '.secret.' component.
+        const suffix = kind === 'account' ? '' : `.${kind}`;
+        return path.join(this.directory, `${provider}${suffix}.secret.json`);
     }
 
     private async assertDirectory(): Promise<void> {
@@ -89,11 +109,11 @@ export class ConnectionStore {
         if (!stats.isDirectory() || !ownerOnly(stats)) throw new ConnectorError('unavailable');
     }
 
-    async read(provider: ConnectorProvider): Promise<Account | undefined> {
+    private async readFile<T>(name: string, schema: z.ZodType<T>): Promise<T | undefined> {
         try {
             await this.assertDirectory();
             const file = await fs.open(
-                this.file(provider),
+                name,
                 constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
             );
             try {
@@ -102,9 +122,7 @@ export class ConnectionStore {
                     throw new ConnectorError('unavailable');
                 }
                 const contents: unknown = JSON.parse(await file.readFile('utf8'));
-                return provider === 'google'
-                    ? providerData(googleAccount, contents)
-                    : providerData(microsoftAccount, contents);
+                return providerData(schema, contents);
             } finally {
                 await file.close();
             }
@@ -112,6 +130,36 @@ export class ConnectionStore {
             if (isMissing(error)) return undefined;
             throw new ConnectorError('unavailable');
         }
+    }
+
+    async read(provider: ConnectorProvider): Promise<Account | undefined> {
+        if (provider === 'microsoft')
+            return this.readFile(this.file(provider, 'account'), microsoftAccount);
+        return (
+            (await this.readFile(this.file(provider, 'account'), googleAccount)) ??
+            this.readFile(path.join(this.directory, 'google.json'), googleAccount)
+        );
+    }
+
+    client(provider: ConnectorProvider) {
+        return this.readFile(this.file(provider, 'client'), oauthClient);
+    }
+
+    pending(provider: ConnectorProvider) {
+        return this.readFile(this.file(provider, 'attempt'), attempt);
+    }
+
+    async register(provider: ConnectorProvider, client: OAuthClient): Promise<void> {
+        await this.locked(async () => {
+            await this.setPending(provider);
+            await writePrivateJson(this.file(provider, 'client'), oauthClient.parse(client));
+        });
+    }
+
+    async setPending(provider: ConnectorProvider, flow?: OAuthAttempt): Promise<void> {
+        const file = this.file(provider, 'attempt');
+        if (flow) await writePrivateJson(file, flow);
+        else await fs.rm(file, { force: true });
     }
 
     async locked<T>(operation: () => Promise<T>): Promise<T> {
@@ -130,10 +178,18 @@ export class ConnectionStore {
     }
 
     async write(account: Account): Promise<void> {
-        await writePrivateJson(this.file(account.provider), account);
+        const secretFile = this.file(account.provider, 'account');
+        if (account.provider === 'microsoft') return writePrivateJson(secretFile, account);
+        // Keep gws metadata at its original path, but never write OAuth credentials there.
+        const gwsFile = path.join(this.directory, 'google.json');
+        await writePrivateJson(account.oauth ? secretFile : gwsFile, account);
+        await fs.rm(account.oauth ? gwsFile : secretFile, { force: true });
     }
 
     async remove(provider: ConnectorProvider): Promise<void> {
-        await fs.rm(this.file(provider), { force: true });
+        await this.setPending(provider);
+        if (provider === 'google')
+            await fs.rm(path.join(this.directory, 'google.json'), { force: true });
+        await fs.rm(this.file(provider, 'account'), { force: true });
     }
 }

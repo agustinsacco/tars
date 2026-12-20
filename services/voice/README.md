@@ -2,7 +2,26 @@
 
 This optional Linux service handles push-to-talk transcription and spoken replies without a cloud speech provider. The Tars gateway remains the authenticated public API; the sidecar listens **only** on `<Tars home>/voice/sidecar.sock` (an owner-only Unix socket). Start both as the same unprivileged user. Do not publish the socket or proxy it separately. Keep text available when voice is not installed, not ready, busy, or times out.
 
-## Pick and install a profile
+## Managed CPU setup (recommended)
+
+In the paired app, open **Voice & touch → Local speech**. Review the terms, allow the downloads, then choose **Install and start speech**. Or run as the same unprivileged Linux user that runs Tars:
+
+```sh
+tars voice status
+tars voice setup   # interactive consent; use setup --yes only after reviewing the downloads
+tars voice test    # synthetic phrase, no microphone or saved audio
+tars voice stop
+tars voice start
+tars voice restart
+```
+
+- Fresh setup requires Linux x86-64 with glibc 2.28+, `/usr/bin/python3` (3.10–3.12 with `venv`), GNU `timeout`, a working `systemctl --user` session and about **2 GB free**. No root, system package changes, cloud speech account, or model hub login. Use the operator steps below for other profiles.
+- Setup downloads hash-locked Python wheels from PyPI, [Whisper small](https://huggingface.co/Systran/faster-whisper-small/tree/536b0662742c02347bc0e980a01041f333bce120) for multilingual transcription and [Piper Lessac medium](https://huggingface.co/rhasspy/piper-voices/blob/c6f97394e50f7b497d4c739188a49a0f1b532767/en/en_US/lessac/medium/MODEL_CARD) for US English speech. Review the linked model and voice terms before consenting. Piper's runtime is GPL-3.0. The models alone are about 550 MB. Model files, including tokenizer and metadata, are size- and SHA-256-checked before use.
+- The environment and models stay under `<Tars home>/voice/managed-cpu-v1/`. A single job runs at a time. You can leave the screen and check progress later. If setup is interrupted, retry setup: it reuses complete verified assets and never replaces a conflicting model or unit. If verification keeps failing, check the files on the host instead of bypassing verification.
+- Setup, start and restart enable the managed `tars-voice.service` at user login; stop disables it. This does not enable system-wide boot or user lingering. A pre-existing user unit is **external**: start, stop, restart and test work without replacing its contents or changing its auto-start policy. A foreground socket without a user unit supports status and test only. Only one user unit is supported per Linux account. If the Tars installation path changes, review the unit on the host.
+- The authenticated gateway accepts `GET /v2/speech/status` and `POST /v2/speech/{setup,start,stop,restart,test}`. Setup requires exactly `{"consent":true}`; other operations take no options. Poll status while `busy` is true. `ready` requires both models to report warm. `test` checks synthesis and a nonempty transcription, not word accuracy. The response contains service state and a fixed progress or error message, not logs, model output, paths or credentials.
+
+## Pick and install a profile manually
 
 | Profile               | ASR                                       | TTS                             | When to choose it                                                                                                                                  |
 | --------------------- | ----------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -77,7 +96,7 @@ python3 -B sidecar.py --profile "$PROFILE" --socket "$TARS_HOME/voice/sidecar.so
 
 - The Qwen profile defaults to `--speaker Ryan --language Auto`. Other stock speakers: `Aiden` (also English), `Vivian`, `Serena`, `Uncle_Fu` (Chinese), `Dylan` (Beijing dialect), `Eric` (Sichuan dialect), `Ono_Anna` (Japanese), `Sohee` (Korean). Use a speaker suited to the chosen language, listen to a sample, then set `--language English` (or e.g. `Spanish`, `French`, `Japanese`) to make output more predictable. Recognition auto-detects language. The compact CustomVoice model uses stock speakers, not voice cloning or style instructions.
 - For Piper, put a compatible `.onnx` and its matching `.onnx.json` in `$MODELS/piper/` and restart with `--piper-voice MODEL.onnx`. The checkpoint determines language. Use a stock voice you have permission to use.
-- `--cpu-threads` controls the PyTorch and Whisper thread budgets and defaults to 8. Nothing is auto-enabled on Tars startup. Once acceptance passes, an operator can run the same foreground command under their user service manager with restart on failure. On stop, the socket and both model workers are cleaned up.
+- `--cpu-threads` controls the PyTorch and Whisper thread budgets and defaults to 8. Manual foreground runs do not enable auto-start. Once acceptance passes, an operator can run the same foreground command under their user service manager with restart on failure. On stop, the socket and both model workers are cleaned up.
 - The directory holding the socket must be private (`0700`) and the complete path no more than 107 bytes on Linux. Worker startup uses operator-supplied model paths, offline model loaders, and a limited environment. It does not receive a Tars home or provider tokens. This is process isolation, not a same-user OS sandbox. The sidecar itself keeps audio and text in memory only and does not log payloads.
 
 ## Smoke validation (local, real models)
@@ -122,4 +141,4 @@ Use the same `--profile`, `--runtime`, `--models`, `--home`, `--piper-voice` and
 
 ## Tests without model weights
 
-From the repository root, run `python3 -B -m unittest discover -s services/voice/tests` and `npm test -- src/tests/voice-service.test.ts`. These use synthetic WAV frames, temporary private sockets, and bounded test workers; no model weights, credentials, or external network are required.
+From the repository root, run `python3 -B -m unittest discover -s services/voice/tests` and `npm test -- src/tests/voice-service.test.ts src/tests/voice-management.test.ts`. These use synthetic WAV frames, temporary private sockets, and bounded test workers; no model weights, credentials, or external network are required.

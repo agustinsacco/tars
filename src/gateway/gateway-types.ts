@@ -1,3 +1,22 @@
+/** The user transcript is the turn text. A speech frontend may supply a separate advisory interpretation. */
+export interface VoiceHandoff {
+    transcript: string;
+    instructions: string;
+}
+
+/** Validated, in-memory input only. Never persist or log the base64 data. */
+export interface Attachment {
+    name: string;
+    mime: string;
+    data: string;
+}
+
+export interface LiveTurn {
+    attachments: Attachment[];
+    /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */
+    update: (event: { delta?: string; activity?: string }) => void;
+}
+
 /**
  * Runs one owner turn and resolves with the assistant's final reply text.
  *
@@ -6,13 +25,16 @@
  *   turn until this promise settles. A result that arrives after abort is discarded.
  * - `isPrivate` turns must not read or write shared conversation history, durable memory or any
  *   other persistent store, and must not be logged with their text.
- * - Rejecting marks the turn failed with a generic notice; the error goes to `log`, not clients.
+ * - Rejecting marks the turn failed with a generic notice. Private and attachment errors are
+ *   redacted before logging.
  */
 export type GatewayRun = (
     text: string,
     signal: AbortSignal,
     isPrivate: boolean,
-    effect?: { turnId: string; committed: () => void }
+    effect?: { turnId: string; committed: () => void },
+    voice?: VoiceHandoff,
+    live?: LiveTurn
 ) => Promise<string>;
 
 /** Request metadata for {@link GatewayHandle}. The gateway has already authenticated the device. */

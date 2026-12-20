@@ -27,6 +27,7 @@ async function main(): Promise<void> {
         const companion = await startCompanion({
             home: config.homeDir,
             model: config.piModel,
+            listWorkers: () => workers.client.request({ op: 'list' }),
             supervisor
         });
         try {

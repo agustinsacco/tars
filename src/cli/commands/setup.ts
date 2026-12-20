@@ -389,6 +389,23 @@ async function setupWithLease(tarsHome: string): Promise<void> {
         }
     }
 
+    if (process.platform === 'linux' && process.stdin.isTTY) {
+        const { speech } = await inquirer.prompt<{ speech: boolean }>([
+            {
+                type: 'confirm',
+                name: 'speech',
+                default: false,
+                message:
+                    'Set up local voice on this host now? You can also do this later in Voice & touch.'
+            }
+        ]);
+        if (speech) {
+            const { runVoiceCli } = await import('../../voice/management.js');
+            if (await runVoiceCli(tarsHome, ['setup']))
+                console.log(chalk.yellow('Voice is optional. Run tars voice status to check it.'));
+        }
+    }
+
     // Done
     if (extensionPolicyMigration.ready) {
         console.log(chalk.green.bold('\n✅ Tars is ready!'));
@@ -401,6 +418,8 @@ async function setupWithLease(tarsHome: string): Promise<void> {
     printModelSelection(modelSelection);
     console.log(`\n  Phone and web:  ${chalk.cyan('tars companion setup')}`);
     console.log(`  Start Tars:     ${chalk.cyan('tars start')}`);
+    console.log(`  Voice setup:    ${chalk.cyan('tars voice setup')}`);
+    console.log(`  Accounts:       ${chalk.cyan('tars connect help')}`);
     console.log(`  Change model:   ${chalk.cyan('tars model')}`);
     console.log(`  Check status:   ${chalk.cyan('tars status')}`);
     console.log(`  View logs:      ${chalk.cyan('tars logs')}`);

@@ -1,0 +1,90 @@
+import { expect, test, type Page } from '@playwright/test';
+
+async function launch(page: Page, mobile = false) {
+    const writes: unknown[] = [];
+    await page.addInitScript((native) => {
+        if (native) {
+            Object.assign(window, {
+                __TARS_MOBILE__: true,
+                __TARS_WORKSPACE__: { chat: true, draft: 'Saved on Android' },
+                events: [] as unknown[],
+                ReactNativeWebView: {
+                    postMessage: (raw: string) =>
+                        (window as unknown as { events: unknown[] }).events.push(JSON.parse(raw))
+                }
+            });
+        } else if (!sessionStorage.getItem('tars.session'))
+            sessionStorage.setItem(
+                'tars.session',
+                JSON.stringify({ token: 'tab', deviceId: 'phone', fingerprint: 'ABCD' })
+            );
+    }, mobile);
+    await page.route('**/v2/**', (r) => {
+        const path = new URL(r.request().url()).pathname.slice(4);
+        if (r.request().method() !== 'GET') writes.push(r.request().postDataJSON());
+        const fixtures: Record<string, unknown> = {
+            hello: { version: 2, host: 'Sample', fingerprint: 'ABCD' },
+            settings: { name: 'Tars', zone: 'UTC' },
+            history: { messages: [] },
+            inbox: { items: [] },
+            calendar: { events: [], tasks: [] }
+        };
+        return r.fulfill({ json: fixtures[path] ?? {} });
+    });
+    return writes;
+}
+
+test('a slow reopen has a single branded gate, restores personal text only, and never sends it', async ({
+    page
+}) => {
+    const writes = await launch(page);
+    await page.goto('/');
+    const field = page.getByLabel('Message Tars');
+    await field.fill('Resume this text');
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    await page.route(
+        '**/v2/hello',
+        async (route) => {
+            await blocked;
+            return route.fallback();
+        },
+        { times: 1 }
+    );
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('status', { name: 'Opening Tars' })).toBeVisible();
+    await expect(page.getByText('Forget this session')).toHaveCount(0);
+    await expect(field).toHaveCount(0);
+    release();
+    await expect(field).toHaveValue('Resume this text');
+    await expect(page.locator('#launch')).toBeHidden();
+    await page.getByRole('button', { name: 'Privacy and scope' }).click();
+    await page.getByRole('switch').click();
+    await expect(field).toHaveValue('');
+    await field.fill('Private scratch');
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain(
+        'Private scratch'
+    );
+    await page.reload();
+    await expect(field).toHaveValue('Resume this text');
+    expect(writes).toEqual([]);
+});
+
+test('Android resumes the saved surface, signals readiness and does not persist a private draft', async ({
+    page
+}) => {
+    await launch(page, true);
+    await page.goto('/');
+    const field = page.getByLabel('Message Tars');
+    await expect(field).toHaveValue('Saved on Android');
+    await field.fill('New draft');
+    await page.getByRole('button', { name: 'Privacy and scope' }).click();
+    await page.getByRole('switch').click();
+    await field.fill('Native secret');
+    const events = await page.evaluate(() => (window as unknown as { events: unknown[] }).events);
+    expect(events).toContainEqual({ type: 'ready' });
+    expect(events).toContainEqual({ type: 'workspace', value: { draft: 'New draft', chat: true } });
+    expect(JSON.stringify(events)).not.toContain('Native secret');
+});

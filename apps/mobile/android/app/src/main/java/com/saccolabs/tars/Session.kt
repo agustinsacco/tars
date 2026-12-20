@@ -41,13 +41,35 @@ internal class SessionStore(context: Context) {
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
             }.generateKey()
-        check(prefs.edit().putString("sealed", seal(data, secret)).remove("reminders").commit())
+        check(prefs.edit().putString("sealed", seal(data, secret)).remove("reminders").remove("workspace").commit())
     }
 
     fun load(): Session? = synchronized(lock) {
         val fields = read("sealed") ?: return@synchronized null
         Session(Identity(fields.getString("origin"), fields.getString("pin"),
             fields.getString("fingerprint")), fields.getString("token"))
+    }
+
+    // Only the pinned, currently paired document may resume this device's personal text draft.
+    fun workspace(session: Session): String = synchronized(lock) {
+        check(session.matches(load()))
+        val state = read("workspace", "workspace") ?: return@synchronized ""
+        val encoded = Base64.encodeToString(state.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        // Never interpolate draft text into JavaScript source.
+        "if(window===window.top){window.__TARS_WORKSPACE__=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('$encoded'), c=>c.charCodeAt(0))))};"
+    }
+
+    fun saveWorkspace(session: Session, value: JSONObject) = synchronized(lock) {
+        if (!session.matches(load())) return@synchronized
+        val draft = value.getString("draft")
+        require(draft.length <= 32000)
+        val data = JSONObject().put("draft", draft).put("chat", value.getBoolean("chat"))
+        if (value.has("pending")) {
+            val id = value.getString("pending")
+            require(id.matches(Regex("[0-9a-fA-F-]{36}")))
+            data.put("pending", id)
+        }
+        check(prefs.edit().putString("workspace", seal(data, checkNotNull(key()), "workspace")).commit())
     }
 
     fun reminders(): ReminderState = synchronized(lock) {

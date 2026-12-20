@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { hmacHex } from '../../gateway/gateway-secrets.js';
 import { GatewayStore, gatewayDatabasePath } from '../../gateway/gateway-store.js';
 import {
     FAILED_NOTICE,
@@ -9,7 +11,49 @@ import {
     INTERRUPTED_NOTICE,
     TIMEOUT_NOTICE
 } from '../../gateway/gateway-turns.js';
-import { GatewayError, type GatewayRun } from '../../gateway/gateway-types.js';
+import {
+    GatewayError,
+    type Attachment,
+    type GatewayRun,
+    type LiveTurn
+} from '../../gateway/gateway-types.js';
+
+// 2x2 red images with metadata preceding the JPEG frame.
+const png: Attachment = {
+    name: 'photo.png',
+    mime: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAEElEQVR4nGP4y8AARAwQCgAfrgP19hgqWQAAAABJRU5ErkJggg=='
+};
+const jpeg: Attachment = {
+    name: 'photo.jpg',
+    mime: 'image/jpeg',
+    data: '/9j/4AAQSkZJRgABAgAAAQABAAD//gAPTGF2YzYxLjMuMTAwAP/bAEMACAQEBAQEBQUFBQUFBgYGBgYGBgYGBgYGBgcHBwgICAcHBwYGBwcICAgICQkJCAgICAkJCgoKDAwLCw4ODhERFP/EAEwAAQEAAAAAAAAAAAAAAAAAAAAGAQEBAAAAAAAAAAAAAAAAAAAGBxABAAAAAAAAAAAAAAAAAAAAABEBAAAAAAAAAAAAAAAAAAAAAP/AABEIAAIAAgMBIgACEQADEQD/2gAMAwEAAhEDEQA/AIsAUX9//9k='
+};
+const document: Attachment = {
+    name: 'diary.txt',
+    mime: 'text/plain',
+    data: Buffer.from('undisclosed excerpt').toString('base64')
+};
+
+function pngOfSize(size: number): Attachment {
+    const image = Buffer.from(png.data, 'base64');
+    const chunk = Buffer.alloc(size - image.length);
+    chunk.writeUInt32BE(chunk.length - 12);
+    chunk.write('paDd', 4);
+    chunk.writeUInt32BE(crc32(chunk.subarray(4, -4)), chunk.length - 4);
+    return {
+        ...png,
+        data: Buffer.concat([image.subarray(0, 33), chunk, image.subarray(33)]).toString('base64')
+    };
+}
+
+function gatewayBytes(home: string): string {
+    const directory = path.dirname(gatewayDatabasePath(home));
+    return fs
+        .readdirSync(directory)
+        .map((file) => fs.readFileSync(path.join(directory, file)).toString('latin1'))
+        .join('');
+}
 
 const homes: string[] = [];
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -20,14 +64,15 @@ interface Deferred {
     signal: AbortSignal;
     text: string;
     isPrivate: boolean;
+    live?: LiveTurn;
 }
 
 /** A run whose calls stay pending until the test settles them or, unless stubborn, abort. */
 function controllableRun(stubborn = false): { run: GatewayRun; calls: Deferred[] } {
     const calls: Deferred[] = [];
-    const run: GatewayRun = (text, signal, isPrivate) =>
+    const run: GatewayRun = (text, signal, isPrivate, _effect, _voice, live) =>
         new Promise<string>((resolve, reject) => {
-            calls.push({ resolve, reject, signal, text, isPrivate });
+            calls.push({ resolve, reject, signal, text, isPrivate, live });
             if (!stubborn) signal.addEventListener('abort', () => reject(signal.reason));
         });
     return { run, calls };
@@ -131,6 +176,184 @@ describe('GatewayTurns', () => {
         expect(calls).toHaveLength(1);
     });
 
+    it('validates safe names, canonical base64, UTF-8, counts and byte limits before admission', () => {
+        const { turns, phone, store } = setup(controllableRun().run);
+        const submit = (...attachments: Attachment[]) =>
+            statusOf(
+                capture(() => turns.submit(phone, { id: 'turn-files', text: 'test', attachments }))
+            );
+        for (const name of [
+            '',
+            '   ',
+            '.',
+            '..',
+            '../foo',
+            'a\\b',
+            'a\nb',
+            '\u202ecod',
+            'a'.repeat(121)
+        ])
+            expect(submit({ ...document, name })).toBe(400);
+        for (const data of ['', 'YQ', 'YQ==\n', 'YR==', 'YQ_=', '/w==', 'YQA='])
+            expect(submit({ ...document, data })).toBe(400);
+        expect(submit({ ...document, mime: 'application/pdf' })).toBe(400);
+        expect(submit()).toBe(400);
+        expect(submit(png, png, jpeg, document, document)).toBe(400);
+        const full = { ...document, data: Buffer.alloc(65536, 65).toString('base64') };
+        expect(submit(full, document)).toBe(413);
+        const image = pngOfSize(2 * 1024 * 1024);
+        expect(submit(pngOfSize(2 * 1024 * 1024 + 1))).toBe(413);
+        expect(submit(image, image, png)).toBe(413);
+        expect(store.listHistory(10)).toEqual([]);
+        const attachments = [png, jpeg, full, { ...png, name: 'a'.repeat(120) }];
+        expect(turns.submit(phone, { id: 'turn-files', text: 'test', attachments }).created).toBe(
+            true
+        );
+    });
+
+    it('checks image signatures, segment lengths and nonzero bounded frame dimensions', () => {
+        const { turns, phone } = setup(controllableRun().run);
+        const submit = (file: Attachment, bytes: Buffer) =>
+            statusOf(
+                capture(() =>
+                    turns.submit(phone, {
+                        id: 'turn-image',
+                        text: 'test',
+                        attachments: [{ ...file, data: bytes.toString('base64') }]
+                    })
+                )
+            );
+        expect(submit(jpeg, Buffer.from(png.data, 'base64'))).toBe(400);
+        expect(submit(png, Buffer.from(jpeg.data, 'base64'))).toBe(400);
+        const p = Buffer.from(png.data, 'base64');
+        expect(submit(png, p.subarray(0, 33))).toBe(400);
+        p.writeUInt32BE(0, 16);
+        expect(submit(png, p)).toBe(400);
+        p.writeUInt32BE(2049, 16);
+        expect(submit(png, p)).toBe(413);
+        const j = Buffer.from(jpeg.data, 'base64');
+        const sof = j.indexOf(Buffer.from([0xff, 0xc0]));
+        expect(sof).toBeGreaterThan(2);
+        j.writeUInt16BE(2049, sof + 5);
+        expect(submit(jpeg, j)).toBe(413);
+        j.writeUInt16BE(0, 4);
+        expect(submit(jpeg, j)).toBe(400);
+        expect(submit(jpeg, Buffer.from('ffd8ffffd9', 'hex'))).toBe(400);
+    });
+
+    it('bounds active plus queued files and releases the budget on cancellation', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone, store } = setup(run);
+        const image = pngOfSize(2 * 1024 * 1024);
+        const submit = (index: number) =>
+            turns.submit(phone, {
+                id: `turn-queue-${index}`,
+                text: 'hello',
+                private: true,
+                attachments: [image, image]
+            });
+        for (let i = 0; i < 4; i++) submit(i);
+        await until(() => calls.length === 1);
+        expect(submit(0).created).toBe(false);
+        expect(statusOf(capture(() => submit(4)))).toBe(429);
+        expect(store.findTurn('turn-queue-4')).toBeNull();
+        await turns.cancel(phone, 'turn-queue-1');
+        expect(submit(4).created).toBe(true);
+        await turns.cancel(phone, 'turn-queue-0');
+        expect(submit(5).created).toBe(true);
+    });
+
+    it('exposes live text only to the sender and never persists progress or attachment bytes', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, store, phone, laptop, home } = setup(run);
+        const id = 'turn-live';
+        turns.submit(phone, { id, text: 'hi', attachments: [document] });
+        await until(() => calls.length === 1);
+        const live = calls[0].live!;
+        expect(live.attachments).toEqual([document]);
+        live.update({ delta: 'assistant ', activity: 'Working' });
+        live.update({ delta: 'snippet', activity: 'Reading\nfile' });
+        expect(turns.view(phone, id)).toEqual({
+            id,
+            state: 'running',
+            text: '',
+            partial: 'assistant snippet',
+            activity: 'Reading file'
+        });
+        expect(turns.view(laptop, id)).toEqual({ id, state: 'running', text: '' });
+        calls[0].resolve('answer');
+        await until(() => turns.view(phone, id).state === 'done');
+        live.update({ delta: 'late' });
+        expect(turns.view(phone, id)).toEqual({ id, state: 'done', text: 'answer' });
+        expect(store.listHistory(2)[0].files).toEqual([
+            { name: document.name, mime: document.mime }
+        ]);
+        const disk = gatewayBytes(home);
+        for (const secret of [
+            document.data,
+            'undisclosed excerpt',
+            'assistant snippet',
+            'Reading file'
+        ])
+            expect(disk).not.toContain(secret);
+    });
+
+    it('keeps private attachment identity in memory only and drops it on revocation', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, store, phone, laptop, home } = setup(run);
+        const input = {
+            id: 'turn-private-files',
+            text: 'inspect document',
+            private: true,
+            attachments: [document]
+        };
+        turns.submit(phone, input);
+        await until(() => calls.length === 1);
+        calls[0].live!.update({ delta: 'private preview' });
+        expect(turns.view(phone, input.id).partial).toBe('private preview');
+        expect(statusOf(capture(() => turns.view(laptop, input.id)))).toBe(404);
+        calls[0].resolve('private answer');
+        await until(() => turns.view(phone, input.id).state === 'done');
+        expect(turns.submit(phone, input).created).toBe(false);
+        for (const changes of [
+            { attachments: [png] },
+            { text: 'different' },
+            { attachments: undefined }
+        ])
+            expect(statusOf(capture(() => turns.submit(phone, { ...input, ...changes })))).toBe(
+                409
+            );
+        expect(store.findTurn(input.id)?.requestMac).toBe(
+            hmacHex(store.macKey(), JSON.stringify([phone, true, input.id]))
+        );
+        expect(store.listHistory(10)).toEqual([]);
+        const disk = gatewayBytes(home);
+        for (const secret of [
+            document.name,
+            document.mime,
+            document.data,
+            input.text,
+            'private preview',
+            'private answer'
+        ])
+            expect(disk).not.toContain(secret);
+        turns.fenceDevice(phone);
+        expect(statusOf(capture(() => turns.submit(phone, input)))).toBe(410);
+    });
+
+    it('does not report provider errors containing attachment bytes', async () => {
+        const onError = vi.fn();
+        const { turns, phone } = setup(
+            async () => {
+                throw new Error(document.data);
+            },
+            { onError }
+        );
+        turns.submit(phone, { id: 'turn-provider', text: 'test', attachments: [document] });
+        await until(() => onError.mock.calls.length > 0);
+        expect(onError.mock.calls[0][1].message).toBe(FAILED_NOTICE);
+    });
+
     it('validates turn ids and text', () => {
         const { turns, phone } = setup(controllableRun().run);
         expect(statusOf(capture(() => turns.submit(phone, { id: 'short', text: 'x' })))).toBe(400);
@@ -188,9 +411,11 @@ describe('GatewayTurns', () => {
             const { turns, phone } = setup(run);
             turns.submit(phone, { id: 'turn-stubborn', text: 'ignore abort' });
             await until(() => calls.length === 1);
+            calls[0].live!.update({ delta: 'first', activity: 'Reading' });
             const cancelling = turns.cancel(phone, 'turn-stubborn');
+            calls[0].live!.update({ delta: 'late' });
             await vi.advanceTimersByTimeAsync(2000);
-            expect((await cancelling).state).toBe('running');
+            expect(await cancelling).toEqual({ id: 'turn-stubborn', state: 'running', text: '' });
             calls[0].resolve('finished anyway');
             await until(() => turns.view(phone, 'turn-stubborn').state === 'cancelled');
         } finally {
@@ -210,14 +435,7 @@ describe('GatewayTurns', () => {
         expect(statusOf(capture(() => turns.view(laptop, 'turn-private')))).toBe(404);
         await expect(turns.cancel(laptop, 'turn-private')).rejects.toMatchObject({ status: 404 });
         expect(store.listHistory(10)).toEqual([]);
-        const onDisk = fs
-            .readdirSync(path.dirname(gatewayDatabasePath(home)))
-            .map((file) =>
-                fs.readFileSync(path.join(path.dirname(gatewayDatabasePath(home)), file))
-            )
-            .map((bytes) => bytes.toString('latin1'))
-            .join('');
-        expect(onDisk).not.toContain('my secret');
+        expect(gatewayBytes(home)).not.toContain('my secret');
     });
 
     it('expires private replies after the retention window', async () => {

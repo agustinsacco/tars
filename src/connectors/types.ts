@@ -4,14 +4,15 @@ export const connectorProvider = z.enum(['google', 'microsoft']);
 export type ConnectorProvider = z.infer<typeof connectorProvider>;
 export const connectorOperation = z.enum(['calendar', 'mail']);
 export type ConnectorOperation = z.infer<typeof connectorOperation>;
-export const connectorOperations = z
+export const localOperations = z
     .array(connectorOperation)
-    .min(1)
     .max(2)
     .refine(
         (operations) => new Set(operations).size === operations.length,
         'Connector operations must be distinct'
     );
+
+export const connectorOperations = localOperations.min(1);
 
 export const names = { google: 'Google Workspace', microsoft: 'Outlook / Hotmail' } as const;
 export const accountIdSchema = z.uuid();

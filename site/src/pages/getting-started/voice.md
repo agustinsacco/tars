@@ -10,7 +10,43 @@ service. The phone or browser sends recorded audio to your host over the same pr
 The service transcribes it, and can synthesize a short reply. The language model is separate: a
 cloud model may receive the transcript and context. There is no automatic cloud speech fallback.
 
-## Install one speech profile
+## Set up speech
+
+Open **Settings → Voice & touch → Local speech**. Review the download and choose **Install and
+start speech**. On Linux x86-64 with Python 3.10–3.12, venv and a systemd user manager, Tars installs
+verified Whisper small and Piper Lessac files for this user. Allow 2 GB free. An existing external
+service keeps its own auto-start policy. You can also run:
+
+```bash
+tars voice setup
+tars voice status
+tars voice test
+```
+
+## Choose a speaking voice
+
+On supported AMD Strix Halo hosts with rootless Podman and crun, open **Voice Studio**.
+Select **CustomVoice** for a preset or **VoiceDesign** for instructions such as “Speak slowly
+with a warm, understated tone.” Review the download, install, load, preview, then save.
+The profile applies across devices. The seed helps repeat a reading but does not guarantee a
+fixed speaker across sentences. Changing voices does not change the reasoning model or permissions.
+
+```bash
+tars voice studio status
+tars voice studio install design --yes
+# Check status until the download finishes, then:
+tars voice studio load design
+# Wait until active, then:
+tars voice studio use design "Warm, understated English with short pauses." 42
+tars voice studio test
+```
+
+Review the [runtime and licenses](https://github.com/agustinsacco/tars/blob/main/services/voice/gufo.md)
+before consenting. Only installation needs internet access. Tars streams synthesized speech locally.
+The microphone still sends short clips, not continuous audio. To release GPU memory, load
+`piper`. Save Piper as your voice to keep using it across devices.
+
+## Manual setup for other profiles
 
 Use the same unprivileged Linux user as Tars. You need Python 3.10–3.12 with `venv`, disk space for
 model files and a supported runtime. In a checkout, work in `services/voice/`. For a global npm
