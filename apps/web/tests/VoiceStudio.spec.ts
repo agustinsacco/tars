@@ -27,20 +27,50 @@ const catalog = [
         speakers: []
     }
 ];
+const localModels = [
+    catalog[0],
+    {
+        id: 'custom',
+        label: 'Qwen3-TTS · CustomVoice',
+        runtime: 'Gufo',
+        description: '1.7B · Choose a consistent preset speaker.',
+        controls: ['speaker', 'seed'],
+        speakers: [
+            'ryan',
+            'aiden',
+            'serena',
+            'vivian',
+            'uncle_fu',
+            'dylan',
+            'eric',
+            'ono_anna',
+            'sohee'
+        ]
+    },
+    {
+        id: 'design',
+        label: 'Qwen3-TTS · VoiceDesign',
+        runtime: 'Gufo',
+        description: '1.7B · Describe tone, pace and delivery in your own words.',
+        controls: ['instructions', 'seed'],
+        speakers: []
+    }
+];
 const piper: StudioProfile = { engine: 'piper', speaker: 'ryan', instructions: '', seed: 42 };
-async function openStudio(page: Page, profile = piper) {
+async function openStudio(page: Page, profile = piper, models = catalog) {
     const writes: { path: string; body: unknown }[] = [];
+    const installed = models.some((m) => m.id === 'design') ? ['design', 'custom'] : ['sketch'];
     const runtime = {
         supported: true,
         canUnload: false,
-        installed: ['sketch'],
-        active: 'sketch' as string | null,
+        installed,
+        active: installed[0] as string | null,
         busy: false,
         message: '',
         failed: false,
         availableMiB: 8192
     };
-    const host = { profile, runtime, catalog };
+    const host = { profile, runtime, catalog: models };
     let lastTest: { firstMs: number; totalMs: number; audioMs: number } | undefined;
     const fixtures: Record<string, unknown> = {
         hello: { version: 2, host: 'Studio host', fingerprint: 'test' },
@@ -257,4 +287,160 @@ test('studio explains unavailable models and leaves Local speech usable on older
     await expect(page.getByText(/Voice Studio isn’t available/)).toBeVisible();
     await expect(page.getByText('Ready to talk')).toBeVisible();
     expect(writes).toEqual([]);
+});
+
+test('VoiceDesign cards audition a reproducible draft without replacing the saved voice', async ({
+    page
+}) => {
+    const { studio, button, writes } = await openStudio(page, piper, localModels);
+    await studio.getByRole('button', { name: /^Qwen3-TTS · VoiceDesign/ }).click();
+    await expect(studio.getByText('Warm · measured')).toBeVisible();
+    await expect(studio.getByText(/A warm, low voice/).first()).toBeVisible();
+    await expect(studio.getByLabel('Seed', { exact: true })).not.toBeVisible();
+    await studio.getByLabel('Preview text').fill('Long sample');
+    await button('Listen to Spark').click();
+    await expect(button('Stop Spark')).toBeVisible();
+    await expect(button('Save voice')).toBeDisabled();
+    const preview = {
+        ...piper,
+        engine: 'design',
+        seed: 318,
+        instructions:
+            'Bright and conversational, with a quick rhythm and a light lift at the end of each phrase.'
+    };
+    await expect
+        .poll(() => writes)
+        .toEqual([{ path: 'studio/stream', body: { text: 'Long sample', preview } }]);
+    await button('Stop Spark').click();
+    await expect(studio.getByText('Saved voice · Piper')).toBeVisible();
+    await studio.getByText(/Voice recipe/).click();
+    await expect(studio.getByLabel('Voice description')).toHaveValue(preview.instructions);
+    await expect(studio.getByLabel('Seed', { exact: true })).toHaveValue('318');
+    await button('Save voice').click();
+    await expect(
+        studio.getByRole('status').filter({ hasText: 'Streaming from this host' })
+    ).toContainText('Spark');
+    expect(writes.at(-1)).toEqual({ path: 'studio/profile', body: preview });
+    for (const width of [320, 390, 1024]) {
+        await page.setViewportSize({ width, height: 740 });
+        expect(
+            await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)
+        ).toBe(true);
+    }
+});
+
+test('CustomVoice lists only host speakers, keeps loading explicit, and rejects unsupported recipes', async ({
+    page
+}) => {
+    const { studio, button, writes } = await openStudio(page, piper, localModels);
+    await studio.getByRole('button', { name: /CustomVoice/ }).click();
+    await expect(studio.getByText('Ono Anna', { exact: true })).toBeVisible();
+    await expect(button('Listen to Ono Anna')).toHaveCount(0);
+    await studio.getByRole('button', { name: /Uncle Fu/ }).click();
+    expect(writes).toEqual([]);
+    await button('Load model').click();
+    await expect(studio.getByRole('button', { name: /^Listen to / })).toHaveCount(9);
+    await expect(studio.getByRole('button', { name: /^Uncle Fu/ })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+    );
+    await button('Listen to Ono Anna').click();
+    await expect
+        .poll(() => writes)
+        .toEqual([
+            { path: 'studio/load', body: { engine: 'custom' } },
+            {
+                path: 'studio/stream',
+                body: {
+                    text: expect.any(String),
+                    preview: { ...piper, engine: 'custom', speaker: 'ono_anna' }
+                }
+            }
+        ]);
+    await studio.getByText(/Voice recipe/).click();
+    const recipe = { engine: 'custom', speaker: 'ono_anna', seed: 42 };
+    await expect(studio.locator('code')).toHaveText(JSON.stringify(recipe));
+    const paste = studio.getByLabel(/Paste recipe/);
+    for (const invalid of [
+        'not JSON',
+        ...[
+            { speaker: 'missing' },
+            { engine: 'design' },
+            { seed: 0 },
+            { seed: 1.2 },
+            { seed: '1' },
+            { instructions: 'unexpected' }
+        ].map((fields) => JSON.stringify({ ...recipe, ...fields }))
+    ]) {
+        await paste.fill(invalid);
+        await button('Use as draft').click();
+        await expect(studio.getByRole('alert')).toContainText('Check the model');
+        await expect(studio.locator('code')).toHaveText(JSON.stringify(recipe));
+    }
+    await paste.fill(JSON.stringify({ ...recipe, speaker: 'ryan', seed: 77 }));
+    await button('Use as draft').click();
+    await expect(studio.getByRole('combobox', { name: 'Speaker', exact: true })).toHaveValue(
+        'ryan'
+    );
+    await expect(studio.getByLabel('Seed', { exact: true })).toHaveValue('77');
+    expect(writes).toHaveLength(2);
+});
+
+test('private designs require reveal before copy; recall and return to saved stay local', async ({
+    page
+}) => {
+    const copied: string[] = [];
+    await page.exposeFunction('captureRecipe', (text: string) => copied.push(text));
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+            value: {
+                writeText: (window as Window & { captureRecipe?: (text: string) => void })
+                    .captureRecipe
+            }
+        });
+    });
+    const saved = {
+        ...piper,
+        engine: 'design',
+        seed: 27,
+        instructions: 'Private description for a low, soft voice.'
+    };
+    const { studio, button, writes } = await openStudio(page, saved, localModels);
+    await studio.getByText(/Voice recipe/).click();
+    const masked = async () => {
+        await expect(studio).not.toContainText(saved.instructions);
+        await expect(studio.getByLabel('Voice description')).toHaveCount(0);
+        await expect(button('Copy recipe')).toHaveCount(0);
+        await expect(button('Show description')).toBeVisible();
+    };
+    await masked();
+    await studio.getByLabel('Seed', { exact: true }).fill('28');
+    await masked();
+    await button('Return to saved voice').click();
+    await button('Show description').click();
+    await expect(studio.getByLabel('Voice description')).toHaveValue(saved.instructions);
+    await button('Copy recipe').click();
+    await expect(studio.getByText('Recipe copied')).toBeVisible();
+    expect(copied).toEqual([
+        JSON.stringify({ engine: 'design', instructions: saved.instructions, seed: 27 })
+    ]);
+    await button('Hide description').click();
+    await masked();
+    await studio.getByRole('button', { name: /^Atlas/ }).click();
+    const paste = studio.getByLabel(/Paste recipe/);
+    for (const instructions of ['', ' '.repeat(4), 'a'.repeat(501), 'a\0b', 42]) {
+        await paste.fill(JSON.stringify({ engine: 'design', seed: 27, instructions }));
+        await button('Use as draft').click();
+        await expect(studio.getByRole('alert')).toContainText('Check the model');
+    }
+    await paste.fill(copied[0]);
+    await button('Use as draft').click();
+    await expect(paste).toHaveValue('');
+    await masked();
+    await expect(button('Voice saved')).toBeDisabled();
+    expect(writes).toEqual([]);
+    await button('Preview').click();
+    await expect
+        .poll(() => writes)
+        .toEqual([{ path: 'studio/stream', body: { text: expect.any(String), preview: saved } }]);
 });

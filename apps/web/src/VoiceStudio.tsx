@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, native, useConnection } from './api';
+import { ChatIcon } from './ChatIcon';
 import { playStudioPreview } from './stream';
 import { Icon, IconButton, Loading, Problem, Row, Tile } from './ui';
 import './VoiceStudio.css';
@@ -37,6 +38,137 @@ interface StudioStatus {
 }
 const queryKey = ['studio'];
 const maxSeed = 2147483647;
+const designs = [
+    {
+        name: 'Harbor',
+        tone: 'Warm · measured',
+        instructions:
+            'A warm, low voice. Speak at a measured pace with gentle pauses between ideas.',
+        seed: 42
+    },
+    {
+        name: 'Spark',
+        tone: 'Bright · brisk',
+        instructions:
+            'Bright and conversational, with a quick rhythm and a light lift at the end of each phrase.',
+        seed: 318
+    },
+    {
+        name: 'Atlas',
+        tone: 'Deep · precise',
+        instructions:
+            'A deep, resonant narrator. Give each word crisp articulation and keep the tempo even.',
+        seed: 760
+    },
+    {
+        name: 'Willow',
+        tone: 'Soft · unhurried',
+        instructions:
+            'Soft and airy, like a quiet conversation. Slow down at commas and let sentences settle.',
+        seed: 1053
+    }
+];
+const speakerTones = new Map([
+    ['ryan', 'Dynamic · clear'],
+    ['aiden', 'Bright · relaxed'],
+    ['serena', 'Warm · gentle'],
+    ['vivian', 'Clear · lively'],
+    ['uncle_fu', 'Mellow · rich'],
+    ['dylan', 'Youthful · crisp'],
+    ['eric', 'Lively · bright'],
+    ['ono_anna', 'Light · playful'],
+    ['sohee', 'Warm · open']
+]);
+
+function speakerName(speaker: string) {
+    return speaker.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+function designFor(voice: StudioProfile) {
+    if (voice.engine === 'design')
+        return designs.find((d) => d.instructions === voice.instructions);
+}
+
+function voiceName(model: Model, voice: StudioProfile) {
+    const design = designFor(voice);
+    if (design) return design.name;
+    if (model.controls.includes('speaker')) return speakerName(voice.speaker);
+    return model.controls.includes('instructions') ? 'Custom design' : model.label;
+}
+
+function presets(model: Model) {
+    const base = { engine: model.id, speaker: 'ryan', instructions: '', seed: 42 };
+    if (
+        model.id === 'design' &&
+        model.controls.includes('instructions') &&
+        !model.controls.includes('speaker')
+    )
+        return designs.map(({ name, tone, instructions, seed }) => ({
+            name,
+            tone,
+            profile: { ...base, instructions, seed }
+        }));
+    if (model.controls.includes('speaker') && !model.controls.includes('instructions'))
+        return model.speakers.map((speaker) => ({
+            name: speakerName(speaker),
+            tone: (model.id === 'custom' && speakerTones.get(speaker)) || 'Preset speaker',
+            profile: { ...base, speaker }
+        }));
+    return [];
+}
+
+function sameVoice(a: StudioProfile, b: StudioProfile) {
+    return (
+        a.engine === b.engine &&
+        a.speaker === b.speaker &&
+        a.seed === b.seed &&
+        a.instructions === b.instructions
+    );
+}
+
+function validSeed(seed: number) {
+    return Number.isInteger(seed) && seed >= 1 && seed <= maxSeed;
+}
+
+function validVoice(model: Model, voice: StudioProfile) {
+    return (
+        validSeed(voice.seed) &&
+        (!model.controls.includes('speaker') || model.speakers.includes(voice.speaker)) &&
+        (!model.controls.includes('instructions') ||
+            (typeof voice.instructions === 'string' &&
+                voice.instructions.length <= 500 &&
+                !voice.instructions.includes('\0') &&
+                !!voice.instructions.trim()))
+    );
+}
+
+// Only share controls used by this model. Never copy the preview text or host metadata.
+function recipe(model: Model, voice: StudioProfile) {
+    return JSON.stringify({
+        engine: model.id,
+        ...(model.controls.includes('speaker') && { speaker: voice.speaker }),
+        ...(model.controls.includes('instructions') && { instructions: voice.instructions.trim() }),
+        seed: voice.seed
+    });
+}
+
+function readRecipe(model: Model, text: string): StudioProfile | undefined {
+    try {
+        const data = JSON.parse(text);
+        if (data?.engine !== model.id) return;
+        const allowed = ['engine', 'seed', ...model.controls];
+        if (Object.keys(data).some((key) => !allowed.includes(key))) return;
+        const voice: StudioProfile = {
+            engine: model.id,
+            speaker: model.controls.includes('speaker') ? data.speaker : 'ryan',
+            instructions: model.controls.includes('instructions') ? data.instructions : '',
+            seed: data.seed
+        };
+        if (validVoice(model, voice)) return { ...voice, instructions: voice.instructions.trim() };
+    } catch {
+        return;
+    }
+}
 
 function usePreview(online: boolean) {
     const { api } = useConnection();
@@ -148,6 +280,8 @@ function StudioPanel({
     const [selected, setSelected] = useState(profile.engine);
     const model = catalog.find((item) => item.id === selected) ?? catalog[0];
     const { id, controls, speakers } = model;
+    const choices = presets(model);
+    const savedModel = catalog.find((item) => item.id === profile.engine);
     const piper = id === 'piper';
     const loaded = runtime.active === id;
     const installed = runtime.installed.includes(id);
@@ -157,17 +291,30 @@ function StudioPanel({
     const consent = approved === model;
     const [text, setText] = useState('Good morning. It’s a quiet day on the coast.');
     const [draft, setDraft] = useState<StudioProfile>();
+    const [editingDescription, setEditingDescription] = useState(false);
     const voice =
         draft?.engine === id
             ? draft
             : profile.engine === id
               ? profile
-              : {
+              : (choices[0]?.profile ?? {
                     engine: id,
                     speaker: controls.includes('speaker') ? (speakers[0] ?? '') : 'ryan',
                     instructions: '',
                     seed: 42
-                };
+                });
+    const design = designFor(voice);
+    const hidden = !!voice.instructions && !design && !(draft === voice && editingDescription);
+    function recall(next?: StudioProfile) {
+        setEditingDescription(false);
+        setDraft(next);
+    }
+    function selectModel(engine: string) {
+        setSelected(engine);
+        recall();
+        setApproved(undefined);
+        change.reset();
+    }
     const payload = {
         profile: voice,
         test: {},
@@ -183,21 +330,13 @@ function StudioPanel({
         },
         onSuccess: (next, action) => {
             cache.setQueryData(queryKey, next);
-            if (action === 'profile') setDraft(undefined);
+            if (action === 'profile') recall();
         },
         onSettled: () => setApproved(undefined)
     });
     const busy = !connected || change.isPending || runtime.busy || preview.playing;
-    const validSeed = Number.isInteger(voice.seed) && voice.seed >= 1 && voice.seed <= maxSeed;
-    const valid =
-        validSeed &&
-        (!controls.includes('instructions') || !!voice.instructions.trim()) &&
-        (!controls.includes('speaker') || speakers.includes(voice.speaker));
-    const dirty =
-        voice.engine !== profile.engine ||
-        voice.speaker !== profile.speaker ||
-        voice.seed !== profile.seed ||
-        voice.instructions !== profile.instructions;
+    const valid = validVoice(model, voice);
+    const dirty = !sameVoice(voice, profile);
     const pending = change.isPending ? change.variables : undefined;
     const save = (
         <button
@@ -215,6 +354,15 @@ function StudioPanel({
                 <Tile name="wave" signal />
                 <div className="grow" role="status">
                     <h3>Saved voice · {name(profile.engine)}</h3>
+                    {savedModel && profile.engine !== 'piper' && (
+                        <div className="studio-identity">
+                            {streaming && <span className="dot" />} {streaming && 'Active · '}
+                            {voiceName(savedModel, profile)}
+                            {savedModel.controls.includes('seed') && (
+                                <span className="mono">Seed {profile.seed}</span>
+                            )}
+                        </div>
+                    )}
                     <p className="sub">
                         {streaming
                             ? 'Streaming from this host'
@@ -230,6 +378,16 @@ function StudioPanel({
                     onClick={refresh}
                 />
             </div>
+            {dirty && (
+                <button
+                    type="button"
+                    className="chip"
+                    disabled={busy}
+                    onClick={() => selectModel(profile.engine)}
+                >
+                    <Icon name="back" /> Return to saved voice
+                </button>
+            )}
             <label className="field">
                 <span className="between wrap">
                     Voice model <span className="mono">{model.runtime}</span>
@@ -237,12 +395,7 @@ function StudioPanel({
                 <select
                     aria-label="Voice model"
                     value={id}
-                    onChange={(e) => {
-                        setSelected(e.target.value);
-                        setDraft(undefined);
-                        setApproved(undefined);
-                        change.reset();
-                    }}
+                    onChange={(e) => selectModel(e.target.value)}
                     disabled={change.isPending || preview.playing}
                 >
                     {[...new Set(catalog.map((m) => m.runtime))].map((runtimeName) => (
@@ -259,6 +412,26 @@ function StudioPanel({
                 </select>
                 <small>{model.description}</small>
             </label>
+            {piper &&
+                runtime.supported &&
+                catalog.map((item) => {
+                    if (item.id !== 'custom' && item.id !== 'design') return null;
+                    const voices = presets(item);
+                    if (!voices.length) return null;
+                    return (
+                        <Row
+                            key={item.id}
+                            icon={item.id === 'design' ? 'edit' : 'mic'}
+                            title={item.label}
+                            detail={`${voices.length} ${item.id === 'design' ? 'starting points' : 'speakers'} · ${voices
+                                .slice(0, 3)
+                                .map((v) => v.name)
+                                .join(', ')}…`}
+                            disabled={busy}
+                            onClick={() => selectModel(item.id)}
+                        />
+                    );
+                })}
             {runtime.message && (
                 <div
                     className={runtime.failed ? 'notice' : 'sub'}
@@ -266,6 +439,17 @@ function StudioPanel({
                 >
                     {runtime.message}
                 </div>
+            )}
+            {!piper && runtime.supported && choices.length > 0 && (
+                <VoiceLibrary
+                    choices={choices}
+                    voice={voice}
+                    loaded={loaded}
+                    busy={busy}
+                    preview={preview}
+                    text={text}
+                    recall={recall}
+                />
             )}
             {piper ? (
                 <>
@@ -325,13 +509,17 @@ function StudioPanel({
                 </>
             ) : (
                 <>
-                    <VoiceFields
-                        model={model}
-                        voice={voice}
-                        setDraft={setDraft}
-                        disabled={busy}
-                        validSeed={validSeed}
-                    />
+                    <div className="studio-selection between wrap" role="status">
+                        <span>
+                            <span className="eyebrow">{dirty ? 'Draft' : 'Saved'}</span>{' '}
+                            <b>{voiceName(model, voice)}</b>
+                        </span>
+                        {controls.includes('seed') && (
+                            <span className="mono">
+                                Seed {validSeed(voice.seed) ? voice.seed : '—'}
+                            </span>
+                        )}
+                    </div>
                     <label className="field">
                         Preview text
                         <textarea
@@ -362,6 +550,52 @@ function StudioPanel({
                         {save}
                     </div>
                     <Problem error={preview.error} />
+                    <details
+                        className="studio-recipe"
+                        key={id}
+                        open={id !== 'design' && id !== 'custom'}
+                        onToggle={(event) => {
+                            if (!event.currentTarget.open) setEditingDescription(false);
+                        }}
+                    >
+                        <summary>Voice recipe · Edit, copy or paste</summary>
+                        <div className="stack">
+                            {controls.includes('instructions') &&
+                                !design &&
+                                !!voice.instructions && (
+                                    <button
+                                        type="button"
+                                        className="soft"
+                                        disabled={busy && hidden}
+                                        onClick={() => {
+                                            if (hidden) setDraft(voice);
+                                            setEditingDescription(hidden);
+                                        }}
+                                    >
+                                        {hidden ? 'Show description' : 'Hide description'}
+                                    </button>
+                                )}
+                            <VoiceFields
+                                model={model}
+                                voice={voice}
+                                setDraft={setDraft}
+                                editDescription={(instructions) => {
+                                    setEditingDescription(true);
+                                    setDraft({ ...voice, instructions });
+                                }}
+                                disabled={busy}
+                                hidden={hidden}
+                            />
+                            <RecipeTransfer
+                                model={model}
+                                voice={voice}
+                                recall={recall}
+                                hidden={hidden}
+                                disabled={busy}
+                                valid={valid}
+                            />
+                        </div>
+                    </details>
                 </>
             )}
             <Problem error={change.error} />
@@ -406,18 +640,91 @@ function StudioPanel({
     );
 }
 
+function VoiceLibrary({
+    choices,
+    voice,
+    loaded,
+    busy,
+    preview,
+    text,
+    recall
+}: {
+    choices: ReturnType<typeof presets>;
+    voice: StudioProfile;
+    loaded: boolean;
+    busy: boolean;
+    preview: ReturnType<typeof usePreview>;
+    text: string;
+    recall: (voice: StudioProfile) => void;
+}) {
+    const design = designFor(voice);
+    return (
+        <>
+            <div>
+                <h3>Voice library</h3>
+                <p className="sub">
+                    {loaded
+                        ? 'Listen to try a voice. Save it to use it on all devices.'
+                        : 'Pick a voice, then load the model to listen.'}
+                </p>
+            </div>
+            <div className="studio-library">
+                {choices.map(({ name, tone, profile: preset }) => {
+                    const selected = sameVoice(preset, voice);
+                    const playing = selected && preview.playing;
+                    return (
+                        <div className="studio-choice" key={name}>
+                            <button
+                                type="button"
+                                aria-pressed={selected}
+                                disabled={busy}
+                                onClick={() => recall(preset)}
+                            >
+                                <span className="between">
+                                    <b>{name}</b>
+                                    {selected && <Icon name="ok" />}
+                                </span>
+                                <small>{tone}</small>
+                            </button>
+                            {loaded && (
+                                <button
+                                    type="button"
+                                    className="studio-listen"
+                                    aria-label={playing ? `Stop ${name}` : `Listen to ${name}`}
+                                    disabled={!playing && (busy || !text.trim())}
+                                    onClick={() => {
+                                        if (playing) return preview.stop();
+                                        recall(preset);
+                                        void preview.play(preset, text.trim());
+                                    }}
+                                >
+                                    <Icon name={playing ? 'stop' : 'wave'} />
+                                    {playing ? 'Stop' : 'Listen'}
+                                </button>
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+            {design && <p className="sub">{design.instructions}</p>}
+        </>
+    );
+}
+
 function VoiceFields({
     model,
     voice,
     setDraft,
+    editDescription,
     disabled,
-    validSeed
+    hidden
 }: {
     model: Model;
     voice: StudioProfile;
     setDraft: (value: StudioProfile) => void;
+    editDescription: (instructions: string) => void;
     disabled: boolean;
-    validSeed: boolean;
+    hidden: boolean;
 }) {
     const { controls, speakers } = model;
     return (
@@ -431,25 +738,31 @@ function VoiceFields({
                         onChange={(e) => setDraft({ ...voice, speaker: e.target.value })}
                     >
                         {speakers.map((speaker) => (
-                            <option key={speaker}>{speaker}</option>
+                            <option value={speaker} key={speaker}>
+                                {speakerName(speaker)}
+                            </option>
                         ))}
                     </select>
                 </label>
             )}
-            {controls.includes('instructions') && (
+            {controls.includes('instructions') && !hidden && (
                 <label className="field">
                     Voice description
                     <textarea
                         aria-label="Voice description"
+                        autoComplete="off"
+                        spellCheck={false}
                         required
                         maxLength={500}
                         disabled={disabled}
                         value={voice.instructions}
                         placeholder="Warm and steady, with a low pitch and short pauses."
-                        onChange={(e) => setDraft({ ...voice, instructions: e.target.value })}
+                        onChange={(e) => editDescription(e.target.value)}
                     />
                     <span className="between">
-                        <small>Describe speech delivery, not task commands.</small>
+                        <small>
+                            Describe tone, pace and pitch. Leave out private details and commands.
+                        </small>
                         <span className="mono studio-count">{voice.instructions.length}/500</span>
                     </span>
                 </label>
@@ -464,7 +777,7 @@ function VoiceFields({
                                 inputMode="numeric"
                                 min={1}
                                 max={maxSeed}
-                                aria-invalid={!validSeed}
+                                aria-invalid={!validSeed(voice.seed)}
                                 disabled={disabled}
                                 value={Number.isNaN(voice.seed) ? '' : voice.seed}
                                 onChange={(e) =>
@@ -487,12 +800,103 @@ function VoiceFields({
                         </button>
                     </div>
                     <small>
-                        {validSeed
-                            ? 'Try a new seed for a variation. Saving keeps the settings, not an exact voice clone.'
+                        {validSeed(voice.seed)
+                            ? 'A seed sets the starting variation. Reusing it repeats the settings, not an exact voice across sentences.'
                             : 'Enter a whole number from 1 to 2147483647.'}
                     </small>
                 </>
             )}
+        </>
+    );
+}
+
+function RecipeTransfer({
+    model,
+    voice,
+    recall,
+    hidden,
+    disabled,
+    valid
+}: {
+    model: Model;
+    voice: StudioProfile;
+    recall: (voice: StudioProfile) => void;
+    hidden: boolean;
+    disabled: boolean;
+    valid: boolean;
+}) {
+    const [input, setInput] = useState('');
+    const [invalid, setInvalid] = useState(false);
+    const [feedback, setFeedback] = useState('');
+    const text = !hidden && valid ? recipe(model, voice) : '';
+    useEffect(() => setFeedback(''), [text]);
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText(text);
+            setFeedback('Recipe copied');
+        } catch {
+            setFeedback('Copy unavailable. Select the recipe above to copy manually.');
+        }
+    }
+    return (
+        <>
+            {hidden ? (
+                <small>Show the description before copying it to your clipboard.</small>
+            ) : (
+                text && (
+                    <>
+                        <code className="studio-code">{text}</code>
+                        {model.controls.includes('instructions') && (
+                            <small>
+                                Copying includes the full description. Keep your recipe private.
+                            </small>
+                        )}
+                        <button type="button" className="soft" onClick={copy} disabled={disabled}>
+                            <ChatIcon name="copy" /> Copy recipe
+                        </button>
+                        {feedback && (
+                            <span className="sub" role="status">
+                                {feedback}
+                            </span>
+                        )}
+                    </>
+                )
+            )}
+            <label className="field">
+                Paste recipe for {model.label}
+                <textarea
+                    rows={2}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={input}
+                    maxLength={4096}
+                    disabled={disabled}
+                    aria-invalid={invalid}
+                    onChange={(e) => {
+                        setInput(e.target.value);
+                        setInvalid(false);
+                    }}
+                />
+            </label>
+            {invalid && (
+                <small role="alert">
+                    Check the model, voice settings and seed. Use a recipe copied from this model.
+                </small>
+            )}
+            <button
+                type="button"
+                className="soft"
+                disabled={disabled || !input.trim()}
+                onClick={() => {
+                    const next = readRecipe(model, input);
+                    if (!next) return setInvalid(true);
+                    recall(next);
+                    setInput('');
+                    setInvalid(false);
+                }}
+            >
+                Use as draft
+            </button>
         </>
     );
 }
