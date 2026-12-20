@@ -66,6 +66,21 @@ test('a tall Android screen uses native insets once and puts the mark below the 
     await expect(page.locator('#launch')).toBeHidden();
 });
 
+test('verified native resume refreshes the conversation without a reload, replay or microphone restart', async ({
+    page
+}) => {
+    const writes = await launch(page, true);
+    await page.goto('/');
+    const draft = page.getByLabel('Message Tars');
+    await expect(draft).toHaveValue('Saved on Android');
+    await draft.fill('Unsent on this screen');
+    const updated = page.waitForResponse('**/v2/history');
+    await page.evaluate(() => window.dispatchEvent(new Event('tars:resume')));
+    await updated;
+    await expect(draft).toHaveValue('Unsent on this screen');
+    await expect(page.locator('#launch')).toBeHidden();
+    expect(writes).toEqual([]);
+});
 test('a slow reopen has a single branded gate, restores personal text only, and never sends it', async ({
     page
 }) => {

@@ -782,6 +782,12 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
     await button(page, 'End voice').click();
     expect(await tracks(page)).toEqual(['ended']);
     expect(writes).toHaveLength(2);
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
+    await expect(page.getByText(/s from sending audio to playback/)).toBeVisible();
+    await expect(
+        page.getByText(/Transcription \d+ ms · Reply \d+ ms · Speech startup/)
+    ).toBeVisible();
     expect(errors).toEqual([]);
 });
 

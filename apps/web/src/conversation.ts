@@ -136,12 +136,6 @@ export function useConversation(
         }
         if (!turn || turn.id !== id || turn.state === 'queued' || turn.state === 'running') return;
         clear();
-        if (!privateMode) {
-            void cache.invalidateQueries({ queryKey: ['history'] });
-            void cache.invalidateQueries({ queryKey: ['inbox'] });
-            void cache.invalidateQueries({ queryKey: ['calendar'] });
-            void cache.invalidateQueries({ queryKey: ['settings'] });
-        }
         if (turn.state === 'done') {
             if (!privateMode && turn.metrics) setMetrics(turn.metrics);
             (privateMode ? setEphemeral : setRecent)((prev) => [
@@ -160,6 +154,13 @@ export function useConversation(
             setError(
                 Error(turn.state === 'cancelled' ? 'Turn cancelled.' : turn.text || 'Turn failed.')
             );
+        }
+        // Send the speech request before background reads occupy all four Android workers.
+        if (!privateMode) {
+            void cache.invalidateQueries({ queryKey: ['history'] });
+            void cache.invalidateQueries({ queryKey: ['inbox'] });
+            void cache.invalidateQueries({ queryKey: ['calendar'] });
+            void cache.invalidateQueries({ queryKey: ['settings'] });
         }
     }, [
         status.data,

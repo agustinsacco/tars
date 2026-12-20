@@ -375,13 +375,29 @@ function Gateway({
         function reconnect() {
             void hello.refetch();
         }
+        // Android keeps the page hidden until it rechecks the pin and device.
+        // Refresh reads only. A suspended write must never be issued twice.
+        function resume() {
+            if (!mobile || !active.current) return;
+            void hello.refetch().then(({ isSuccess }) => {
+                if (!isSuccess || !active.current) return;
+                void cache.invalidateQueries({
+                    predicate: ({ queryKey }) =>
+                        ['history', 'settings', 'inbox', 'calendar', 'turns'].includes(
+                            String(queryKey[0])
+                        )
+                });
+            });
+        }
+        window.addEventListener('tars:resume', resume);
         window.addEventListener('offline', disconnect);
         window.addEventListener('online', reconnect);
         return () => {
+            window.removeEventListener('tars:resume', resume);
             window.removeEventListener('offline', disconnect);
             window.removeEventListener('online', reconnect);
         };
-    }, [hello.refetch]);
+    }, [hello.refetch, cache]);
     useEffect(
         () => () => {
             active.current = false;
