@@ -15,7 +15,8 @@ Every concurrently running process needs:
 
 - a distinct `TARS_HOME` containing its own session, tasks, chats, skills, and extensions;
 - a distinct PM2 process name;
-- its own Discord bot and preconfigured owner ID;
+- a distinct companion origin and loopback port, if enabled;
+- its own Discord bot and preconfigured owner ID, if enabled;
 - a distinct dashboard port, if enabled;
 - separately reviewed credentials and extension enablement.
 

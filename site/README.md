@@ -5,7 +5,7 @@ live under `src/pages/`; shared navigation and search metadata live in `src/lib/
 
 ## Local development
 
-From the repository root:
+Use Node.js 22.23.4 or a supported newer release for Astro. From the repository root:
 
 ```bash
 npm ci --prefix site
@@ -24,6 +24,29 @@ npm run preview --prefix site
 
 The static output is written to `site/dist/`. The CI validation workflow installs from the site
 lockfile, runs the Astro check, and performs the same production build.
+
+## Offline browser QA and screenshots
+
+After building the site, use the companion's Playwright installation (no new site dependencies).
+Install Playwright Chromium separately or set `CHROMIUM_EXECUTABLE_PATH` to a compatible executable.
+From the repository root:
+
+```bash
+npm ci --prefix apps/web --ignore-scripts
+node site/scripts/check-site.mjs
+```
+
+To regenerate the two landing images, build the private app first. This is not part of the public
+site build. All page requests are intercepted; the script loads only local assets and fixed synthetic
+responses. The phone view uses the real mobile-mode web UI, not a native APK capture.
+
+```bash
+npm run build --prefix apps/web
+node site/scripts/screens.mjs
+```
+
+Review `public/phone-talk.png` and `public/web-calendar.png` before committing them. Do not use
+screenshots from a paired host or real account.
 
 ## Add a page
 

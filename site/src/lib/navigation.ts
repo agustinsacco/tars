@@ -17,7 +17,7 @@ export const NAV_SECTIONS = [
             {
                 title: 'Home',
                 href: '/',
-                summary: 'Tars overview, quick start, and supported providers.'
+                summary: 'Voice-first companion, web and phone screens, and host installation.'
             },
             {
                 title: 'Introduction',
@@ -32,10 +32,43 @@ export const NAV_SECTIONS = [
             {
                 title: 'Quick Start',
                 href: '/getting-started/setup',
-                summary: 'Configure a provider, Discord, and the local workspace.'
+                summary: 'Choose a model and set up the host. Discord is optional.'
             },
             {
-                title: 'Discord',
+                title: 'Private HTTPS and Pairing',
+                href: '/getting-started/companion',
+                summary: 'Configure the gateway, pair a browser and revoke lost devices.',
+                keywords: ['web', 'Tailscale', 'proxy', 'tars companion', 'QR', 'fingerprint']
+            },
+            {
+                title: 'Android APK Preview',
+                href: '/getting-started/android',
+                summary: 'Find and verify a test artifact and pair your phone.',
+                keywords: ['mobile', 'workflow', 'download', 'checksum', 'WebView']
+            },
+            {
+                title: 'Local Voice',
+                href: '/getting-started/voice',
+                summary: 'Install speech models and try tap-to-talk or dictation.',
+                keywords: [
+                    'sidecar',
+                    'microphone',
+                    'Piper',
+                    'Whisper',
+                    'Qwen',
+                    'ROCm',
+                    'TTS',
+                    'ASR'
+                ]
+            },
+            {
+                title: 'Migration and Rollback',
+                href: '/getting-started/migration',
+                summary: 'Back up, preview legacy memory import, verify and recover.',
+                keywords: ['migrate', 'ledger', 'upgrade']
+            },
+            {
+                title: 'Discord (optional)',
                 href: '/getting-started/discord',
                 summary: 'Connect a Discord bot and understand owner authorization.'
             },
@@ -125,7 +158,7 @@ export const NAV_SECTIONS = [
             {
                 title: 'Execution Model',
                 href: '/capabilities/agents',
-                summary: 'How the single active agent and supervisor coordinate work.',
+                summary: 'How the supervisor coordinates owner turns and background work.',
                 keywords: ['agent', 'multi-agent', 'orchestration']
             },
             {
@@ -196,7 +229,8 @@ export const NAV_SECTIONS = [
             {
                 title: 'Personal Assistant',
                 href: '/use-cases/personal-assistant',
-                summary: 'Use Discord, memory, and explicit tasks for personal workflows.'
+                summary: 'Try a reminder, save a preference or ask about connected accounts.',
+                keywords: ['calendar', 'inbox', 'mail', 'Google', 'Microsoft', 'connectors']
             },
             {
                 title: 'Host Operations',

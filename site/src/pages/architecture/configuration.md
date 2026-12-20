@@ -48,5 +48,11 @@ variables and `DISCORD_TOKEN`. Never place them in `config.json`. An explicit
 `skills/`, `extensions/`, `chats/`, `tmp/`, `logs/`, and `data/`. Task, session, knowledge, facts, and
 notes state are under `data/`.
 
+Use `tars companion setup` to configure `companion/listener.json` (private origin, loopback port
+and enablement). Companion display preferences live separately in `companion/profile.json`.
+`data/gateway/` holds gateway records, `data/memory-ledger.db` holds companion memory and
+`voice/sidecar.sock` connects the optional local [voice service](/getting-started/voice). Keep the
+home private. A [portable export](/cli/portability) intentionally omits machine-local trust state.
+
 Changing `TARS_HOME` changes the entire installation boundary. Never point it at `/`, the OS home,
 a repository, or a directory shared with another running instance.

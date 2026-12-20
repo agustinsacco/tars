@@ -5,8 +5,13 @@ description: Connect a Discord bot and configure a single preauthorized owner.
 section: Get Started
 ---
 
-Discord is the supported background channel. Tars responds to direct messages and addressed guild
-messages, then streams the supervised model response back to the same channel.
+Discord is optional and off by default on fresh companion installations. Tars responds to direct
+messages and addressed guild messages, then streams the supervised model response back to the same channel.
+
+A configured primary Discord channel can also receive owner DM notices. Messages leave the host,
+and other guild members may see guild replies. Prefer DMs for personal context. Enabling Discord
+can also enable the [lane relay](/cli/lane-relay) by default; review that setting first. Bot
+ownership is not a companion pairing or terminal approval.
 
 ## Bot setup
 
@@ -14,8 +19,9 @@ messages, then streams the supervised model response back to the same channel.
 2. Enable the Message Content privileged intent.
 3. Invite the bot with only the permissions it needs: view channels, read message history, send
    messages, and attach files if you use attachments.
-4. Enable Developer Mode in Discord, copy your own user ID, then run `tars setup` and provide both
-   the bot token and that 17–20 digit owner ID.
+4. Enable Developer Mode in Discord, copy your own user ID, then stop Tars and run `tars setup`.
+   Provide both the bot token and that 17–20 digit owner ID. Start the supervisor again with
+   `tars start`.
 
 `tars discord` prints setup and invitation guidance; it does not open a browser automatically.
 

@@ -32,11 +32,11 @@ actions that require approval.
 
 ## Cron service
 
-The cron service polls `~/.tars/data/tasks.json` every 60 seconds and executes due, enabled tasks
-through the supervisor. A schedule can be a five-field cron expression or an ISO date/time.
+The cron service polls `~/.tars/data/tasks.json` every 60 seconds for due, enabled tasks. Reminders
+run without a model; Calendar agent jobs use the supervisor without tools. A schedule can be a five-field cron expression or an ISO date/time.
 
 Task state uses cross-process locking and atomic writes. A successful one-time task is disabled;
-recurring tasks receive a new `nextRun`. Busy interactive work can defer a task until a later poll.
+recurring tasks receive a new `nextRun`. Busy interactive work can defer model jobs until a later poll.
 The scheduler owns result delivery and supports always, failure-only, change-only, action-required,
 digest, and silent policies.
 

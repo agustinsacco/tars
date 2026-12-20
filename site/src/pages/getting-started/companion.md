@@ -1,0 +1,85 @@
+---
+layout: ../../layouts/DocLayout.astro
+title: Private HTTPS and pairing
+description: Connect a browser or Android device to your own host, then manage access locally.
+section: Get Started
+---
+
+Run [setup](/getting-started/setup) first. Keep the same OS user and `TARS_HOME` for all host
+commands. The companion listener is opt-in. It serves the app at `/` and protocol 2 at `/v2/`
+on **loopback HTTP**. It does not provision DNS, TLS, firewall rules or private connectivity.
+
+## Choose a private address
+
+Give Tars its own HTTPS origin on your private network with a device-trusted certificate. Do not
+include a path, credentials, query or fragment. Restrict access to your devices with private-network
+policy. The CLI checks URL format, **not** whether the network is private. Never use a public proxy,
+Tailscale Funnel or router port forwarding. Do not repurpose the dashboard or voice relay.
+
+For example, on a host already joined to a tailnet with HTTPS enabled:
+
+```bash
+tailscale serve status
+```
+
+Check route ownership first. Use your actual tailnet DNS name instead of `studio.example.ts.net`.
+If that port is in use, choose a free HTTPS port and include it in both the URL and Serve command.
+Don't replace another application's route. Once you've confirmed the route is free:
+
+```bash
+tars companion setup --url https://studio.example.ts.net
+tars start
+tailscale serve --bg --https=443 http://127.0.0.1:7820
+tailscale serve status
+```
+
+Use `tars restart` instead of `tars start` if already running. Confirm the private URL in
+[Serve](https://tailscale.com/kb/1312/serve) matches the configured origin. `--port` on
+`tars companion setup` changes the **local** port; point the proxy to that port too.
+
+For another private TLS proxy, forward the whole origin to `http://127.0.0.1:7820`, preserving
+`Host` (including the external port) and `Origin`. Set `X-Forwarded-Proto: https` at the trusted
+proxy. Pass authorization and request bodies unchanged, avoid redirects, disable API caching and
+sensitive request logging, and allow more than 50 seconds for voice requests. Don't expose the
+voice socket or other host services. Android has [additional network checks](/getting-started/android).
+
+## Pair one device at a time
+
+```bash
+tars status
+tars companion status
+tars companion pair
+```
+
+1. Run `pair` in an interactive terminal on the host. Keep the single-use QR and code private.
+   The invitation expires after two minutes; a new invite replaces the unused one.
+2. Open your **private URL**, not this public site. On Android you can scan the QR in the Tars
+   launcher instead. Check the URL and **entire fingerprint** against the terminal before submitting
+   the code. For the browser, enter the eight characters without the dash.
+3. Match the request ID and device name on both screens. Approve in the terminal only if they
+   match. Decline unexpected requests. Keep the device open until Talk appears.
+4. In a personal conversation, type “Remind me in ten minutes to pick up the prints.” Confirm the
+   time in Calendar. To test your model too, ask a simple question. [Add speech](/getting-started/voice)
+   only after text works.
+
+The browser stores a bearer token in tab-scoped `sessionStorage`. Closing the tab is **not** host
+revocation. Use a trusted browser profile; don't share the device. Repeat pairing for a new session.
+
+## Recover or revoke access
+
+Use `tars companion status` to find the device ID, then run `tars companion revoke DEVICE_ID`
+with that value. Revoke lost devices even if they appear offline. Revocation blocks further access
+and cancels that device's queued and running turns; it cannot undo completed work.
+
+To close the listener, run `tars companion disable` then `tars restart`. Pairings survive disablement.
+Remove only your own private proxy route separately. If an identity changes unexpectedly, stop and
+verify the host before pairing again.
+
+## Troubleshooting
+
+- **No matching gateway:** check `tars status`, `tars logs`, home and port. Restart after setup.
+  `tars companion status` reports saved configuration and devices, not reachability.
+- **421 or 403:** verify the proxy preserves the original host and same-origin requests. Check that
+  `/v2/hello` on the private origin reports version 2 and the same fingerprint as your terminal.
+- **App not installed:** use a package with `dist/web` or [rebuild](/getting-started/installation).
+- **Expired invite or revoked device:** start a fresh pairing; don't copy a token to another device.

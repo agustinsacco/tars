@@ -1,0 +1,294 @@
+---
+import { Play, Square } from 'lucide-react';
+const ticks = Array.from({ length: 120 }, (_, i) => i);
+const bars = Array.from({ length: 24 }, (_, i) => i);
+---
+
+<div class="preview" data-phase="ready">
+  <button type="button" disabled aria-label="Preview a voice turn" aria-describedby="preview-note">
+    <span class="stage" aria-hidden="true">
+      <svg class="dial" viewBox="0 0 400 400" fill="none" stroke="currentColor">
+        <circle cx="200" cy="200" r="183" stroke-opacity=".16" />
+        <circle cx="200" cy="200" r="160" stroke-opacity=".09" />
+        {ticks.map(i => <path d={`M200 21v${i % 10 ? 4 : 11}`} transform={`rotate(${i*3} 200 200)`}
+          stroke={i % 10 ? 'currentColor' : '#fb923c'} stroke-opacity={i % 10 ? '.25' : '.9'} />)}
+        <path class="sweep" d="M200 17 a183 183 0 0 1 91.5 24.5" stroke="#fb923c" stroke-width="2" />
+      </svg>
+      {['left','right'].map(side => <span class={`signal ${side}`}>
+        {bars.map(i => <i style={`--i:${i};--height:${18 + Math.sin(i * 4.4)**2 * (64-i*2)}%`}></i>)}
+      </span>)}
+      <span class="figure">
+        <img class="body" src="/logo.png" width="768" height="768" alt="" fetchpriority="high" />
+        <img class="arm" src="/logo.png" width="768" height="768" alt="" />
+        <span class="joint"></span>
+      </span>
+    </span>
+    <span class="action">
+      <Play size={13} fill="currentColor" />
+      <Square size={12} fill="currentColor" />
+      <span>Preview a voice turn</span>
+    </span>
+  </button>
+  <p id="preview-note">Scripted demo · No audio or mic access</p>
+  <div role="status" aria-atomic="true"><span class="eyebrow"></span> <span class="caption"></span></div>
+</div>
+
+<script>
+  const preview = document.querySelector<HTMLElement>('.preview')!;
+  const button = preview.querySelector('button')!;
+  const label = button.querySelector('.action span')!;
+  const status = preview.querySelector('.eyebrow')!;
+  const caption = preview.querySelector('.caption')!;
+  let timer: number;
+  const request = '“Remind me in ten minutes to pick up the prints.”';
+  const example = [
+    { phase: 'listening', line: request, duration: 2700 },
+    { phase: 'checking', line: request, duration: 1100 },
+    {
+      phase: 'speaking',
+      line: 'Reminder set for Tue, Apr 14, 10:10 AM UTC: pick up the prints.',
+      duration: 3600
+    }
+  ];
+  function show(step: number) {
+    window.clearTimeout(timer);
+    const frame = example[step];
+    const done = step === example.length;
+    preview.dataset.phase = frame?.phase ?? 'ready';
+    const action = frame ? 'Stop preview' : done ? 'Replay voice turn' : 'Preview a voice turn';
+    button.setAttribute('aria-label', action);
+    label.textContent = action;
+    status.textContent = frame?.phase ?? (done ? 'TARS' : '');
+    caption.textContent = frame?.line ?? (done ? example[step - 1].line : '');
+    if (frame) timer = window.setTimeout(() => show(step + 1), frame.duration);
+  }
+  button.disabled = false;
+  button.addEventListener('click', () => show(preview.dataset.phase === 'ready' ? 0 : -1));
+  button.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') show(-1);
+  });
+</script>
+
+<style>
+  .preview {
+    position: relative;
+    text-align: center;
+    padding: 0 0 1.5rem;
+  }
+  button {
+    width: 100%;
+    display: grid;
+    justify-items: center;
+    cursor: pointer;
+    border-radius: 1rem;
+  }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 1.42;
+    display: grid;
+    place-items: center;
+  }
+  .stage::before {
+    content: '';
+    position: absolute;
+    width: 95%;
+    aspect-ratio: 1;
+    background: radial-gradient(closest-side, #fa6b182b, transparent);
+    pointer-events: none;
+  }
+  .dial {
+    position: absolute;
+    height: 100%;
+    color: #dddde4;
+  }
+  .sweep {
+    opacity: 0;
+    transform-origin: center;
+  }
+  .signal {
+    width: 16%;
+    height: 22%;
+    display: flex;
+    position: absolute;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .left {
+    left: 0;
+    flex-direction: row-reverse;
+  }
+  .right {
+    right: 0;
+  }
+  i {
+    width: 2%;
+    min-width: 1px;
+    background: var(--color-accent);
+    opacity: calc(1 - var(--i) * 0.035);
+    height: 3%;
+  }
+  i:nth-child(5n + 1) {
+    height: 9%;
+  }
+  i:first-child {
+    height: 21%;
+  }
+  .figure {
+    width: 48%;
+    aspect-ratio: 1;
+    position: relative;
+    filter: drop-shadow(0 20px 25px #0009);
+    animation: drift 4.8s ease-in-out;
+  }
+  .figure img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+  }
+  /* Split at the front hinge in the original mark. Both pieces share the same pivot. */
+  .body {
+    clip-path: polygon(
+      0 0,
+      0 100%,
+      100% 100%,
+      100% 0,
+      51% 0,
+      51% 14%,
+      47% 28%,
+      42% 47%,
+      32% 49%,
+      23% 45%,
+      27.5% 25%,
+      32% 0
+    );
+  }
+  .arm {
+    clip-path: polygon(
+      31.8% 0,
+      51.4% 0,
+      51.4% 14%,
+      47.3% 28%,
+      42.3% 47.3%,
+      32% 49.3%,
+      22.7% 45%,
+      27.2% 25%
+    );
+    transform-origin: 34% 49%;
+    transition: transform 0.4s ease;
+  }
+  button:hover .arm,
+  button:focus-visible .arm {
+    transform: rotate(-6deg);
+  }
+  .joint {
+    position: absolute;
+    left: 36%;
+    top: 50%;
+    width: 1%;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #ffca87;
+    box-shadow:
+      0 0 10px 4px #ff8129,
+      0 0 32px 10px #ff791b88;
+    opacity: 0.4;
+  }
+  .action {
+    margin-top: 0.8rem;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    font: 500 0.8rem var(--font-mono);
+    color: var(--color-accent);
+    padding: 0.7rem 1rem;
+    border-radius: 3rem;
+    border: 1px solid #fb923c52;
+    background: #160f09;
+  }
+  button:hover .action {
+    background: #27170c;
+    border-color: var(--color-accent);
+  }
+  button:disabled .action,
+  button:disabled ~ p,
+  .preview[data-phase='ready'] :global(.lucide-square),
+  .preview:not([data-phase='ready']) :global(.lucide-play) {
+    display: none;
+  }
+  p {
+    color: #a1a1aa;
+    margin-top: 0.7rem;
+    font: 0.7rem var(--font-mono);
+  }
+  [role='status'] {
+    position: absolute;
+    top: calc(100% - 0.5rem);
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(100%, 26rem);
+    font: 500 1rem/1.45 var(--font-display);
+  }
+  .eyebrow {
+    margin-right: 0.5em;
+  }
+  [data-phase='checking'] .sweep {
+    opacity: 1;
+    animation: scan 1.1s linear;
+  }
+  [data-phase='listening'] i,
+  [data-phase='speaking'] i {
+    height: var(--height);
+    animation: level 0.88s ease-in-out infinite;
+    animation-delay: calc(var(--i) * -0.032s);
+  }
+  [data-phase='speaking'] i {
+    animation-delay: calc(var(--i) * 0.032s - 0.88s);
+  }
+  [data-phase='listening'] .arm,
+  [data-phase='speaking'] .arm {
+    animation: talk 0.85s ease-in-out infinite alternate;
+  }
+  [data-phase='speaking'] .arm {
+    animation-direction: alternate-reverse;
+  }
+  .preview:not([data-phase='ready']) .joint {
+    opacity: 1;
+  }
+  @keyframes drift {
+    50% {
+      transform: translateY(-2%) rotate(1.6deg);
+    }
+  }
+  @keyframes scan {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes talk {
+    from {
+      transform: rotate(-7deg);
+    }
+    to {
+      transform: rotate(4deg);
+    }
+  }
+  @keyframes level {
+    0%,
+    100% {
+      transform: scaleY(0.08);
+    }
+    50% {
+      transform: scaleY(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    button:hover .arm,
+    button:focus-visible .arm {
+      transform: none;
+    }
+    [data-phase] i {
+      max-height: 12%;
+    }
+  }
+</style>
