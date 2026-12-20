@@ -1,6 +1,7 @@
 import fsPromises from 'fs/promises';
 import path from 'path';
 import { KnowledgeStore, type MemoryResult } from './knowledge-store.js';
+import { resolveMemoryMode } from './ledger-bridge.js';
 import { type Config } from '../config/config.js';
 import logger from '../utils/logger.js';
 import { z } from 'zod';
@@ -60,22 +61,7 @@ export class MemoryManager {
             let canReconcile = true;
 
             // 1. Sync Active Memory (Facts & Preferences)
-            const memoryDir = path.join(this.config.homeDir, 'data', 'memory');
-            const factsPath = path.join(memoryDir, 'facts.json');
-            try {
-                const content = await fsPromises.readFile(factsPath, 'utf-8');
-                const parsed = FactsFileSchema.parse(JSON.parse(content));
-                const factsText = Object.values(parsed.facts)
-                    .map((fact) => `${fact.key}: ${fact.value}`)
-                    .join('\n');
-                await this.knowledgeStore.indexFile('active_memory/facts.txt', factsText);
-                indexedPaths.add('active_memory/facts.txt');
-            } catch (error: unknown) {
-                if (getErrorCode(error) !== 'ENOENT') {
-                    logger.warn(`Failed to sync memory facts: ${getErrorMessage(error)}`);
-                    canReconcile = false;
-                }
-            }
+            canReconcile &&= await this.syncLegacyFacts(indexedPaths);
 
             // 2. Sync Skills
             const skillsDir = path.join(this.config.homeDir, 'skills');
@@ -101,6 +87,29 @@ export class MemoryManager {
             logger.info('✅ Memory sync complete.');
         } catch (error: unknown) {
             logger.error(`❌ Memory sync failed: ${getErrorMessage(error)}`);
+        }
+    }
+
+    /**
+     * Indexes legacy facts.json while it is the live store. After the ledger cutover it is a frozen
+     * original, so it is skipped and reconciliation drops its stale index entry.
+     */
+    private async syncLegacyFacts(indexedPaths: Set<string>): Promise<boolean> {
+        if (resolveMemoryMode(this.config.homeDir).kind !== 'legacy') return true;
+        const factsPath = path.join(this.config.homeDir, 'data', 'memory', 'facts.json');
+        try {
+            const content = await fsPromises.readFile(factsPath, 'utf-8');
+            const parsed = FactsFileSchema.parse(JSON.parse(content));
+            const factsText = Object.values(parsed.facts)
+                .map((fact) => `${fact.key}: ${fact.value}`)
+                .join('\n');
+            await this.knowledgeStore.indexFile('active_memory/facts.txt', factsText);
+            indexedPaths.add('active_memory/facts.txt');
+            return true;
+        } catch (error: unknown) {
+            if (getErrorCode(error) === 'ENOENT') return true;
+            logger.warn(`Failed to sync memory facts: ${getErrorMessage(error)}`);
+            return false;
         }
     }
 

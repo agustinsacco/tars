@@ -7,7 +7,7 @@ import {
     type WorkspaceStore
 } from '../memory/workspace-store.js';
 
-const MemoryParamsSchema = Type.Object({
+export const MemoryParamsSchema = Type.Object({
     target: Type.Union([Type.Literal('memory'), Type.Literal('user')], {
         description:
             '"memory" = your durable operational notes (MEMORY.md); "user" = facts about the owner (USER.md).'
@@ -37,7 +37,7 @@ const MemoryParamsSchema = Type.Object({
     )
 });
 
-type MemoryParams = Static<typeof MemoryParamsSchema>;
+export type MemoryParams = Static<typeof MemoryParamsSchema>;
 
 function toWorkspaceOperation(operation: MemoryParams['operations'][number]): WorkspaceOperation {
     if (operation.action === 'add') {
@@ -65,10 +65,16 @@ export class MemoryTool implements AgentTool<typeof MemoryParamsSchema> {
         'Writes are saved to disk immediately and appear in your context at the next session boundary.';
     public readonly parameters = MemoryParamsSchema;
 
-    public constructor(private readonly workspace: WorkspaceStore) {}
+    /** `writeFence` returns a reason when legacy files must no longer be written (ledger cutover). */
+    public constructor(
+        private readonly workspace: WorkspaceStore,
+        private readonly writeFence: () => string | null = () => null
+    ) {}
 
     public async execute(_toolCallId: string, params: MemoryParams) {
         try {
+            const fenced = this.writeFence();
+            if (fenced) throw new Error(fenced);
             const operations = params.operations.map(toWorkspaceOperation);
             const result = await this.workspace.applyOperations(params.target, operations);
             const notes = result.notes.length > 0 ? ` ${result.notes.join(' ')}` : '';

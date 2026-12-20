@@ -17,6 +17,7 @@ import { initializeMemoryFiles } from '../utils/memory-initializer.js';
 import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
+import { MemoryBridge } from '../memory/ledger-bridge.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
 import { createLaneRelayChannel } from '../relay/relay-channel.js';
 import { pkg } from '../utils/version.js';
@@ -221,6 +222,8 @@ export interface BootstrapResult {
     cron: CronService;
     dashboard: DashboardService;
     workers: WorkerRuntime;
+    /** The one durable memory writer for this process (legacy files or the ledger). */
+    memory: MemoryBridge;
 }
 
 function normalizeLegacyBundledPrompt(content: string): string {
@@ -758,6 +761,12 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // Seed the curated memory workspace (SOUL/MEMORY/USER/HEARTBEAT/BOOTSTRAP)
     await new WorkspaceStore(config.homeDir).ensure();
 
+    // Select the durable memory writer once per process: legacy until an owner-approved cutover.
+    const memory = MemoryBridge.open(config.homeDir);
+    if (memory.mode.kind === 'blocked')
+        logger.error(`❌ Memory unavailable: ${memory.mode.reason}`);
+    else logger.info(`🧠 Memory writer: ${memory.mode.kind}`);
+
     logger.info('🚀 Tars Starting...');
 
     const auditor = new BrainAuditor(config.homeDir);
@@ -822,7 +831,8 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
         pulse,
         cron,
         dashboard,
-        workers
+        workers,
+        memory
     };
 }
 
