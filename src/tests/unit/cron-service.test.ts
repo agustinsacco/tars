@@ -102,6 +102,9 @@ describe('CronService occurrences', () => {
             expect(notifyTo).toHaveBeenCalledWith('discord', 'Call the supplier.')
         );
         expect(executeWorkerEvent).not.toHaveBeenCalled();
+        expect(withAttentionStore(home, (store) => store.listInbox(later(1000)))).toMatchObject([
+            { reminder: true }
+        ]);
         complete(ok);
         await vi.waitFor(async () =>
             expect((await tasks.loadTasks()).every((entry) => !entry.enabled)).toBe(true)

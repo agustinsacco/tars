@@ -329,7 +329,15 @@ export class CronService {
         // outcome/outbox or cause another agent run; the next scan reapplies the projection.
         withAttentionStore(this.home, (store) =>
             store.transaction(() => {
-                store.settleOccurrence(id, { task: projection, outcome: { ...outcome, summary } });
+                store.settleOccurrence(id, {
+                    task: projection,
+                    outcome: { ...outcome, summary },
+                    reminder:
+                        task.kind === 'reminder' &&
+                        task.mode === 'notify' &&
+                        outcome.status === 'ok' &&
+                        Boolean(projection.lastRun)
+                });
                 if (shouldNotice) store.addNotice(notice);
             })
         );

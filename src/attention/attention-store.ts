@@ -44,9 +44,11 @@ export interface InboxItem {
     at: string;
     state: string;
     actions: InboxAction[];
+    reminder?: boolean;
 }
 
-interface InboxRow extends Omit<InboxItem, 'actions'> {
+interface InboxRow extends Omit<InboxItem, 'actions' | 'reminder'> {
+    reminder?: number;
     expiresAt: string | null;
     deliveryState: string | null;
     taskId: string | null;
@@ -188,8 +190,10 @@ export class AttentionStore {
             .prepare(
                 `SELECT i.id, i.title, i.detail, i.at, i.state,
             i.expires_at AS expiresAt, d.state AS deliveryState,
-            i.deferred_task_id AS taskId, i.deferred_task_revision AS taskRevision
+            i.deferred_task_id AS taskId, i.deferred_task_revision AS taskRevision,
+            json_extract(o.projection, '$.reminder') AS reminder
             FROM inbox i LEFT JOIN delivery d ON d.id = i.id
+            LEFT JOIN occurrence o ON o.id = i.id AND o.state = 'settled'
             WHERE i.available_at <= ? AND i.state <> 'dismissed'
             ORDER BY i.at DESC, i.id DESC`
             )
@@ -242,7 +246,15 @@ export class AttentionStore {
                 : state === 'dismissed'
                   ? []
                   : ['dismiss'];
-        return { id: row.id, title: row.title, detail: row.detail, at: row.at, state, actions };
+        return {
+            id: row.id,
+            title: row.title,
+            detail: row.detail,
+            at: row.at,
+            state,
+            actions,
+            ...(row.reminder === 1 && { reminder: true })
+        };
     }
 
     public occurrence(id: string): Occurrence | undefined {
