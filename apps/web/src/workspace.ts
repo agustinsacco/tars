@@ -5,6 +5,7 @@ export interface Workspace {
     draft: string;
     chat: boolean;
     pending?: string;
+    audio?: import('./voice').AudioPrefs;
 }
 
 declare global {

@@ -22,6 +22,8 @@ export interface LiveAudio {
     jitterMs?: number;
     buffered?: number;
     dropped?: number;
+    level?: number;
+    renewals?: number;
 }
 
 export const idleAudio: LiveAudio = {
@@ -62,6 +64,7 @@ const interrupted = 'Audio interrupted. Start a new session to reconnect.';
 
 /** One user-authorized session. No session state or audio is written to storage. */
 export class RealtimeAudio {
+    private readId?: string;
     private state: LiveAudio = { ...idleAudio, phase: 'opening' };
     private readonly abort = new AbortController();
     private readonly pcm = new RealtimePcm();
@@ -86,6 +89,7 @@ export class RealtimeAudio {
     private interruptMs = 0;
     private interruptUntil = 0;
     private outputLevel = 0;
+    private micLevel = 0;
     private vad = new SpeechDetector();
     private speech: Float32Array[] = [];
     private overlap = false;
@@ -172,7 +176,10 @@ export class RealtimeAudio {
     constructor(
         private api: Client,
         private render: (state: LiveAudio) => void,
-        private prefs: { barge: boolean; haptic: boolean } = { barge: true, haptic: false }
+        private prefs: { barge: boolean; haptic: boolean; sensitivity?: string } = {
+            barge: true,
+            haptic: false
+        }
     ) {}
 
     private update(patch: Partial<LiveAudio>) {
@@ -221,6 +228,7 @@ export class RealtimeAudio {
 
     stop(error?: string) {
         if (this.abort.signal.aborted) return;
+        this.readId = undefined;
         this.abort.abort();
         clearTimeout(this.watchdog);
         if (this.node) {
@@ -253,9 +261,17 @@ export class RealtimeAudio {
             if (!supportsDuplex()) throw Error();
             const link = (this.link = new DuplexLink(
                 this.bridge,
-                () => {
+                (reason) => {
                     this.report({ event: 'disconnect', count: 1 });
-                    this.stop('Live audio disconnected. Tap to restart, or use standard voice.');
+                    this.stop(
+                        reason === 'permission'
+                            ? 'Allow microphone access for TARS in Android settings and try again.'
+                            : reason === 'busy'
+                              ? 'Microphone or audio focus is busy. Close the other call and try again.'
+                              : reason === 'unavailable'
+                                ? 'Android audio is unavailable. Check the headset and try Classic.'
+                                : 'Live audio disconnected. Tap to restart, or use Classic.'
+                    );
                 },
                 (reply) => this.receive(reply),
                 (pcm) => {
@@ -366,7 +382,13 @@ export class RealtimeAudio {
             return;
         }
         this.interruptMs += ms;
-        if (this.interruptMs < 100) return;
+        const threshold =
+            this.prefs.sensitivity === 'Quick'
+                ? 60
+                : this.prefs.sensitivity === 'Gentle'
+                  ? 160
+                  : 100;
+        if (this.interruptMs < threshold) return;
         if (now >= this.interruptUntil) {
             this.silence();
             this.report({ event: 'interruption', count: 1 });
@@ -387,6 +409,7 @@ export class RealtimeAudio {
             const audio = this.audio!;
             if (this.reading || audio.currentTime < this.suppressUntil) data.fill(0);
             else this.interrupt(data, rate, audio.currentTime);
+            this.micLevel = Math.max(this.micLevel * 0.9, this.rms(data));
             this.pcm.push(data, rate, (pcm) => this.enqueue(pcm));
             if (this.active()) this.detect(data, audio, rate);
         } catch {
@@ -446,9 +469,17 @@ export class RealtimeAudio {
             jitterMs: Math.round(this.clock.jitter),
             buffered: this.clock.depth,
             dropped: this.dropCount,
+            level: Math.min(
+                1,
+                Math.max(
+                    this.micLevel,
+                    !suppress && !this.state.muted && output ? this.rms(output) : 0
+                ) * 6
+            ),
+            renewals: (this.state.renewals ?? 0) + Number(frame.renewed === true),
             caption: suppress
                 ? this.state.caption
-                : (this.state.caption + (frame.caption ?? '')).slice(-350)
+                : ((frame.renewed ? '' : this.state.caption) + (frame.caption ?? '')).slice(-350)
         });
     }
 
@@ -553,9 +584,17 @@ export class RealtimeAudio {
         if (this.active()) this.update({ transcript: undefined });
     }
 
-    confirm(transcript: string) {
+    deliver(id: string, answer: string) {
+        if (id !== this.readId) return;
+        this.readId = undefined;
+        if (answer && this.active()) void this.readAnswer(answer);
+    }
+
+    confirm(transcript: string, read = false) {
         if (!this.active() || !transcript || this.state.transcript !== transcript) return;
         this.dismiss();
-        return crypto.randomUUID();
+        const id = crypto.randomUUID();
+        this.readId = read ? id : undefined;
+        return id;
     }
 }

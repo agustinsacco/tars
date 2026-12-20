@@ -5,12 +5,12 @@ import type { GatewayStream, GatewayStreamLane } from '../gateway/gateway-stream
 import { GatewayError, type GatewayRequestContext } from '../gateway/gateway-types.js';
 import {
     EngineFailure,
-    EngineLane,
     PCM_FRAME_BYTES,
     type EngineReply,
     type EngineUnavailable,
     probeEngine
 } from './engine.js';
+import { RollingLane } from './rolling-lane.js';
 import { realtimeProfile } from './profile.js';
 
 /** Content-free correlation only: the random session id, timings and frame numbers. */
@@ -28,8 +28,8 @@ const READY_MS = 15_000;
 const IDLE_MS = 10_000;
 /** The engine step target is under 100 ms; a reply this late ends the session. */
 const STEP_MS = 1_000;
-/** Below the engine's `max_minutes` so the gateway, not the engine, ends long sessions. */
-const LIFETIME_MS = 25 * 60_000;
+/** The authenticated connection spans bounded model contexts, never a foreground change. */
+const LIFETIME_MS = 65 * 60_000;
 /** A stream ticket must be redeemed on the socket within this. */
 const TICKET_MS = 10_000;
 const TICKET_BYTES = 32;
@@ -132,7 +132,7 @@ class RealtimeSession {
     private readonly abort = new AbortController();
     private readonly timers: NodeJS.Timeout[] = [];
     private idle?: NodeJS.Timeout;
-    private engine?: EngineLane;
+    private engine?: RollingLane;
     private nextSeq = 0;
     private pending = false;
     /** Hash of the one unredeemed stream ticket; the ticket itself is never kept. */
@@ -162,7 +162,7 @@ class RealtimeSession {
         }
     }
 
-    attach(engine: EngineLane) {
+    attach(engine: RollingLane) {
         this.engine = engine;
         engine.onEnd = (kind) => this.end(kind);
         if (this.ending) engine.close();
@@ -270,7 +270,7 @@ class RealtimeSession {
         signal.addEventListener('abort', fence, { once: true });
         this.pending = true;
         clearTimeout(this.idle);
-        let reply: EngineReply;
+        let reply: EngineReply & { renewed?: boolean };
         try {
             reply = await this.engine!.step(seq, bytes, STEP_MS);
         } catch (error) {
@@ -290,6 +290,7 @@ class RealtimeSession {
             seq,
             pcm: reply.pcm ? reply.pcm.toString('base64') : '',
             ...(text ? { caption: text } : {}),
+            ...(reply.renewed ? { renewed: true } : {}),
             ms: reply.ms
         };
     }
@@ -432,7 +433,7 @@ export class RealtimeSessions implements GatewayStream {
             const profile = await this.loadProfile(session.signal);
             if (!profile) throw new EngineFailure('failure');
             const reference = validReference(profile.reference, engine.maxReferenceBytes);
-            const engineLane = new EngineLane(this.home);
+            const engineLane = new RollingLane(this.home);
             session.attach(engineLane);
             await engineLane.start(
                 {

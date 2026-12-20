@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
+import type { AudioPrefs } from './voice';
 import mark from './mark.webp';
 import './RealtimeLab.css';
 
@@ -115,9 +116,9 @@ export function useRealtimeCore(personal: boolean) {
         }
     }, [terminal, cache]);
 
-    async function delegate(source: RealtimeAudio | null, text?: string) {
+    async function delegate(source: RealtimeAudio | null, text?: string, read = false) {
         if (!personal || !online || pending || !text || !source) return;
-        const id = source.confirm(text);
+        const id = source.confirm(text, read);
         if (!id) return;
         setRequest({ id, text, admission: 'sending' });
         try {
@@ -163,7 +164,12 @@ export function useRealtimeCore(personal: boolean) {
 
 export type RealtimeCore = ReturnType<typeof useRealtimeCore>;
 
-export function useRealtimeTalk(personal: boolean, blocked: boolean, core: RealtimeCore) {
+export function useRealtimeTalk(
+    personal: boolean,
+    blocked: boolean,
+    core: RealtimeCore,
+    prefs: AudioPrefs
+) {
     const { api, online } = useConnection();
     const session = useRef<RealtimeAudio | null>(null);
     const [audio, setAudio] = useState(idleAudio);
@@ -206,7 +212,7 @@ export function useRealtimeTalk(personal: boolean, blocked: boolean, core: Realt
     function start() {
         if (!status.ready || blocked || active || document.hidden || !navigator.onLine) return;
         setShow(true);
-        session.current = new RealtimeAudio(api, setAudio);
+        session.current = new RealtimeAudio(api, setAudio, prefs);
         void session.current.start();
     }
     return { audio, session, active, start, status, core, show, setShow };
@@ -225,6 +231,14 @@ export function RealtimeTalk({
     const result = turn.data;
     const live = audio.phase === 'live';
     const [rating, setRating] = useState<number>();
+    const [read, setRead] = useState(false);
+    useEffect(() => {
+        if (!live || !audio.transcript) setRead(false);
+    }, [live, audio.transcript]);
+    useEffect(() => {
+        if (live && result?.state === 'done' && !request?.cancel && request?.id === result.id)
+            session.current?.deliver(result.id, result.text);
+    }, [live, result, session, request]);
     return (
         <section aria-label="Realtime Talk" className="scroll stack realtime-talk">
             <div className="between realtime-bar">
@@ -246,13 +260,20 @@ export function RealtimeTalk({
             {active && (
                 <div className="card stack realtime-voice">
                     <div className="realtime-identity">
-                        <img src={mark} alt="" />
+                        <img
+                            src={mark}
+                            alt=""
+                            style={{ transform: 'scale(' + (1 + (audio.level ?? 0) * 0.16) + ')' }}
+                        />
                         <div>
                             <div className="eyebrow">Realtime · Personal</div>
                             <h2>
                                 Haru <span>· Unverified</span>
                             </h2>
                             <p className="sub">{status.profile?.style}</p>
+                            {!!audio.renewals && (
+                                <small>Live context refreshed · Core history kept</small>
+                            )}
                         </div>
                     </div>
                     <div className="between">
@@ -292,12 +313,20 @@ export function RealtimeTalk({
                                 Check every word. Confirming saves this in personal history and lets
                                 Core act on it.
                             </small>
+                            <label className="read-once">
+                                <input
+                                    type="checkbox"
+                                    checked={read}
+                                    onChange={(e) => setRead(e.target.checked)}
+                                />
+                                Read this reply aloud when ready
+                            </label>
                             <div className="flex wrap">
                                 <button
                                     className="solid grow"
                                     disabled={!online || pending || audio.reading}
                                     onClick={() =>
-                                        void core.delegate(session.current, audio.transcript)
+                                        void core.delegate(session.current, audio.transcript, read)
                                     }
                                 >
                                     Confirm &amp; send to Core

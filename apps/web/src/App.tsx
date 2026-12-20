@@ -27,13 +27,18 @@ import type { AudioPrefs, Mode } from './voice';
 const tabs = { talk: 'Talk', plan: 'Calendar', inbox: 'Inbox', settings: 'Settings' };
 type Tab = keyof typeof tabs;
 function preferences(): AudioPrefs {
-    if (mobile) return { speed: '1.0×', haptic: true, barge: true };
     try {
-        const data = JSON.parse(localStorage.getItem('tars.audio') || '{}');
+        const data = mobile
+            ? (window.__TARS_WORKSPACE__?.audio ?? {})
+            : JSON.parse(localStorage.getItem('tars.audio') || '{}');
         return {
             speed: ['0.9×', '1.0×', '1.15×'].includes(data.speed) ? data.speed : '1.0×',
             haptic: data.haptic !== false,
-            barge: data.barge !== false
+            barge: data.barge !== false,
+            sensitivity:
+                data.sensitivity === 'Quick' || data.sensitivity === 'Gentle'
+                    ? data.sensitivity
+                    : 'Balanced'
         };
     } catch {
         return { speed: '1.0×', haptic: true, barge: true };
@@ -57,11 +62,23 @@ export function App({ reconnect }: { reconnect: () => void }) {
     useEffect(() => {
         if (privateMode) return;
         writeWorkspace(
-            { draft: chat.draft, chat: showChat, pending: chat.id ?? undefined },
+            {
+                draft: chat.draft,
+                chat: showChat,
+                pending: chat.id ?? undefined,
+                audio:
+                    mobile &&
+                    (!prefs.haptic ||
+                        !prefs.barge ||
+                        prefs.speed !== '1.0×' ||
+                        (prefs.sensitivity && prefs.sensitivity !== 'Balanced'))
+                        ? prefs
+                        : undefined
+            },
             deviceId,
             trusted
         );
-    }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
+    }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode, prefs]);
     const timing = useSpeechTiming(chat.stage, privateMode, chat.id);
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',

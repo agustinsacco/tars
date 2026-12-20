@@ -312,6 +312,32 @@ test('an unrelated turn cannot be displayed as a verified answer or cause a seco
     expect(host.sends).toHaveLength(1);
 });
 
+test('only the opted-in verified result is spoken once on its original live mic', async ({
+    page
+}) => {
+    const host = await open(page);
+    const spoken: string[] = [];
+    await page.route('**/v2/studio/stream', (route) => {
+        spoken.push(route.request().postDataJSON().text);
+        return route.fulfill({ json: { id: 'answer', pcm: playback, done: true } });
+    });
+    await button(page, 'Start live audio').click();
+    await expect(page.getByText(caption)).toBeVisible();
+    await page.evaluate(() => window.talkMic.speak());
+    const read = page.getByRole('checkbox', { name: 'Read this reply aloud when ready' });
+    await expect(read).not.toBeChecked();
+    await read.check();
+    await button(page, 'Confirm & send to Core').click();
+    await expect(page.getByText('Running', { exact: true })).toBeVisible();
+    expect(spoken).toEqual([]);
+    host.turn.text = 'Verified reply one';
+    host.turn.state = 'done';
+    await expect.poll(() => spoken).toEqual(['Verified reply one']);
+    await button(page, 'Stop audio').click();
+    await button(page, 'Start live audio').click();
+    await expect(page.getByText(caption)).toBeVisible();
+    expect(spoken).toHaveLength(1);
+});
 test('a late transcription cannot re-arm confirmation after Stop', async ({ page }) => {
     const host = await open(page);
     const asr = Promise.withResolvers<void>();

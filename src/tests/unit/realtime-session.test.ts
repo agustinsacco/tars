@@ -746,7 +746,7 @@ describe('RealtimeSessions', () => {
 
         ({ id } = await start());
         let seq = 0;
-        for (let elapsed = 0; elapsed < 25 * 60_000; elapsed += 9_000) {
+        for (let elapsed = 0; elapsed < 65 * 60_000; elapsed += 9_000) {
             await frame(id, seq++);
             await vi.advanceTimersByTimeAsync(9_000);
         }

@@ -64,6 +64,15 @@ internal class SessionStore(context: Context) {
         val draft = value.getString("draft")
         require(draft.length <= 32000)
         val data = JSONObject().put("draft", draft).put("chat", value.getBoolean("chat"))
+        value.optJSONObject("audio")?.let { audio ->
+            val speed = audio.optString("speed")
+            val sensitivity = audio.optString("sensitivity", "Balanced")
+            if (speed in listOf("0.9×", "1.0×", "1.15×") &&
+                sensitivity in listOf("Gentle", "Balanced", "Quick")) {
+                data.put("audio", JSONObject().put("speed", speed).put("sensitivity", sensitivity)
+                    .put("haptic", audio.optBoolean("haptic", true)).put("barge", audio.optBoolean("barge", true)))
+            }
+        }
         if (value.has("pending")) {
             val id = value.getString("pending")
             require(id.matches(Regex("[0-9a-fA-F-]{36}")))

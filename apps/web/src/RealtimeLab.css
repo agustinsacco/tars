@@ -1,3 +1,17 @@
+.realtime-talk .read-once {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    min-height: 44px;
+    font-size: 14px;
+    cursor: pointer;
+}
+.realtime-talk .read-once input {
+    width: 18px;
+    height: 18px;
+    flex-shrink: 0;
+    accent-color: var(--signal);
+}
 .realtime-talk.stack {
     width: 100%;
     margin-inline: auto;
@@ -80,6 +94,16 @@
     gap: 14px;
     padding: 8px 0 16px;
     border-bottom: 1px solid #ffffff12;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .realtime-identity img {
+        transition: transform 110ms ease-out;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .realtime-identity img {
+        transform: none !important;
+    }
 }
 .realtime-identity img {
     width: clamp(48px, 18vw, 78px);

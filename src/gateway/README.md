@@ -113,6 +113,8 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
 - A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
   equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
   the saved conversation or a grant. Only the transcript drives deterministic actions and recall.
+- Realtime Talk checks `GET /v2/realtime/status` for `stream: 1` and `available: true`. After explicit microphone consent, authenticated POSTs to `/v2/realtime/start` then `/v2/realtime/ticket` create the lane and issue a single-use ticket valid for ten seconds. A client connects to `/v2/realtime/socket` on the same origin without a query or subprotocol. The gateway checks the Host and exact Origin. The first message must be `{id,ticket}` within five seconds. Wait for `{ready:true}`. The stream does not authenticate via ambient cookies. Never put credentials, tickets or audio in a URL or log.
+- Stream `{seq,pcm}` in sequence from zero, at most six outstanding. Each message carries 3,200 mono 24 kHz PCM16 samples encoded in base64. Replies are ordered `{seq,pcm,ms,caption?,renewed?}`; empty PCM is silence. Only the active lane may stream. The gateway processes one engine step at a time. The phone can continue sending while waiting for replies. End with `POST /v2/realtime/stop {id}` or close the socket. Device expiry, revocation, malformed packets, sustained backpressure and disconnects end the lane. Old clients retain the request/response endpoint.
 - Authenticated `GET /v2/studio/status` lists runtimes, voices and saved settings. POST
   `install` (explicit consent), `load`, `profile` or `test` under the same prefix.
   POST `stream` with `{text, preview?}` (up to 240 characters, optional unsaved profile).
@@ -195,4 +197,4 @@ exists, the gateway serves an explicit `503` "not installed" page.
   the root are refused.
 - **Routing:** unknown extensionless paths fall back to `index.html`.
 - **Caching:** `/assets/*` is immutable; everything else is `no-cache`.
-- **Policy:** the CSP allows `connect-src 'self'` and same-origin workers (`worker-src 'self'`).
+- **Policy:** the browser CSP allows same-origin connections, the exact WebSocket origin when configured, and same-origin workers (`worker-src 'self'`).

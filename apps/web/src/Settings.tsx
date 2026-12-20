@@ -293,7 +293,7 @@ export function Sound({
                     onClick={() => open('studio')}
                 />
             </div>
-            <div className="eyebrow label">This device · Classic</div>
+            <div className="eyebrow label">This device · Audio</div>
             <div className="cell">
                 <Row
                     icon="wave"
@@ -306,7 +306,7 @@ export function Sound({
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="Mic on during replies · Tap to interrupt always works"
+                    detail="Cut playback on speech · Realtime keeps listening either way"
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -320,6 +320,16 @@ export function Sound({
                     />
                 )}
             </div>
+            {!privateMode && prefs.barge && (
+                <Select
+                    label="Realtime interruption"
+                    options={['Gentle', 'Balanced', 'Quick']}
+                    value={prefs.sensitivity ?? 'Balanced'}
+                    onChange={(sensitivity) =>
+                        change({ ...prefs, sensitivity: sensitivity as AudioPrefs['sensitivity'] })
+                    }
+                />
+            )}
             <Select
                 label="Speaking speed"
                 options={['0.9×', '1.0×', '1.15×']}

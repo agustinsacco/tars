@@ -21,6 +21,7 @@ export interface Frame {
     pcm: string;
     caption?: string;
     ms: number;
+    renewed?: boolean;
 }
 
 type NativeEvent = { type: string; text?: string };
@@ -37,7 +38,7 @@ export class DuplexLink {
     private timer?: number;
     constructor(
         private readonly bridge: NativeDuplex | undefined,
-        private readonly failure: () => void,
+        private readonly failure: (reason?: string) => void,
         private readonly frame: (reply: Frame) => void,
         private readonly mic: (pcm: string) => void
     ) {
@@ -60,15 +61,17 @@ export class DuplexLink {
                 this.message(text);
                 break;
             case 'close':
-            case 'audioError':
                 this.fail();
+                break;
+            case 'audioError':
+                this.fail(text);
                 break;
         }
     };
-    private fail = () => {
+    private fail = (reason?: unknown) => {
         if (this.closed) return;
         this.close();
-        this.failure();
+        this.failure(typeof reason === 'string' ? reason : undefined);
     };
     private message = (text: unknown) => {
         if (this.closed) return;

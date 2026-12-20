@@ -170,7 +170,12 @@ export function Talk({
     );
     const scope = privateMode ? 'private' : 'personal';
     const hour = new Date().getHours();
-    const realtime = useRealtimeTalk(!privateMode, panelOpen || showChat || !!stage || !!id, core);
+    const realtime = useRealtimeTalk(
+        !privateMode,
+        panelOpen || showChat || !!stage || !!id,
+        core,
+        voice.prefs
+    );
     const { ready, reason, profile, retry } = realtime.status;
     const realtimeSelected = ready && !classic;
     const start = () => {
