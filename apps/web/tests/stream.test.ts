@@ -152,3 +152,34 @@ test('rejects corrupted or swapped packets and cancels only the original stream'
         assert.ok(audio.sources[0].stopped && audio.sources[0].disconnected);
     }
 });
+
+test('interrupt while final packet drains disconnects audio immediately and never cancels a completed stream', async () => {
+    const controller = new AbortController();
+    const audio = new Audio();
+    let connected = false;
+    const meter = {
+        connect: () => (connected = true),
+        disconnect: () => (connected = false)
+    } as unknown as AnalyserNode;
+    const paths: string[] = [];
+    const api = client(async (path) => {
+        paths.push(path);
+        return { ...packet, done: true };
+    });
+    const playing = playSpeechStream(
+        api,
+        'test',
+        controller.signal,
+        audio as unknown as AudioContext,
+        {
+            meter
+        }
+    );
+    await tick();
+    assert.equal(connected, true);
+    controller.abort();
+    assert.equal(connected, false);
+    assert.ok(audio.sources[0].stopped && audio.sources[0].disconnected);
+    await assert.rejects(playing, { name: 'AbortError' });
+    assert.deepEqual(paths, ['studio/stream']);
+});
