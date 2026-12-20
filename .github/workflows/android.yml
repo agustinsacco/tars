@@ -43,7 +43,7 @@ jobs:
             - run: npm run typecheck && npm test
             - name: Build standalone APK and run native tests
               run: |
-                  sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
                   cd android
                   ./gradlew --no-daemon --max-workers=2 ${{ inputs.release && '-Pproduction' || '-Ppreview' }} :app:testReleaseUnitTest :app:assembleRelease
             - name: Sign preview using a disposable test key
