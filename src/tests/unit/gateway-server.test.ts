@@ -293,6 +293,140 @@ describe('GatewayServer', () => {
         expect((await send(port, '/v2/turns', { token })).status).toBe(405);
     });
 
+    it('only expands the JSON limit for authenticated attachment turns', async () => {
+        const { port, home, run, handle } = await startGateway();
+        const { token } = await pair(port, home);
+        const file = {
+            name: 'excerpt.pdf',
+            mime: 'text/plain',
+            data: Buffer.alloc(65536, 65).toString('base64')
+        };
+        const body = { id: 'turn-document', text: 'Review this', attachments: [file] };
+        const post = { method: 'POST', token, body };
+        expect((await send(port, '/v2/turns', { ...post, token: undefined })).status).toBe(401);
+        for (const target of [
+            '/v2/settings',
+            '/v2/history',
+            '/v2/pair/start',
+            '/v2/turns/id/cancel'
+        ])
+            expect((await send(port, target, post)).status).toBe(413);
+        expect(
+            (
+                await send(port, '/v2/turns', {
+                    ...post,
+                    body: { ...body, attachments: undefined, padding: ' '.repeat(65536) }
+                })
+            ).status
+        ).toBe(413);
+        expect(
+            (
+                await send(port, '/v2/turns', {
+                    method: 'POST',
+                    token,
+                    headers: {
+                        'content-type': 'application/json',
+                        'content-length': String(6 * 1024 * 1024 + 1)
+                    }
+                })
+            ).status
+        ).toBe(413);
+        for (const attachments of [
+            [],
+            null,
+            [null],
+            [{ ...file, path: '/private' }],
+            [{ ...file, data: 1 }]
+        ])
+            expect(
+                (await send(port, '/v2/turns', { ...post, body: { ...body, attachments } })).status
+            ).toBe(400);
+        expect(
+            (
+                await send(port, '/v2/turns', {
+                    ...post,
+                    body: { ...body, voice: { transcript: body.text, instructions: '' } }
+                })
+            ).status
+        ).toBe(400);
+        expect(handle).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+        expect((await send(port, '/v2/turns', post)).status).toBe(202);
+        await waitForTurn(port, token, body.id, 'done');
+        expect(run.mock.calls[0][5]?.attachments).toEqual([file]);
+        expect((await send(port, '/v2/turns', post)).status).toBe(200);
+        for (const changed of [
+            { ...file, name: 'other.pdf' },
+            { ...file, data: 'YQ==' }
+        ])
+            expect(
+                (
+                    await send(port, '/v2/turns', {
+                        ...post,
+                        body: { ...body, attachments: [changed] }
+                    })
+                ).status
+            ).toBe(409);
+        expect(run).toHaveBeenCalledOnce();
+        const history = (await send(port, '/v2/history', { token })).json();
+        expect(history.messages).toEqual([
+            expect.objectContaining({
+                text: body.text,
+                files: [{ name: file.name, mime: file.mime }]
+            }),
+            {
+                id: `${body.id}.assistant`,
+                role: 'assistant',
+                text: `echo: ${body.text}`,
+                at: expect.any(String)
+            }
+        ]);
+        expect(
+            (await send(port, '/v2/history', { method: 'POST', token, body: {} })).json()
+        ).toEqual({ ...history, more: false });
+    });
+
+    it('pages literal history matches by exclusive message id in ascending sequence', async () => {
+        const now = Date.now();
+        const { port, home } = await startGateway({ now: () => now });
+        const { token } = await pair(port, home);
+        for (let index = 0; index < 28; index++) {
+            const body = {
+                id: `turn-page-${index}`,
+                text: index === 26 ? 'RésuméXX' : 'RÉSUMÉ%_',
+                private: index === 27
+            };
+            expect((await send(port, '/v2/turns', { token, method: 'POST', body })).status).toBe(
+                202
+            );
+        }
+        await waitForTurn(port, token, 'turn-page-27', 'done');
+        const search = (body: unknown) =>
+            send(port, '/v2/history', { method: 'POST', token, body });
+        expect((await send(port, '/v2/history', { method: 'POST', body: {} })).status).toBe(401);
+        expect((await search({ before: 42 })).status).toBe(400);
+        expect((await search({ query: [] })).status).toBe(400);
+        const query = 'résumé%_';
+        const first = (await search({ query })).json();
+        expect(first.more).toBe(true);
+        const messages = first.messages as Array<{ id: string }>;
+        expect(messages).toHaveLength(50);
+        expect(messages[0].id).toBe('turn-page-1.user');
+        expect(messages.at(-1)?.id).toBe('turn-page-25.assistant');
+        expect((await search({ query, before: messages[0].id })).json()).toEqual({
+            more: false,
+            messages: [
+                expect.objectContaining({ id: 'turn-page-0.user' }),
+                expect.objectContaining({ id: 'turn-page-0.assistant' })
+            ]
+        });
+        expect((await search({ before: 'unknown-turn.user' })).json()).toEqual({
+            messages: [],
+            more: false
+        });
+        expect((await send(port, '/v2/history', { token })).json().messages).toHaveLength(54);
+    });
+
     it('isolates private turns from history and other devices', async () => {
         const { port, home, run } = await startGateway();
         const phone = await pair(port, home, 'Phone');
@@ -304,7 +438,14 @@ describe('GatewayServer', () => {
         });
         const done = await waitForTurn(port, phone.token, 'turn-private-1', 'done');
         expect(done.text).toBe('echo: secret');
-        expect(run).toHaveBeenCalledWith('secret', expect.any(AbortSignal), true);
+        expect(run).toHaveBeenCalledWith(
+            'secret',
+            expect.any(AbortSignal),
+            true,
+            undefined,
+            undefined,
+            { attachments: [], update: expect.any(Function) }
+        );
         expect((await send(port, '/v2/turns/turn-private-1', { token: laptop.token })).status).toBe(
             404
         );
@@ -356,6 +497,13 @@ describe('GatewayServer', () => {
             body: { id: 'turn-revoked', text: 'work' }
         });
         await vi.waitFor(() => expect(run).toHaveBeenCalled());
+        run.mock.calls[0][5]!.update({ delta: 'in progress', activity: 'Reading' });
+        expect(
+            (await send(port, '/v2/turns/turn-revoked', { token: phone.token })).json()
+        ).toMatchObject({ partial: 'in progress', activity: 'Reading' });
+        expect(
+            (await send(port, '/v2/turns/turn-revoked', { token: laptop.token })).json()
+        ).toEqual({ id: 'turn-revoked', state: 'running', text: '' });
         await send(port, `/v2/devices/${phone.deviceId}`, {
             method: 'DELETE',
             token: laptop.token

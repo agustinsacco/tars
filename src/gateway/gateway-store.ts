@@ -23,7 +23,7 @@ export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const MAX_PENDING_PAIRINGS = 5;
 const LAST_SEEN_RESOLUTION_MS = 60 * 1000;
 export const TRUSTED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const ACTIVE_DEVICE = 'revoked_at IS NULL AND (trusted_host IS NULL OR created_at > ?)';
 
 export interface GatewayDevice {
@@ -65,6 +65,7 @@ export interface HistoryMessage {
     role: 'user' | 'assistant';
     text: string;
     at: string;
+    files?: { name: string; mime: string }[];
 }
 export interface GatewayStoreOptions {
     now?: () => number;
@@ -95,11 +96,13 @@ const TurnRow = z.object({
     state: z.enum(TURN_STATES),
     result: z.string().nullable()
 });
+const MessageFiles = z.array(z.object({ name: z.string(), mime: z.string() }));
 const MessageRow = z.object({
     id: z.string(),
     role: z.enum(['user', 'assistant']),
     text: z.string(),
-    at: z.number()
+    at: z.number(),
+    files: z.string().nullable()
 });
 
 export function gatewayDatabasePath(home: string): string {
@@ -144,6 +147,10 @@ export class GatewayStore {
             throw new Error('Gateway database cannot be a symlink');
         this.db = new DatabaseSync(filename);
         fs.chmodSync(filename, 0o600);
+        // SQLite's built-in lower() only handles ASCII.
+        this.db.function('unicode_lower', (value) =>
+            typeof value === 'string' ? value.toLowerCase() : null
+        );
         this.db.exec(
             'PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;'
         );
@@ -162,7 +169,7 @@ export class GatewayStore {
             CREATE TABLE IF NOT EXISTS pairings(id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','claimed')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, device_id TEXT REFERENCES devices(id));
             CREATE TABLE IF NOT EXISTS turns(id TEXT PRIMARY KEY, device_id TEXT NOT NULL REFERENCES devices(id), private INTEGER NOT NULL CHECK(private IN (0,1)), request_mac TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('queued','running','done','failed','cancelled')), result TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS turns_active ON turns(state) WHERE state IN ('queued','running');
-            CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL REFERENCES turns(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, turn_id TEXT NOT NULL REFERENCES turns(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL, files TEXT);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
             if (
@@ -172,6 +179,13 @@ export class GatewayStore {
                     .get()
             )
                 this.db.exec('ALTER TABLE devices ADD COLUMN trusted_host TEXT');
+            if (
+                version < 3 &&
+                !this.db
+                    .prepare("SELECT 1 FROM pragma_table_info('messages') WHERE name='files'")
+                    .get()
+            )
+                this.db.exec('ALTER TABLE messages ADD COLUMN files TEXT');
             const insertMeta = this.db.prepare(
                 'INSERT OR IGNORE INTO meta(key, value) VALUES (?,?)'
             );
@@ -405,6 +419,7 @@ export class GatewayStore {
         isPrivate: boolean;
         requestMac: string;
         text: string;
+        files?: HistoryMessage['files'];
     }): void {
         const now = this.now();
         this.transaction(() => {
@@ -416,9 +431,15 @@ export class GatewayStore {
             if (!input.isPrivate)
                 this.db
                     .prepare(
-                        "INSERT INTO messages(id, turn_id, role, text, at) VALUES (?,?,'user',?,?)"
+                        "INSERT INTO messages(id, turn_id, role, text, at, files) VALUES (?,?,'user',?,?,?)"
                     )
-                    .run(`${input.id}.user`, input.id, input.text, now);
+                    .run(
+                        `${input.id}.user`,
+                        input.id,
+                        input.text,
+                        now,
+                        input.files?.length ? JSON.stringify(MessageFiles.parse(input.files)) : null
+                    );
         });
     }
     /**
@@ -459,15 +480,36 @@ export class GatewayStore {
         );
     }
     /** Most recent shared messages, oldest first. Private turns never appear here. */
-    listHistory(limit: number): HistoryMessage[] {
+    listHistory(
+        limit: number,
+        { before, query }: { before?: string; query?: string } = {}
+    ): HistoryMessage[] {
+        const filters: string[] = [];
+        const params: string[] = [];
+        if (before !== undefined) {
+            filters.push('seq < (SELECT seq FROM messages WHERE id=?)');
+            params.push(before);
+        }
+        if (query) {
+            filters.push('instr(unicode_lower(text), ?) > 0');
+            params.push(query.toLowerCase());
+        }
+        const where = filters.length ? `WHERE ${filters.join(' AND ')}` : '';
         return this.db
             .prepare(
-                'SELECT id, role, text, at FROM (SELECT * FROM messages ORDER BY seq DESC LIMIT ?) ORDER BY seq'
+                `SELECT id, role, text, at, files FROM messages ${where} ORDER BY seq DESC LIMIT ?`
             )
-            .all(limit)
+            .all(...params, limit)
+            .reverse()
             .map((raw) => {
-                const row = MessageRow.parse(raw);
-                return { id: row.id, role: row.role, text: row.text, at: iso(row.at) };
+                const { id, role, text, at, files } = MessageRow.parse(raw);
+                return {
+                    id,
+                    role,
+                    text,
+                    at: iso(at),
+                    ...(files && { files: MessageFiles.parse(JSON.parse(files)) })
+                };
             });
     }
 }

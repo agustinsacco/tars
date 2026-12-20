@@ -1,10 +1,25 @@
-import { hmacHex } from './gateway-secrets.js';
+import { isUtf8 } from 'node:buffer';
+import { hmacHex, sha256Hex } from './gateway-secrets.js';
 import type { GatewayStore, TurnState } from './gateway-store.js';
-import { GatewayError, type GatewayRun, type VoiceHandoff } from './gateway-types.js';
+import {
+    GatewayError,
+    type Attachment,
+    type GatewayRun,
+    type LiveTurn,
+    type VoiceHandoff
+} from './gateway-types.js';
 
 export const TURN_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 export const MAX_TURN_TEXT_CHARS = 32_000;
 export const MAX_QUEUED_TURNS = 20;
+export const MAX_ATTACHMENTS = 4;
+const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 2048;
+const MAX_DOCUMENT_BYTES = 64 * 1024;
+const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
+const MAX_BUFFERED_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const MAX_PARTIAL_CHARS = 256 * 1024;
+const MAX_ACTIVITY_CHARS = 160;
 export const DEFAULT_TURN_TIMEOUT_MS = 15 * 60 * 1000;
 export const PRIVATE_RETENTION_MS = 30 * 60 * 1000;
 const CANCEL_SETTLE_MS = 2000;
@@ -17,12 +32,17 @@ export const SHUTDOWN_NOTICE = 'Interrupted by a host shutdown. It was not retri
 
 type AbortCause = 'cancel' | 'revoked' | 'timeout' | 'shutdown';
 
-interface LiveTurn {
+interface PendingTurn {
     id: string;
     deviceId: string;
     isPrivate: boolean;
     text: string;
     voice?: VoiceHandoff;
+    attachments: Attachment[];
+    attachmentBytes: number;
+    privateMac?: string;
+    partial?: string;
+    activity?: string;
     state: TurnState;
     /** Reply or notice once terminal. Only private replies depend on this copy. */
     result: string;
@@ -37,12 +57,15 @@ export interface TurnView {
     id: string;
     state: TurnState;
     text: string;
+    partial?: string;
+    activity?: string;
 }
 export interface TurnSubmission {
     id: string;
     text: string;
     private?: boolean;
     voice?: VoiceHandoff;
+    attachments?: Attachment[];
 }
 export interface GatewayTurnsOptions {
     timeoutMs?: number;
@@ -50,6 +73,106 @@ export interface GatewayTurnsOptions {
     onCommitted?: (id: string, text: string, reply: string) => void;
     /** Receives run failures. For private turns, do not record anything derived from the text. */
     onError?: (turnId: string, error: unknown, isPrivate: boolean) => void;
+}
+
+function checkDimensions(width: number, height: number): void {
+    if (!width || !height) throw new GatewayError(400, 'Invalid image dimensions');
+    if (width > MAX_IMAGE_DIMENSION || height > MAX_IMAGE_DIMENSION)
+        throw new GatewayError(413, 'Image dimensions exceed 2048 pixels');
+}
+
+// Signature, 13-byte IHDR, then bounded chunks through image data and IEND. Never inflate pixels.
+const PNG_HEADER = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+function checkPng(bytes: Buffer): void {
+    const invalid = new GatewayError(400, 'Invalid PNG image');
+    if (bytes.length < 33 || !bytes.subarray(0, 16).equals(PNG_HEADER)) throw invalid;
+    checkDimensions(bytes.readUInt32BE(16), bytes.readUInt32BE(20));
+    let hasData = false;
+    for (let offset = 33; offset + 12 <= bytes.length;) {
+        const length = bytes.readUInt32BE(offset);
+        const type = bytes.toString('latin1', offset + 4, offset + 8);
+        offset += 12 + length;
+        if (offset > bytes.length || type === 'IHDR') throw invalid;
+        if (type === 'IDAT' && length) hasData = true;
+        if (type === 'IEND') {
+            if (!length && hasData && offset === bytes.length) return;
+            throw invalid;
+        }
+    }
+    throw invalid;
+}
+
+// SOF is not at a fixed offset. Skip length-prefixed JPEG metadata up to the first scan.
+function checkJpeg(bytes: Buffer): void {
+    const invalid = new GatewayError(400, 'Invalid JPEG image');
+    if (
+        bytes.length < 4 ||
+        bytes.readUInt16BE(0) !== 0xffd8 ||
+        bytes.readUInt16BE(bytes.length - 2) !== 0xffd9
+    )
+        throw invalid;
+    let hasFrame = false;
+    for (let offset = 2; offset + 4 <= bytes.length;) {
+        if (bytes[offset++] !== 0xff) throw invalid;
+        while (bytes[offset] === 0xff) offset++;
+        const marker = bytes[offset++];
+        if (offset + 2 > bytes.length || marker === 0 || (marker >= 0xd0 && marker <= 0xd9))
+            throw invalid;
+        const length = bytes.readUInt16BE(offset);
+        if (length < 2 || offset + length > bytes.length - 2) throw invalid;
+        if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+            if (hasFrame || length < 11 || length !== 8 + 3 * bytes[offset + 7]) throw invalid;
+            checkDimensions(bytes.readUInt16BE(offset + 5), bytes.readUInt16BE(offset + 3));
+            hasFrame = true;
+        }
+        if (marker === 0xda) {
+            if (
+                !hasFrame ||
+                length < 8 ||
+                length !== 6 + 2 * bytes[offset + 2] ||
+                offset + length >= bytes.length - 2
+            )
+                throw invalid;
+            return;
+        }
+        offset += length;
+    }
+    throw invalid;
+}
+
+function validateAttachments(files: Attachment[]): number {
+    if (!files.length || files.length > MAX_ATTACHMENTS)
+        throw new GatewayError(400, 'Attach 1 to 4 files');
+    let total = 0;
+    let documents = 0;
+    for (const { name, mime, data } of files) {
+        if (
+            name.length > 240 ||
+            [...name].length > 120 ||
+            !name.trim() ||
+            ['.', '..'].includes(name.trim()) ||
+            /[\p{Cc}\p{Cf}\p{Cs}\\/]|^[a-z]:/iu.test(name)
+        )
+            throw new GatewayError(400, 'Invalid attachment name');
+        if (mime !== 'text/plain' && mime !== 'image/jpeg' && mime !== 'image/png')
+            throw new GatewayError(400, 'Unsupported attachment type');
+        const limit = mime === 'text/plain' ? MAX_DOCUMENT_BYTES - documents : MAX_IMAGE_BYTES;
+        if (data.length > Math.ceil(limit / 3) * 4)
+            throw new GatewayError(413, 'Attachment is too large');
+        const bytes = Buffer.from(data, 'base64');
+        if (!bytes.length || bytes.toString('base64') !== data)
+            throw new GatewayError(400, 'Invalid attachment encoding');
+        total += bytes.length;
+        if (bytes.length > limit || total > MAX_ATTACHMENT_BYTES)
+            throw new GatewayError(413, 'Attachments are too large');
+        if (mime === 'text/plain') {
+            if (!isUtf8(bytes) || bytes.includes(0))
+                throw new GatewayError(400, 'Invalid UTF-8 document');
+            documents += bytes.length;
+        } else if (mime === 'image/png') checkPng(bytes);
+        else checkJpeg(bytes);
+    }
+    return total;
 }
 
 function isTerminal(state: TurnState): boolean {
@@ -74,12 +197,13 @@ function settleWithin(promise: Promise<void> | undefined, ms: number): Promise<v
  * retention window. Nothing admitted by an earlier process is ever re-run.
  */
 export class GatewayTurns {
-    private readonly live = new Map<string, LiveTurn>();
+    private readonly live = new Map<string, PendingTurn>();
     private readonly queue: string[] = [];
+    private bufferedAttachmentBytes = 0;
     private readonly timeoutMs: number;
     private readonly privateRetentionMs: number;
     private readonly macKey: string;
-    private active: LiveTurn | null = null;
+    private active: PendingTurn | null = null;
     private stopped = false;
     constructor(
         private readonly store: GatewayStore,
@@ -102,31 +226,56 @@ export class GatewayTurns {
         if (text.length > MAX_TURN_TEXT_CHARS) throw new GatewayError(413, 'Turn text is too long');
         if (input.voice && input.voice.transcript !== input.text)
             throw new GatewayError(400, 'Voice transcript must match the turn text');
+        if (input.attachments && input.voice)
+            throw new GatewayError(400, 'Voice turns cannot include attachments');
+        const attachmentBytes = input.attachments ? validateAttachments(input.attachments) : 0;
+        const attachments =
+            input.attachments?.map(({ name, mime, data }) => ({ name, mime, data })) ?? [];
         const isPrivate = input.private === true;
-        const requestMac = hmacHex(
+        const contentMac = hmacHex(
             this.macKey,
             JSON.stringify([
                 deviceId,
                 isPrivate,
-                isPrivate ? input.id : text,
-                ...(!isPrivate && input.voice ? [input.voice.instructions] : [])
+                text,
+                ...(input.voice ? [input.voice.instructions] : []),
+                ...attachments.map(({ name, mime, data }) => [name, mime, sha256Hex(data)])
             ])
         );
+        // Private idempotency comparisons involving content exist only during live retention.
+        const requestMac = isPrivate
+            ? hmacHex(this.macKey, JSON.stringify([deviceId, true, input.id]))
+            : contentMac;
         const existing = this.store.findTurn(input.id);
         if (existing) {
-            if (existing.requestMac !== requestMac)
+            const privateMac = this.live.get(input.id)?.privateMac;
+            if (existing.requestMac !== requestMac || (privateMac && privateMac !== contentMac))
                 throw new GatewayError(409, 'Turn id was already used for a different request');
             return { view: this.view(deviceId, input.id), created: false };
         }
-        if (this.queue.length >= MAX_QUEUED_TURNS)
+        if (
+            this.queue.length >= MAX_QUEUED_TURNS ||
+            this.bufferedAttachmentBytes + attachmentBytes > MAX_BUFFERED_ATTACHMENT_BYTES
+        )
             throw new GatewayError(429, 'Too many turns are waiting');
-        this.store.admitTurn({ id: input.id, deviceId, isPrivate, requestMac, text });
+        this.store.admitTurn({
+            id: input.id,
+            deviceId,
+            isPrivate,
+            requestMac,
+            text,
+            files: isPrivate ? undefined : attachments.map(({ name, mime }) => ({ name, mime }))
+        });
+        this.bufferedAttachmentBytes += attachmentBytes;
         this.live.set(input.id, {
             id: input.id,
             deviceId,
             isPrivate,
             text,
             voice: input.voice,
+            attachments,
+            attachmentBytes,
+            privateMac: isPrivate ? contentMac : undefined,
             state: 'queued',
             result: ''
         });
@@ -141,7 +290,13 @@ export class GatewayTurns {
         if (live) {
             if (live.isPrivate && live.deviceId !== deviceId)
                 throw new GatewayError(404, 'Turn not found');
-            return { id, state: live.state, text: isTerminal(live.state) ? live.result : '' };
+            const view = { id, state: live.state, text: isTerminal(live.state) ? live.result : '' };
+            if (live.state !== 'running' || live.deviceId !== deviceId || live.cause) return view;
+            return {
+                ...view,
+                ...(live.partial && { partial: live.partial }),
+                ...(live.activity && { activity: live.activity })
+            };
         }
         const stored = this.store.findTurn(id);
         if (!stored || (stored.isPrivate && stored.deviceId !== deviceId))
@@ -187,12 +342,12 @@ export class GatewayTurns {
             this.abort(active, 'shutdown');
             await settleWithin(active.settled, STOP_SETTLE_MS);
         }
-        for (const live of this.live.values()) clearTimeout(live.purgeTimer);
-        this.live.clear();
+        for (const live of this.live.values()) this.forget(live);
     }
 
-    private abort(live: LiveTurn, cause: AbortCause): void {
+    private abort(live: PendingTurn, cause: AbortCause): void {
         if (live.state === 'queued') {
+            live.cause = cause;
             const index = this.queue.indexOf(live.id);
             if (index >= 0) this.queue.splice(index, 1);
             if (cause === 'shutdown') this.finish(live, 'failed', SHUTDOWN_NOTICE);
@@ -218,7 +373,24 @@ export class GatewayTurns {
         });
     }
 
-    private async execute(live: LiveTurn): Promise<void> {
+    private progress(live: PendingTurn): LiveTurn {
+        return {
+            attachments: live.attachments,
+            update: ({ delta, activity }) => {
+                if (live.state !== 'running' || live.cause) return;
+                const remaining = MAX_PARTIAL_CHARS - (live.partial?.length ?? 0);
+                if (delta && remaining > 0)
+                    live.partial = (live.partial ?? '') + delta.slice(0, remaining);
+                if (activity !== undefined)
+                    live.activity = activity
+                        .slice(0, MAX_ACTIVITY_CHARS)
+                        .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+                        .trim();
+            }
+        };
+    }
+
+    private async execute(live: PendingTurn): Promise<void> {
         if (!this.store.updateTurn(live.id, 'running', null)) {
             this.forget(live);
             return;
@@ -230,22 +402,21 @@ export class GatewayTurns {
         timer.unref?.();
         try {
             const reply = await Promise.resolve().then(() =>
-                live.isPrivate
-                    ? live.voice
-                        ? this.run(live.text, controller.signal, true, undefined, live.voice)
-                        : this.run(live.text, controller.signal, true)
-                    : this.run(
-                          live.text,
-                          controller.signal,
-                          false,
-                          {
+                this.run(
+                    live.text,
+                    controller.signal,
+                    live.isPrivate,
+                    live.isPrivate
+                        ? undefined
+                        : {
                               turnId: live.id,
                               committed: () => {
                                   live.committed = true;
                               }
                           },
-                          live.voice
-                      )
+                    live.voice,
+                    this.progress(live)
+                )
             );
             // Discard late model output, never a receipt for an already committed effect.
             if (live.cause && (!live.committed || live.cause === 'revoked'))
@@ -261,7 +432,7 @@ export class GatewayTurns {
         } catch (error) {
             if (live.cause) this.finishAborted(live);
             else {
-                this.options.onError?.(live.id, error, live.isPrivate);
+                this.reportError(live, error);
                 this.finish(live, 'failed', FAILED_NOTICE);
             }
         } finally {
@@ -269,33 +440,59 @@ export class GatewayTurns {
         }
     }
 
-    private finishAborted(live: LiveTurn): void {
+    private reportError(live: PendingTurn, error: unknown): void {
+        // A provider failure can echo the entire input, including base64 payloads.
+        this.options.onError?.(
+            live.id,
+            live.isPrivate || live.attachmentBytes ? new Error(FAILED_NOTICE) : error,
+            live.isPrivate
+        );
+    }
+
+    private finishAborted(live: PendingTurn): void {
         if (live.cause === 'timeout') this.finish(live, 'failed', TIMEOUT_NOTICE);
         else if (live.cause === 'shutdown') this.finish(live, 'failed', SHUTDOWN_NOTICE);
         else this.finish(live, 'cancelled', '');
     }
 
-    private finish(live: LiveTurn, state: Exclude<TurnState, 'queued' | 'running'>, text: string) {
+    private finish(
+        live: PendingTurn,
+        state: Exclude<TurnState, 'queued' | 'running'>,
+        text: string
+    ) {
         try {
             this.store.updateTurn(live.id, state, text);
             if (state === 'done' && !live.isPrivate)
                 this.options.onCommitted?.(live.id, live.text, text);
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.
-            this.options.onError?.(live.id, error, live.isPrivate);
+            this.reportError(live, error);
         }
         live.state = state;
         live.result = text;
-        live.text = '';
         if (!live.isPrivate || live.cause === 'revoked' || this.stopped) {
             this.forget(live);
             return;
         }
+        this.clearInput(live);
         live.purgeTimer = setTimeout(() => this.forget(live), this.privateRetentionMs);
         live.purgeTimer.unref?.();
     }
 
-    private forget(live: LiveTurn): void {
+    private clearInput(live: PendingTurn): void {
+        this.bufferedAttachmentBytes -= live.attachmentBytes;
+        live.attachmentBytes = 0;
+        live.attachments = [];
+        live.text = '';
+        live.voice = undefined;
+        live.controller = undefined;
+        live.partial = undefined;
+        live.activity = undefined;
+    }
+
+    private forget(live: PendingTurn): void {
+        this.clearInput(live);
+        live.privateMac = undefined;
         clearTimeout(live.purgeTimer);
         live.result = '';
         this.live.delete(live.id);

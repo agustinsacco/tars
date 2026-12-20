@@ -10,7 +10,7 @@ import {
     TRUSTED_SESSION_TTL_MS,
     type GatewayDevice
 } from './gateway-store.js';
-import { GatewayTurns } from './gateway-turns.js';
+import { GatewayTurns, MAX_ATTACHMENTS } from './gateway-turns.js';
 import {
     GatewayError,
     type GatewayHandle,
@@ -21,6 +21,8 @@ import {
 export const DEFAULT_GATEWAY_PORT = 7820;
 export const GATEWAY_PROTOCOL_VERSION = 2;
 export const MAX_JSON_BYTES = 64 * 1024;
+const MAX_TURN_BODY_BYTES = 6 * 1024 * 1024;
+const HISTORY_PAGE_SIZE = 50;
 /** Five minutes of 16 kHz mono 16-bit PCM plus header. */
 export const DEFAULT_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 export const HISTORY_LIMIT = 200;
@@ -70,6 +72,14 @@ const PairClaimBody = z.object({
     id: z.string().max(64),
     secret: z.string().max(128)
 });
+const HistoryBody = z.strictObject({
+    before: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{8,128}\.(user|assistant)$/)
+        .optional(),
+    query: z.string().optional()
+});
+const AttachmentBody = z.strictObject({ name: z.string(), mime: z.string(), data: z.string() });
 const TurnBody = z.object({
     id: z.string().max(128),
     text: z.string(),
@@ -79,7 +89,12 @@ const TurnBody = z.object({
             instructions: z.string().trim().max(1000)
         })
         .optional(),
-    private: z.boolean().optional()
+    private: z.boolean().optional(),
+    // Bound the list before generating validation errors for individual entries.
+    attachments: z
+        .custom<unknown[]>((files) => Array.isArray(files) && files.length <= MAX_ATTACHMENTS)
+        .pipe(z.array(AttachmentBody))
+        .optional()
 });
 
 class FixedWindowLimiter {
@@ -392,7 +407,11 @@ export class GatewayServer {
             throw new GatewayError(403, 'Cross-origin request refused');
     }
 
-    private async readBody(request: IncomingMessage, method: string): Promise<unknown> {
+    private async readBody(
+        request: IncomingMessage,
+        method: string,
+        turn = false
+    ): Promise<unknown> {
         const length = request.headers['content-length'];
         const chunked = request.headers['transfer-encoding'] !== undefined;
         if (!chunked && (length === undefined || length === '0')) return undefined;
@@ -400,11 +419,14 @@ export class GatewayServer {
             throw new GatewayError(400, 'GET requests cannot have a body');
         const type = (request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
         const isAudio = AUDIO_TYPES.has(type);
+        if (turn && isAudio) throw new GatewayError(415, 'Use application/json');
         if (type !== 'application/json' && !isAudio)
             throw new GatewayError(415, 'Use application/json or audio/wav');
         const limit = isAudio
             ? (this.options.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES)
-            : MAX_JSON_BYTES;
+            : turn
+              ? MAX_TURN_BODY_BYTES
+              : MAX_JSON_BYTES;
         if (length !== undefined && Number(length) > limit)
             throw new GatewayError(413, 'Request body is too large');
         const chunks: Buffer[] = [];
@@ -417,11 +439,25 @@ export class GatewayServer {
         }
         const body = Buffer.concat(chunks);
         if (isAudio) return body;
+        let value: unknown;
         try {
-            return JSON.parse(body.toString('utf8')) as unknown;
+            value = JSON.parse(body.toString('utf8'));
         } catch {
+            if (size > MAX_JSON_BYTES) throw new GatewayError(413, 'Request body is too large');
             throw new GatewayError(400, 'Request body is not valid JSON');
         }
+        if (
+            size > MAX_JSON_BYTES &&
+            !(
+                value &&
+                typeof value === 'object' &&
+                'attachments' in value &&
+                Array.isArray(value.attachments) &&
+                value.attachments.length
+            )
+        )
+            throw new GatewayError(413, 'Request body is too large');
+        return value;
     }
 
     private authenticate(request: IncomingMessage): GatewayDevice {
@@ -476,7 +512,11 @@ export class GatewayServer {
         }
         // Authenticate before reading the body, so unauthenticated clients cannot upload.
         const device = this.authenticate(request);
-        const body = await this.readBody(request, method);
+        const body = await this.readBody(
+            request,
+            method,
+            method === 'POST' && pathname === '/v2/turns'
+        );
         // Uploads can outlive logout or owner revocation.
         if (!this.store.isDeviceActive(device.id)) throw new GatewayError(401, 'Unauthorized');
         const trusted = request.headers.authorization === undefined;
@@ -570,6 +610,17 @@ export class GatewayServer {
         const segments = pathname.split('/').slice(2);
         const [resource, id, action] = segments;
         if (resource === 'history' && segments.length === 1) {
+            if (method === 'POST') {
+                const page = this.store.listHistory(
+                    HISTORY_PAGE_SIZE + 1,
+                    parse(HistoryBody, body)
+                );
+                sendJson(response, 200, {
+                    messages: page.slice(-HISTORY_PAGE_SIZE),
+                    more: page.length > HISTORY_PAGE_SIZE
+                });
+                return;
+            }
             if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
             sendJson(response, 200, { messages: this.store.listHistory(HISTORY_LIMIT) });
             return;
