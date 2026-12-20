@@ -1,0 +1,326 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { AgentTool } from '@earendil-works/pi-agent-core';
+
+import { coreTools } from '../../companion/core-tools.js';
+import { ConnectorError } from '../../connectors/types.js';
+import type { LiveTurn } from '../../gateway/gateway-types.js';
+import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
+
+const mocks = vi.hoisted(() => ({
+    handleAttention: vi.fn(),
+    listConnectorCalendar: vi.fn(),
+    listConnectorHealth: vi.fn(),
+    readConnectorMail: vi.fn()
+}));
+vi.mock('../../attention/attention-service.js', () => ({
+    handleAttention: mocks.handleAttention
+}));
+vi.mock('../../connectors/index.js', () => ({
+    listConnectorCalendar: mocks.listConnectorCalendar,
+    listConnectorHealth: mocks.listConnectorHealth,
+    readConnectorMail: mocks.readConnectorMail
+}));
+
+const SECRET = 'sk-abcdefghijklmnopqrstuvwxyz123456';
+const DAY = 86_400_000;
+let home: string;
+
+beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), 'core-tools-'));
+    mkdirSync(join(home, 'data'));
+    for (const mock of Object.values(mocks)) mock.mockReset();
+    mocks.handleAttention.mockResolvedValue({ tasks: [] });
+});
+afterEach(() => {
+    closeMemoryLedgers();
+    rmSync(home, { recursive: true, force: true });
+});
+
+function setup(text?: string, listWorkers?: () => Promise<unknown>) {
+    const controller = new AbortController();
+    const update = vi.fn<LiveTurn['update']>();
+    const tools = coreTools(
+        home,
+        controller.signal,
+        { attachments: [], update },
+        text,
+        listWorkers
+    );
+    const call = async (name: string, params: Record<string, unknown> = {}) => {
+        const tool = tools.find((t) => t.name === name);
+        if (!tool) throw new Error(`missing ${name}`);
+        const result = await tool.execute('call-1', params, undefined);
+        const first = result.content[0];
+        return first.type === 'text' ? first.text : '';
+    };
+    return { controller, update, tools, call };
+}
+
+function shape(tools: AgentTool[]) {
+    return tools.map(({ name, label, description, parameters }) => ({
+        name,
+        label,
+        description,
+        parameters
+    }));
+}
+
+function mailAccount(status = 'ready', operations = ['mail']) {
+    return {
+        provider: 'google',
+        name: 'Google Workspace',
+        status,
+        operations,
+        accountId: randomUUID()
+    };
+}
+
+describe('coreTools', () => {
+    it('keeps names, descriptions and schemas independent of the turn text and live channel', () => {
+        const first = coreTools(home, new AbortController().signal, undefined, 'hello');
+        const second = setup('show my emails from a@b.co and my calendar').tools;
+        expect(shape(first)).toEqual(shape(second));
+        expect(first.map((t) => t.name)).toEqual([
+            'search_memory',
+            'upcoming_calendar',
+            'read_mail_headers',
+            'list_skills'
+        ]);
+        const withWorkers = setup('hi', async () => []).tools;
+        expect(withWorkers.map((t) => t.name)).toEqual([
+            'search_memory',
+            'upcoming_calendar',
+            'read_mail_headers',
+            'list_skills',
+            'list_workers'
+        ]);
+        expect(shape(withWorkers.slice(0, 4))).toEqual(shape(first));
+    });
+
+    it('search_memory recalls personal memory with a fixed activity label', async () => {
+        openMemoryLedger(home).remember(
+            { principal: 'owner', label: 'test' },
+            { kind: 'preference', value: 'Prefers aisle seats on flights' }
+        );
+        const { call, update } = setup('what seats do I like');
+        const result = JSON.parse(await call('search_memory', { query: 'aisle seats' }));
+        expect(result.memories).toEqual([
+            expect.objectContaining({ value: 'Prefers aisle seats on flights', kind: 'preference' })
+        ]);
+        expect(result.memories[0]).not.toHaveProperty('memoryId');
+        expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Checking memory' });
+    });
+
+    it('upcoming_calendar returns enabled reminders in the window without reading connected calendars unasked', async () => {
+        const soon = new Date(Date.now() + DAY).toISOString();
+        mocks.handleAttention.mockResolvedValue({
+            tasks: [
+                { title: 'Stretch', nextRun: soon, enabled: true, prompt: 'private prompt' },
+                { title: 'Paused', nextRun: soon, enabled: false },
+                {
+                    title: 'Later',
+                    nextRun: new Date(Date.now() + 5 * DAY).toISOString(),
+                    enabled: true
+                },
+                { title: 'Past', nextRun: new Date(Date.now() - DAY).toISOString(), enabled: true }
+            ]
+        });
+        const { call, update } = setup('what should I do today');
+        const result = JSON.parse(await call('upcoming_calendar', { days: 2 }));
+        expect(result.reminders).toEqual([{ title: 'Stretch', nextRun: soon }]);
+        expect(result.connected).toMatch(/^Not read/);
+        expect(mocks.handleAttention).toHaveBeenCalledWith(home, 'GET', '/v2/calendar', undefined);
+        expect(mocks.listConnectorCalendar).not.toHaveBeenCalled();
+        expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Reading calendar' });
+    });
+
+    it('upcoming_calendar reads connected calendars when asked, bounded and capped', async () => {
+        const start = new Date(Date.now() + DAY).toISOString();
+        mocks.listConnectorCalendar.mockResolvedValue({
+            sources: [
+                { name: 'Google Workspace', status: 'ready', complete: true, accountId: 'x' }
+            ],
+            events: Array.from({ length: 25 }, (_, i) => ({
+                id: `e${i}`,
+                accountId: 'x',
+                provider: 'google',
+                title: `Meeting ${i}`,
+                start,
+                end: start,
+                allDay: false
+            }))
+        });
+        const { call } = setup('What meetings do I have this week?');
+        const result = JSON.parse(await call('upcoming_calendar', { days: 7 }));
+        const [, window] = mocks.listConnectorCalendar.mock.calls[0];
+        expect(Date.parse(window.to) - Date.parse(window.from)).toBe(7 * DAY);
+        expect(result.connected.events).toHaveLength(20);
+        expect(result.connected.events[0]).toEqual({
+            title: 'Meeting 0',
+            start,
+            end: start,
+            allDay: false
+        });
+        expect(result.connected.truncated).toBe(true);
+        expect(result.connected.sources).toEqual([
+            { name: 'Google Workspace', status: 'ready', complete: true }
+        ]);
+    });
+
+    it.each([
+        ['address not in the owner text', 'show my emails from boss@example.com', 'x@example.com'],
+        ['no mail intent', 'call boss@example.com tomorrow', 'boss@example.com'],
+        ['no owner text', undefined, 'boss@example.com']
+    ])(
+        'read_mail_headers refuses without explicit owner authority: %s',
+        async (_case, text, from) => {
+            const { call, update } = setup(text);
+            await expect(call('read_mail_headers', { fromAddress: from })).rejects.toThrow(
+                /^Not authorized/
+            );
+            expect(mocks.listConnectorHealth).not.toHaveBeenCalled();
+            expect(mocks.readConnectorMail).not.toHaveBeenCalled();
+            expect(update).not.toHaveBeenCalled();
+        }
+    );
+
+    it('read_mail_headers derives a narrow grant and returns scrubbed headers only', async () => {
+        const ready = mailAccount();
+        mocks.listConnectorHealth.mockResolvedValue([
+            ready,
+            mailAccount('expired'),
+            mailAccount('ready', ['calendar'])
+        ]);
+        mocks.readConnectorMail.mockResolvedValue({
+            complete: true,
+            checkedAt: new Date().toISOString(),
+            messages: [
+                {
+                    id: 'm1',
+                    accountId: ready.accountId,
+                    provider: 'google',
+                    fromAddress: 'boss@example.com',
+                    subject: `Key ${SECRET}`,
+                    receivedAt: '2026-12-19T10:00:00.000Z'
+                }
+            ]
+        });
+        const { call, update } = setup('Check my email from Boss@Example.com.');
+        const text = await call('read_mail_headers', { fromAddress: 'boss@example.com' });
+        expect(mocks.readConnectorMail).toHaveBeenCalledTimes(1);
+        const [, grant, signal] = mocks.readConnectorMail.mock.calls[0];
+        expect(grant).toMatchObject({
+            provider: 'google',
+            accountId: ready.accountId,
+            operation: 'mail',
+            fromAddress: 'boss@example.com'
+        });
+        expect(Date.parse(grant.expiresAt) - Date.now()).toBeLessThanOrEqual(60_000);
+        expect(Date.now() - Date.parse(grant.receivedAfter)).toBeGreaterThanOrEqual(7 * DAY);
+        expect(Date.now() - Date.parse(grant.receivedAfter)).toBeLessThan(8 * DAY);
+        expect(signal).toBeInstanceOf(AbortSignal);
+        expect(text).not.toContain(SECRET);
+        expect(text).not.toContain('m1');
+        expect(JSON.parse(text).mail[0]).toMatchObject({
+            source: 'Google Workspace',
+            complete: true,
+            headers: [{ receivedAt: '2026-12-19T10:00:00.000Z' }]
+        });
+        expect(update).toHaveBeenCalledExactlyOnceWith({
+            activity: 'Reading authorized mail headers'
+        });
+    });
+
+    it('read_mail_headers reports connector failures without raw provider errors', async () => {
+        mocks.listConnectorHealth.mockResolvedValue([mailAccount(), mailAccount()]);
+        mocks.readConnectorMail
+            .mockRejectedValueOnce(new ConnectorError('expired'))
+            .mockRejectedValueOnce(new Error(`token ${SECRET} at /home/owner/.tars`));
+        const { call } = setup('read messages from boss@example.com');
+        const text = await call('read_mail_headers', { fromAddress: 'boss@example.com' });
+        expect(JSON.parse(text).mail).toEqual([
+            {
+                source: 'Google Workspace',
+                complete: false,
+                error: new ConnectorError('expired').message
+            },
+            { source: 'Google Workspace', complete: false, error: 'Read failed.' }
+        ]);
+        expect(text).not.toContain('/home/owner');
+    });
+
+    it('list_skills lists invocable host skills by name and purpose without paths', async () => {
+        const skill = (name: string, extra = '') => {
+            mkdirSync(join(home, 'skills', name), { recursive: true });
+            writeFileSync(
+                join(home, 'skills', name, 'SKILL.md'),
+                `---\nname: ${name}\ndescription: Does ${name} things.\n${extra}---\n\n# Body secret\n`
+            );
+        };
+        skill('tars-ops');
+        skill('hidden-skill', 'disable-model-invocation: true\n');
+        const { call, update } = setup('what can you do');
+        const text = await call('list_skills');
+        expect(JSON.parse(text)).toEqual({
+            skills: [{ name: 'tars-ops', description: 'Does tars-ops things.' }],
+            truncated: false
+        });
+        expect(text).not.toContain(home);
+        expect(text).not.toContain('Body secret');
+        expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Checking skills' });
+    });
+
+    it('list_workers returns name, state and update time only', async () => {
+        const at = (minute: number) => `2026-12-20T10:${String(minute).padStart(2, '0')}:00.000Z`;
+        const worker = (name: string, state: string, minute: number) => ({
+            id: randomUUID(),
+            name,
+            emoji: '📚',
+            state,
+            scope: 'private scope',
+            objective: 'sensitive objective',
+            createdAt: at(0),
+            updatedAt: at(minute)
+        });
+        const { call, update } = setup('what are my workers doing', async () => [
+            worker('Research', 'running', 1),
+            worker('Builder', 'completed', 5),
+            worker('Gone', 'removed', 6),
+            worker('New', 'registered', 7)
+        ]);
+        const text = await call('list_workers');
+        expect(JSON.parse(text).workers).toEqual([
+            { name: 'Builder', state: 'completed', updatedAt: at(5) },
+            { name: 'Research', state: 'running', updatedAt: at(1) }
+        ]);
+        expect(text).not.toContain('objective');
+        expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Checking workers' });
+    });
+
+    it('replaces unexpected failures with a fixed message', async () => {
+        mocks.handleAttention.mockRejectedValue(new Error(`ENOENT ${home}/data/tasks.json`));
+        await expect(setup('agenda').call('upcoming_calendar', { days: 1 })).rejects.toThrow(
+            /^Calendar is unavailable\.$/
+        );
+        await expect(
+            setup('hi', async () => [{ invalid: true }]).call('list_workers')
+        ).rejects.toThrow(/^Worker status is unavailable\.$/);
+    });
+
+    it('does nothing after the turn is aborted and stops waiting when it aborts mid-read', async () => {
+        const aborted = setup('my calendar');
+        aborted.controller.abort();
+        await expect(aborted.call('upcoming_calendar', { days: 1 })).rejects.toThrow();
+        expect(mocks.handleAttention).not.toHaveBeenCalled();
+        expect(aborted.update).not.toHaveBeenCalled();
+
+        const hanging = setup('workers', () => new Promise(() => undefined));
+        const pending = hanging.call('list_workers');
+        hanging.controller.abort();
+        await expect(pending).rejects.toThrow();
+    });
+});
