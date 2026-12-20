@@ -107,10 +107,13 @@ test('trusted web relaunch validates the HttpOnly cookie before rendering; sign-
     expect(storage[2]).toContain(id);
     expect(storage.join('')).not.toContain(cookies[0].value);
     expect(storage.join('')).not.toContain('tars_dev_');
+    const draft = 'Make time for coffee';
+    await page.getByLabel('Message Test assistant').fill(draft);
+    await expect.poll(() => page.evaluate(() => JSON.stringify(localStorage))).toContain(draft);
     paths.length = 0;
     const next = await context.newPage();
     await next.goto(origin);
-    await expect(next.getByLabel('Message Test assistant')).toBeVisible();
+    await expect(next.getByLabel('Message Test assistant')).toHaveValue(draft);
     expect(paths.slice(0, 2)).toEqual(['GET /v2/hello', 'GET /v2/session']);
     await next.getByRole('button', { name: 'Stark' }).click();
     await signOut(next);
@@ -118,6 +121,7 @@ test('trusted web relaunch validates the HttpOnly cookie before rendering; sign-
     await expect(page.getByLabel('Pairing code')).toBeVisible();
     await expect.poll(() => listGatewayDevices(home)).toEqual([]);
     expect(await context.cookies(origin)).toEqual([]);
+    expect(await next.evaluate(() => JSON.stringify(localStorage))).not.toContain(draft);
     await next.reload();
     await expect(next.getByLabel('Pairing code')).toBeVisible();
 });
