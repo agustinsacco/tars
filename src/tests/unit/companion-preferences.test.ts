@@ -39,6 +39,16 @@ describe('companion settings', () => {
         expect(listener(dir)).toEqual({ ...initial, origin: 'https://stark.example.org' });
         expect(statSync(join(dir, 'companion/listener.json')).mode & 0o077).toBe(0);
     });
+    it('keeps microphone language separate from the Core prompt and validates it', () => {
+        const dir = home();
+        const style = conversationStyle(profile(dir));
+        for (const recognition of ['en', 'es', 'auto']) {
+            updateProfile(dir, { recognition }, 'local');
+            expect(profile(dir).recognition).toBe(recognition);
+            expect(conversationStyle(profile(dir))).toBe(style);
+        }
+        expect(() => updateProfile(dir, { recognition: 'invalid' }, 'local')).toThrow();
+    });
     it('persists partial changes, rejects unknown providers and ignores no invalid fields', () => {
         const dir = home();
         expect(profile(dir).tone).toBe('Dry');

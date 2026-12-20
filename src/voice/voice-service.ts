@@ -65,7 +65,8 @@ function sidecarRequest(
     socketPath: string,
     path: string,
     payload: Buffer,
-    transcribe: boolean
+    transcribe: boolean,
+    language: 'auto' | 'en' | 'es'
 ): Promise<Buffer> {
     const signal = AbortSignal.timeout(SIDECAR_TIMEOUT_MS);
     const limit = transcribe ? MAX_TRANSCRIPT_JSON_BYTES : MAX_OUTPUT_WAV_BYTES;
@@ -87,6 +88,7 @@ function sidecarRequest(
                 signal,
                 headers: {
                     'Content-Type': transcribe ? 'audio/wav' : 'application/json',
+                    ...(transcribe && language !== 'auto' && { 'X-Tars-Recognition': language }),
                     'Content-Length': payload.length
                 }
             },
@@ -140,7 +142,8 @@ export async function handleVoice(
     home: string,
     method: string,
     path: string,
-    body: unknown
+    body: unknown,
+    language: 'auto' | 'en' | 'es' = 'auto'
 ): Promise<{ text: string } | Buffer> {
     if (method !== 'POST' || (path !== '/v2/voice/transcribe' && path !== '/v2/voice/speak')) {
         throw new Error('Unknown voice operation');
@@ -161,7 +164,7 @@ export async function handleVoice(
     if (inFlight.has(socketPath)) throw new Error('Local voice service is busy');
     inFlight.add(socketPath);
     try {
-        const result = await sidecarRequest(socketPath, path, payload, transcribe);
+        const result = await sidecarRequest(socketPath, path, payload, transcribe, language);
         if (!transcribe && isOutputWav(result)) return result;
         if (transcribe) {
             try {
