@@ -16,6 +16,9 @@ git clone https://github.com/agustinsacco/tars.git
 cd tars
 npm ci
 npm run ci:extensions
+npm ci --prefix apps/web
+npm run test:web
+npm run test:voice  # Python 3.10+; uses no model weights
 npm run check
 npm run build
 npm run test:extensions
