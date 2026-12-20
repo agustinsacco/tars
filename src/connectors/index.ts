@@ -8,6 +8,9 @@ import {
     microsoftClientId,
     type Account,
     type GoogleAccount,
+    type OAuthAttempt,
+    type OAuthClient,
+    type OAuthTokens,
     type MicrosoftAccount
 } from './store.js';
 import { createRuntime, throwIfCancelled, type ConnectorRuntimeOptions } from './transport.js';
@@ -89,7 +92,8 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
     const resolvedHome = path.resolve(home);
     const store = new ConnectionStore(resolvedHome);
     const runtime = createRuntime(resolvedHome, options);
-    const google = new GoogleConnector(runtime);
+    const google = (account?: GoogleAccount) =>
+        new GoogleConnector(runtime, account?.oauth?.tokens.accessToken);
     const microsoft = new MicrosoftConnector(runtime);
     const time = () => new Date(runtime.now()).toISOString();
 
@@ -103,14 +107,25 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
 
     async function saveNew(
         account: Account,
-        previous: Account | undefined,
-        signal?: AbortSignal
+        previousId: string | undefined,
+        signal?: AbortSignal,
+        attemptId?: string
     ): Promise<ConnectorHealth> {
         return store.locked(async () => {
             const current = await store.read(account.provider);
             throwIfCancelled(signal);
-            if (current?.id !== previous?.id) throw new ConnectorError('revoked');
+            if (current?.id !== previousId) throw new ConnectorError('revoked');
+            if (attemptId) {
+                const flow = await store.pending(account.provider);
+                if (
+                    flow?.id !== attemptId ||
+                    flow.stage !== 'exchanging' ||
+                    flow.expiresAt <= runtime.now()
+                )
+                    throw new ConnectorError('revoked');
+            }
             await store.write(account);
+            await store.setPending(account.provider);
             return health(account.provider, account);
         });
     }
@@ -120,7 +135,30 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         signal?: AbortSignal,
         forceRefresh = false
     ): Promise<Account> {
-        if (account.provider === 'google') return account;
+        if (account.provider === 'google') {
+            if (
+                !account.oauth ||
+                (!forceRefresh && account.oauth.tokens.expiresAt > runtime.now() + 30_000)
+            )
+                return account;
+            return store.locked(async () => {
+                const current = requireAccount(await store.read('google'), account.id);
+                if (current.provider !== 'google' || !current.oauth)
+                    throw new ConnectorError('revoked');
+                if (!forceRefresh && current.oauth.tokens.expiresAt > runtime.now() + 30_000)
+                    return current;
+                const tokens = await google().tokens(
+                    current.oauth,
+                    current.consented ?? current.operations,
+                    current.oauth.tokens,
+                    signal
+                );
+                throwIfCancelled(signal);
+                const refreshed = { ...current, oauth: { ...current.oauth, tokens } };
+                await store.write(refreshed);
+                return refreshed;
+            });
+        }
         const active =
             account.tokens.expiresAt <= runtime.now() + 30_000 || forceRefresh
                 ? await store.locked(async () => {
@@ -172,11 +210,12 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
     async function checkReads(account: Account, signal?: AbortSignal): Promise<void> {
         if (account.operations.includes('calendar')) {
             const window = { from: time(), to: new Date(runtime.now() + 86_400_000).toISOString() };
-            if (account.provider === 'google') await google.calendar(account, window, signal, 1);
+            if (account.provider === 'google')
+                await google(account).calendar(account, window, signal, 1);
             else await microsoft.calendar(account, window, signal, 1);
         }
         if (account.operations.includes('mail')) {
-            if (account.provider === 'google') await google.checkMail(account, signal);
+            if (account.provider === 'google') await google(account).checkMail(account, signal);
             else await microsoft.checkMail(account, signal);
         }
     }
@@ -219,7 +258,7 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
             accountId,
             (account, activeSignal) =>
                 account.provider === 'google'
-                    ? google.calendar(account, window, activeSignal)
+                    ? google(account).calendar(account, window, activeSignal)
                     : microsoft.calendar(account, window, activeSignal),
             signal
         );
@@ -230,6 +269,65 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         assertGrantExpiry(expiresAt, now);
         const expiry = AbortSignal.timeout(Math.min(Date.parse(expiresAt) - now, 2_147_483_647));
         return signal ? AbortSignal.any([signal, expiry]) : expiry;
+    }
+
+    async function googleAccount(
+        enabled: ConnectorOperation[],
+        expected: string,
+        oauth?: GoogleAccount['oauth'],
+        signal?: AbortSignal
+    ): Promise<GoogleAccount> {
+        const identity = await new GoogleConnector(runtime, oauth?.tokens.accessToken).identify(
+            enabled,
+            signal
+        );
+        if (Object.values(identity).some((value) => value.toLowerCase() !== expected))
+            throw new ConnectorError('revoked');
+        const account: GoogleAccount = {
+            ...identity,
+            oauth,
+            accountLabel: maskedAddress(expected),
+            id: randomUUID(),
+            version: 1,
+            provider: 'google',
+            operations: enabled,
+            status: 'ready',
+            checkedAt: time()
+        };
+        await checkReads(account, signal);
+        return account;
+    }
+
+    async function microsoftAccount(
+        client: string,
+        enabled: ConnectorOperation[],
+        expected: string,
+        tokens: OAuthTokens,
+        clientSecret?: string,
+        signal?: AbortSignal
+    ): Promise<MicrosoftAccount> {
+        const profile = await microsoft.identify(tokens.accessToken, signal);
+        if (
+            ![profile.mail, profile.userPrincipalName].some(
+                (value) => value?.toLowerCase() === expected
+            )
+        )
+            throw new ConnectorError('revoked');
+        const account: MicrosoftAccount = {
+            clientId: client,
+            clientSecret,
+            tokens,
+            profileId: profile.id,
+            accountLabel: maskedAddress(expected),
+            id: randomUUID(),
+            version: 1,
+            provider: 'microsoft',
+            operations: enabled,
+            status: 'ready',
+            checkedAt: time()
+        };
+        await checkReads(account, signal);
+        return account;
     }
 
     return {
@@ -244,21 +342,8 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
             const enabled = connectorOperations.parse(operations);
             const expected = address.parse(expectedAddress).toLowerCase();
             const previous = await store.read('google');
-            const identity = await google.identify(enabled, signal);
-            if (Object.values(identity).some((value) => value.toLowerCase() !== expected))
-                throw new ConnectorError('revoked');
-            const account: GoogleAccount = {
-                ...identity,
-                accountLabel: maskedAddress(expected),
-                id: randomUUID(),
-                version: 1,
-                provider: 'google',
-                operations: enabled,
-                status: 'ready',
-                checkedAt: time()
-            };
-            await checkReads(account, signal);
-            return saveNew(account, previous, signal);
+            const account = await googleAccount(enabled, expected, undefined, signal);
+            return saveNew(account, previous?.id, signal);
         },
         async connectMicrosoft(
             clientId: string,
@@ -272,32 +357,43 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
             const expected = address.parse(expectedAddress).toLowerCase();
             const previous = await store.read('microsoft');
             const tokens = await microsoft.authorize(client, enabled, prompt, signal);
-            const profile = await microsoft.identify(tokens.accessToken, signal);
-            if (
-                ![profile.mail, profile.userPrincipalName].some(
-                    (value) => value?.toLowerCase() === expected
-                )
-            )
-                throw new ConnectorError('revoked');
-            const account: MicrosoftAccount = {
-                clientId: client,
+            const account = await microsoftAccount(
+                client,
+                enabled,
+                expected,
                 tokens,
-                profileId: profile.id,
-                accountLabel: maskedAddress(expected),
-                id: randomUUID(),
-                version: 1,
-                provider: 'microsoft',
-                operations: enabled,
-                status: 'ready',
-                checkedAt: time()
-            };
-            await checkReads(account, signal);
-            return saveNew(account, previous, signal);
+                undefined,
+                signal
+            );
+            return saveNew(account, previous?.id, signal);
+        },
+        async completeOAuth(
+            provider: ConnectorProvider,
+            client: OAuthClient,
+            flow: OAuthAttempt,
+            code: string
+        ): Promise<ConnectorHealth> {
+            const { operations, email, verifier } = flow;
+            const account =
+                provider === 'google'
+                    ? await googleAccount(operations, email, {
+                          ...client,
+                          tokens: await google().tokens(client, operations, { code, verifier })
+                      })
+                    : await microsoftAccount(
+                          client.clientId,
+                          operations,
+                          email,
+                          await microsoft.exchange(client, operations, code, verifier),
+                          client.clientSecret
+                      );
+            return saveNew({ ...account, id: flow.id }, flow.previousId, undefined, flow.id);
         },
         async check(provider: ConnectorProvider, signal?: AbortSignal): Promise<ConnectorHealth> {
             const selected = connectorProvider.parse(provider);
             const account = await store.read(selected);
-            if (!account || account.status === 'revoked') return health(selected, account);
+            if (!account || !account.operations.length || account.status === 'revoked')
+                return health(selected, account);
             try {
                 const current = await authenticated(account, signal, account.status === 'expired');
                 await checkReads(current, signal);
@@ -311,9 +407,13 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
                 );
             }
         },
-        async disconnect(provider: ConnectorProvider): Promise<ConnectorHealth> {
+        async disconnect(
+            provider: ConnectorProvider,
+            expectedId?: string
+        ): Promise<ConnectorHealth> {
             const selected = connectorProvider.parse(provider);
             return store.locked(async () => {
+                if (expectedId) requireAccount(await store.read(selected), expectedId);
                 await store.remove(selected);
                 return health(selected);
             });
@@ -392,7 +492,7 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
                 scope.accountId,
                 (account, activeSignal) =>
                     account.provider === 'google'
-                        ? google.mail(account, sender, after, activeSignal)
+                        ? google(account).mail(account, sender, after, activeSignal)
                         : microsoft.mail(account, sender, after, activeSignal),
                 grantSignal(scope.expiresAt, signal)
             );

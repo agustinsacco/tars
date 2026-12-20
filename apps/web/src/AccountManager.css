@@ -1,0 +1,20 @@
+.account-panel {
+    gap: 10px;
+}
+.account-panel a.solid {
+    text-decoration: none;
+}
+.account-panel .pill {
+    text-transform: capitalize;
+}
+.account-setup summary {
+    cursor: pointer;
+    padding-block: 8px;
+}
+.account-setup p {
+    margin-bottom: 10px;
+}
+.account-setup code {
+    font: 12px/1.5 var(--code);
+    user-select: all;
+}

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
-import { type GoogleAccount } from './store.js';
-import { type ConnectorRuntime, throwIfCancelled } from './transport.js';
+import { type GoogleAccount, type OAuthClient, type OAuthTokens } from './store.js';
+import { type ConnectorRuntime, throwIfCancelled, httpFailure } from './transport.js';
 import {
     address,
     ConnectorError,
@@ -16,6 +16,26 @@ import {
     type ConnectorOperation,
     type MailHeader
 } from './types.js';
+
+export const googleAuthorization = 'https://accounts.google.com/o/oauth2/v2/auth';
+export function googleScopes(operations: ConnectorOperation[]) {
+    return operations
+        .flatMap((op) =>
+            op === 'calendar'
+                ? ['calendar.calendarlist.readonly', 'calendar.events.readonly']
+                : ['gmail.metadata']
+        )
+        .map((scope) => `https://www.googleapis.com/auth/${scope}`);
+}
+
+const token = z.string().min(1).max(32_768);
+const tokenResponse = z.object({
+    access_token: token,
+    refresh_token: token.optional(),
+    expires_in: z.number().int().positive().max(86_400),
+    token_type: z.string(),
+    scope: z.string().max(1024).optional()
+});
 
 const id = z.string().min(1).max(512);
 const primaryCalendar = z.object({ id });
@@ -72,7 +92,102 @@ function mailFrom(value: string): string | undefined {
 }
 
 export class GoogleConnector {
-    constructor(private readonly runtime: ConnectorRuntime) {}
+    constructor(
+        private readonly runtime: ConnectorRuntime,
+        private readonly accessToken?: string
+    ) {}
+
+    async tokens(
+        client: OAuthClient,
+        operations: ConnectorOperation[],
+        grant: { code: string; verifier: string } | { refreshToken: string },
+        signal?: AbortSignal
+    ): Promise<OAuthTokens> {
+        const params = new URLSearchParams({
+            client_id: client.clientId,
+            client_secret: client.clientSecret
+        });
+        if ('code' in grant) {
+            params.set('grant_type', 'authorization_code');
+            params.set('code', grant.code);
+            params.set('code_verifier', grant.verifier);
+            params.set('redirect_uri', client.redirectUri);
+        } else {
+            params.set('grant_type', 'refresh_token');
+            params.set('refresh_token', grant.refreshToken);
+        }
+        const response = await this.runtime.request(
+            new URL('https://oauth2.googleapis.com/token'),
+            { method: 'POST', body: params },
+            signal
+        );
+        if (response.status !== 200) {
+            if (z.object({ error: z.literal('invalid_grant') }).safeParse(response.body).success)
+                throw new ConnectorError('expired');
+            throw httpFailure(response.status);
+        }
+        const result = providerData(tokenResponse, response.body);
+        const requested = googleScopes(operations);
+        // A refresh may omit the unchanged scope. Never accept broader or partial consent.
+        if (result.scope !== undefined || 'code' in grant) {
+            const granted = result.scope?.trim().split(/\s+/) ?? [];
+            if (
+                requested.some((scope) => !granted.includes(scope)) ||
+                granted.some((scope) => !requested.includes(scope))
+            )
+                throw new ConnectorError('limited');
+        }
+        const refreshToken =
+            result.refresh_token ?? ('refreshToken' in grant ? grant.refreshToken : undefined);
+        if (!refreshToken || result.token_type.toLowerCase() !== 'bearer')
+            throw new ConnectorError('unavailable');
+        return {
+            accessToken: result.access_token,
+            refreshToken,
+            expiresAt: this.runtime.now() + result.expires_in * 1000
+        };
+    }
+
+    private async get(
+        service: 'calendar' | 'gmail',
+        resource: readonly string[],
+        params: Record<string, unknown>,
+        signal?: AbortSignal
+    ) {
+        const { calendarId, userId, id, ...query } = params;
+        const segment = (value: unknown) => {
+            if (typeof value !== 'string' || !value || value === '.' || value === '..')
+                throw new ConnectorError('unavailable');
+            return encodeURIComponent(value);
+        };
+        let url: URL;
+        if (service === 'calendar') {
+            const calendar = segment(calendarId);
+            const path =
+                resource[0] === 'calendarList'
+                    ? `users/me/calendarList/${calendar}`
+                    : `calendars/${calendar}/events`;
+            url = new URL(path, 'https://www.googleapis.com/calendar/v3/');
+        } else {
+            const endpoint = resource.length === 1 ? 'profile' : 'messages';
+            const message = id === undefined ? '' : `/${segment(id)}`;
+            url = new URL(
+                `users/${segment(userId)}/${endpoint}${message}`,
+                'https://gmail.googleapis.com/gmail/v1/'
+            );
+        }
+        for (const [key, value] of Object.entries(query)) {
+            for (const entry of Array.isArray(value) ? value : [value])
+                url.searchParams.append(key, String(entry));
+        }
+        const response = await this.runtime.request(
+            url,
+            { method: 'GET', headers: { authorization: `Bearer ${this.accessToken}` } },
+            signal
+        );
+        if (response.status !== 200) throw httpFailure(response.status);
+        return response.body;
+    }
 
     private async run(
         service: 'calendar' | 'gmail',
@@ -83,6 +198,7 @@ export class GoogleConnector {
     ): Promise<unknown> {
         throwIfCancelled(signal);
         try {
+            if (this.accessToken) return await this.get(service, resource, params, signal);
             const value = await this.runtime.runGws(
                 [service, ...resource, method, '--params', JSON.stringify(params)],
                 signal
