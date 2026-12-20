@@ -15,6 +15,9 @@ import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
 import { useSpeechTiming } from './speech-timing';
 import { Talk } from './Talk';
+import { Diagnostics } from './Diagnostics';
+import { RealtimeLab } from './RealtimeLab';
+import { RealtimeProfile } from './RealtimeProfile';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
@@ -35,7 +38,7 @@ function preferences(): AudioPrefs {
     }
 }
 export function App({ reconnect }: { reconnect: () => void }) {
-    const { online, host, deviceId, trusted } = useConnection();
+    const { api, online, host, deviceId, trusted } = useConnection();
     const [workspace] = useState(() => readWorkspace(deviceId, trusted));
     const settings = useSnapshot('settings', 60000),
         inbox = useSnapshot('inbox', 15000),
@@ -55,7 +58,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
             trusted
         );
     }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
-    const timing = useSpeechTiming(chat.stage, privateMode);
+    const timing = useSpeechTiming(chat.stage, privateMode, chat.id);
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
         zone = settings.data?.zone || localZone;
@@ -272,6 +275,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         )}
                     </>
                 );
+            case 'haru':
+                return privateMode ? null : <RealtimeProfile api={api} online={online} />;
+            case 'realtime':
+                return privateMode ? null : <RealtimeLab api={api} />;
+            case 'diagnostics':
+                return privateMode ? null : <Diagnostics />;
             case 'activity':
                 return (
                     <>
@@ -300,6 +309,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         </div>
                         {!privateMode && (
                             <>
+                                <div className="cell">
+                                    <Row
+                                        icon="pulse"
+                                        title="Diagnostics"
+                                        detail="Core and Companion traces · This device"
+                                        onClick={() => open('diagnostics')}
+                                    />
+                                </div>
                                 {timing && (
                                     <>
                                         <div className="eyebrow label">

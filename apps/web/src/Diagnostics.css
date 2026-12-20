@@ -1,0 +1,53 @@
+.traceLog code {
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+.traceRow {
+    padding: 12px 15px;
+    border-bottom: 1px solid #ffffff14;
+}
+.traceRow:last-child {
+    border: 0;
+}
+.traceTitle,
+.traceStamp,
+.traceToolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.traceTitle {
+    justify-content: space-between;
+    font-size: 14px;
+    text-transform: capitalize;
+}
+.traceTitle span,
+.traceStamp,
+.traceSummary strong {
+    font:
+        12px 'JetBrains Mono',
+        monospace;
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
+}
+.traceStamp {
+    color: #adb3bc;
+    font-size: 11px;
+    margin-top: 3px;
+}
+.traceStamp button,
+.traceSummary strong {
+    color: #ff985b;
+    padding: 6px 0;
+}
+.traceLog .traceToolbar button {
+    flex: 1;
+    min-width: 36px;
+}
+.traceSummary {
+    font-size: 13px;
+}
+.traceLog input {
+    width: 100%;
+}

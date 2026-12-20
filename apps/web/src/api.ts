@@ -215,7 +215,7 @@ export class Client {
         } catch (error) {
             if (signal?.aborted) throw error;
             if (speechRead && timeout.aborted) throw new ApiError('Speech timed out.', 504);
-            this.offline();
+            if (path !== 'diagnostics') this.offline();
             throw new ApiError('Could not reach the host. Check your private connection.', 0);
         }
         if (!response.ok) {

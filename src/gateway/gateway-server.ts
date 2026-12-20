@@ -1,3 +1,4 @@
+import type { Diagnostics } from './diagnostics.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import { z } from 'zod';
@@ -37,6 +38,7 @@ const MAX_FAILED_INVITE_CODES = 5;
 const STOP_GRACE_MS = 2000;
 
 export interface GatewayServerOptions {
+    diagnostics?: Diagnostics;
     /** Tars home; gateway state lives in `<home>/data/gateway/`. */
     home: string;
     run: GatewayRun;
@@ -252,6 +254,7 @@ export class GatewayServer {
         this.pairClaimLimiter = new FixedWindowLimiter(120, 60_000, this.now);
         this.store = new GatewayStore(gatewayDatabasePath(options.home), { now: this.now });
         this.turns = new GatewayTurns(this.store, options.run, {
+            diagnostics: options.diagnostics,
             timeoutMs: options.turnTimeoutMs,
             onCommitted: options.onCommitted,
             onError: (turnId, error, isPrivate) =>

@@ -6,6 +6,7 @@ const button = (p: Page, name: string) => p.getByRole('button', { name, exact: t
 const host = { version: 2, host: 'Stark', fingerprint: 'ABCD-4567' };
 const session = { deviceId: 'phone', token: 'ephemeral.test', fingerprint: host.fingerprint };
 async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
+    const measurements: { id: string; event: string; ms: number }[] = [];
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(
@@ -125,6 +126,11 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
                 body: Buffer.from(await wav(samples, 16000).arrayBuffer())
             });
         }
+        if (path === 'diagnostics' && method === 'POST') {
+            const sample = request.postDataJSON();
+            measurements.push(sample);
+            return json({ ok: true });
+        }
         if (method !== 'GET') {
             const body = request.postDataJSON();
             writes.push({ path, method, body });
@@ -189,7 +195,7 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
         );
     });
     await page.goto('/');
-    return { inbox, writes, errors, calendar, day, speech };
+    return { inbox, writes, errors, calendar, day, speech, measurements };
 }
 
 test('host approval, tab-only bearer, message, cancellation and private transcript isolation', async ({
@@ -251,6 +257,38 @@ test('Activity shows timing, cache reuse and verified tool counts for the last p
     await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
     await expect(page.getByText(/0.62 s in Core · 2 tool calls/)).toBeVisible();
     await expect(page.getByText('99% of input reported cached')).toBeVisible();
+    const id = '621235c8-8f73-402e-b412-5f897c2a0374';
+    let rating: number | undefined;
+    await page.route('**/v2/diagnostics', (route) => {
+        const body = route.request().postDataJSON();
+        if (body?.event === 'quality') rating = body.rating;
+        return route.fulfill({
+            json: {
+                events: [
+                    { id, at: Date.now(), event: 'done', source: 'gateway', ms: 660 },
+                    {
+                        id,
+                        at: Date.now(),
+                        event: 'usage',
+                        source: 'core',
+                        ms: 620,
+                        firstTextMs: 405,
+                        inputTokens: 10000,
+                        cachedTokens: 9910,
+                        outputTokens: 25,
+                        toolCalls: 2
+                    }
+                ]
+            }
+        });
+    });
+    await page.getByRole('button', { name: /Diagnostics Core and Companion/ }).click();
+    await expect(page.getByText(/9910 cached/)).toBeVisible();
+    await page.getByRole('searchbox').fill('usage');
+    await page.getByRole('button', { name: 'Trace ' + id }).click();
+    await page.getByRole('button', { name: 'Rate 4 of 5' }).click();
+    await expect(page.getByText('Rating recorded.')).toBeVisible();
+    expect(rating).toBe(4);
 });
 
 test('web and phone navigation, revision-bound memory change, settings and device revocation', async ({
@@ -754,7 +792,7 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
 }) => {
     await syntheticMic(page, 0);
     await page.addInitScript(() => localStorage.setItem('tars.audio', '{"barge":false}'));
-    const { speech, writes, errors } = await boot(page);
+    const { speech, writes, errors, measurements } = await boot(page);
     speech.samples = 16000;
     const recordings: Buffer[] = [];
     await page.route('**/v2/voice/transcribe', async (route) => {
@@ -782,6 +820,19 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
     await button(page, 'End voice').click();
     expect(await tracks(page)).toEqual(['ended']);
     expect(writes).toHaveLength(2);
+    await expect.poll(() => measurements.length).toBe(6);
+    for (const { body } of writes) {
+        const samples = measurements.filter((sample) => sample.id === body.id);
+        expect(samples.map((sample) => sample.event).sort()).toEqual([
+            'reply',
+            'speech',
+            'transcription'
+        ]);
+        for (const sample of samples) {
+            expect(Object.keys(sample).sort()).toEqual(['event', 'id', 'ms']);
+            expect(sample.ms).toBeGreaterThanOrEqual(0);
+        }
+    }
     await button(page, 'Settings').click();
     await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
     await expect(page.getByText(/s from sending audio to playback/)).toBeVisible();

@@ -1,0 +1,56 @@
+.realtime-lab.stack {
+    flex: none;
+    gap: 12px;
+}
+.realtime-lab .card,
+.realtime-lab .realtime-diagnostics {
+    gap: 10px;
+    padding: clamp(12px, 3.5vw, 16px);
+}
+.realtime-lab .realtime-bar {
+    position: sticky;
+    top: -18px;
+    z-index: 1;
+    padding: 10px 0;
+    background: var(--panel);
+    border-bottom: 1px solid var(--edge);
+}
+.realtime-lab .realtime-voice {
+    background: linear-gradient(116deg, #20150e, #101012 60%);
+    border-color: #59391e;
+}
+.realtime-voice svg,
+.realtime-lab [role='alert'],
+.realtime-lab [aria-pressed='true'] {
+    color: var(--signal);
+}
+.realtime-lab [aria-pressed='true'] {
+    border-color: var(--signal);
+}
+.realtime-caption,
+.realtime-text {
+    background: var(--paper);
+    border-radius: 6px;
+    padding: 12px;
+    white-space: pre-wrap;
+    user-select: text;
+}
+.realtime-caption {
+    color: #fed7aa;
+    font: 12px/1.6 var(--code);
+    max-height: 8em;
+    overflow: auto;
+}
+.realtime-core {
+    border-color: #52525b;
+}
+.realtime-core .realtime-text {
+    margin-top: 8px;
+}
+.realtime-lab .solid,
+.realtime-lab .soft {
+    padding: 10px;
+}
+.realtime-lab .chip {
+    min-height: 44px;
+}

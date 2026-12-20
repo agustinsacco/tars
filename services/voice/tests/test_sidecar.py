@@ -98,8 +98,10 @@ class SidecarTests(unittest.TestCase):
         good = output_wav(b"\x00\x00", ASR_RATE)
         for invalid in (good[:-1], good + b"\x00", output_wav(b"\x00\x00", 48_000), b"\x00" * 44):
             self.assertEqual(self.request("transcribe", "audio/wav", invalid)[0], 400)
-        self.assertEqual(self.request("transcribe", "audio/ogg", good)[0], 400)
-        self.assertEqual(self.request("transcribe", "audio/wav", good, {"Content-Length": str(MAX_INPUT_WAV + 1)})[0], 400)
+        # These headers alone must fail. A second send races the server closing the
+        # socket after its 400 response, producing an intermittent BrokenPipeError.
+        for mime, size in (("audio/ogg", len(good)), ("audio/wav", MAX_INPUT_WAV + 1)):
+            self.assertEqual(self.request("transcribe", mime, None, {"Content-Length": str(size)})[0], 400)
         self.asr.infer.assert_not_called()
 
     def test_worker_failure_and_timeout_do_not_leak_details(self):

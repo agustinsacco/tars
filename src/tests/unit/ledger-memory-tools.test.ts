@@ -169,7 +169,13 @@ describe('selectMemoryTools in ledger mode', () => {
         expect(deleted).toMatchObject({ isError: true });
         expect(textOf(noted)).toContain('suggested for the owner to review');
         expect(textOf(found)).toContain('Owner works on Zephyrcraft');
-        const [factCandidate, noteCandidate] = ledger.listCandidates();
+        // Inserts can share a timestamp. The UUID tie-breaker does not imply insertion order.
+        const candidates = ledger.listCandidates();
+        expect(candidates).toHaveLength(2);
+        const factCandidate = candidates.find(
+            (candidate) => candidate.value === 'favorite_tool: Helix'
+        );
+        const noteCandidate = candidates.find((candidate) => candidate.kind === 'episode');
         expect(factCandidate).toMatchObject({
             value: 'favorite_tool: Helix',
             currentValue: 'favorite_tool: Vim'

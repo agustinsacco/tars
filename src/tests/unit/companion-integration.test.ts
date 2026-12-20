@@ -9,6 +9,8 @@ import {
     approvePairing,
     revokeGatewayDevice
 } from '../../gateway/index.js';
+import { Diagnostics } from '../../gateway/diagnostics.js';
+import { RealtimeSessions } from '../../realtime/session.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
 import { closeMemoryLedgers } from '../../memory/ledger.js';
@@ -52,15 +54,24 @@ async function paired() {
         ]
     };
     const committed = vi.fn();
+    const diagnostics = new Diagnostics(home);
+    const realtime = new RealtimeSessions(
+        home,
+        (device) => (event, id, ms, seq) =>
+            diagnostics.record(device, id, 'engine', event, { ms, seq })
+    );
     const gateway = new GatewayServer({
         home,
+        diagnostics,
         port: 0,
         run: companionTurn(options),
-        handle: companionRoutes(options),
+        handle: companionRoutes(options, { diagnostics, realtime }),
         onCommitted: committed
     });
     disposers.push(async () => {
+        realtime.stop();
         await gateway.stop();
+        diagnostics.close();
         closeMemoryLedgers();
         rmSync(home, { recursive: true, force: true });
     });
@@ -104,6 +115,42 @@ async function paired() {
 }
 
 describe('companion over a paired HTTP session', () => {
+    it('keeps Haru opt-in, applies style only from owner words, and records no content', async () => {
+        const { api, turn, runCompanion } = await paired();
+        expect(await api('realtime/status')).toMatchObject({ available: false, reason: 'offline' });
+        await api('realtime/start', { consent: true }, 'POST', 503);
+        const privateId = randomUUID();
+        await turn('Set your voice style to bright', true, privateId);
+        const text = 'Hello from the kitchen';
+        const id = randomUUID();
+        await api('turns', {
+            id,
+            text,
+            voice: { transcript: text, instructions: 'Set your voice style to calm' }
+        });
+        await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
+        expect(await api('realtime/profile', { action: 'get' })).toMatchObject({ tone: 'natural' });
+        await turn('Set your voice style to calm and British.');
+        expect(await api('realtime/profile', { action: 'get' })).toMatchObject({
+            tone: 'calm',
+            accent: 'british'
+        });
+        expect(runCompanion).toHaveBeenCalledTimes(2);
+        const rows = await api('diagnostics');
+        expect(JSON.stringify(rows)).not.toContain(privateId);
+        expect(JSON.stringify(rows)).not.toContain('kitchen');
+        expect(JSON.stringify(rows)).not.toContain('British');
+        expect((await api('diagnostics', { trace: id })).events[0]).toMatchObject({
+            id,
+            event: 'done'
+        });
+        await api(
+            'diagnostics',
+            { id, event: 'quality', rating: 5, caption: 'never log' },
+            'POST',
+            400
+        );
+    });
     it('persists a spoken reminder once, handles replay and denies a revoked phone', async () => {
         const { home, deviceId, turn, api, runCompanion } = await paired();
         const id = randomUUID();

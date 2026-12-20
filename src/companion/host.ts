@@ -2,6 +2,9 @@ import { Worker } from '../workers/protocol.js';
 import { existsSync } from 'node:fs';
 import { resolveMemoryMode } from '../memory/ledger-bridge.js';
 import logger from '../utils/logger.js';
+import { Diagnostics } from '../gateway/diagnostics.js';
+import { RealtimeSessions } from '../realtime/session.js';
+import { profileCommand, voiceStyleAction, cancelProfileUploads } from '../realtime/profile.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -100,7 +103,10 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
                 suggestion,
                 live
             );
-        const action = await ownerAction(home, model, text, signal, effect);
+        live?.trace?.('direct');
+        const action =
+            (await voiceStyleAction(home, text, signal, effect)) ??
+            (await ownerAction(home, model, text, signal, effect));
         if (action) return action;
         const reminder = await directReminder(
             text,
@@ -147,6 +153,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
             effect?.committed();
             return created ? 'Saved to Memory.' : 'That’s already in Memory.';
         }
+        live?.trace?.('recall');
         live?.update({ activity: 'Checking memory' });
         const memories = openMemoryLedger(home)
             .recall(owner, text, { budget: 'voice' })
@@ -170,12 +177,22 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
     };
 }
 
-export function companionRoutes({ home, model, listWorkers }: HostOptions): GatewayHandle {
+export function companionRoutes(
+    { home, model, listWorkers }: HostOptions,
+    services?: { diagnostics: Diagnostics; realtime: RealtimeSessions }
+): GatewayHandle {
     const studio = new VoiceStudio(home);
     return async (method, path, body, context) => {
         const { signal } = context;
         signal.throwIfAborted();
         try {
+            if (services && path === '/v2/diagnostics')
+                return services.diagnostics.handle(context.deviceId, method, body);
+            if (services && path.startsWith('/v2/realtime/')) {
+                if (path === '/v2/realtime/profile' && method === 'POST')
+                    return await profileCommand(home, body, signal, context.deviceId);
+                return await services.realtime.handle(method, path, body, context);
+            }
             if (path === '/v2/settings' && (method === 'GET' || method === 'PATCH')) {
                 const settings =
                     method === 'PATCH' ? updateProfile(home, body, model) : profile(home);
@@ -303,7 +320,13 @@ export function companionRoutes({ home, model, listWorkers }: HostOptions): Gate
                 return await handleAttention(home, method, path, body);
             return undefined;
         } catch (error) {
-            if (error instanceof GatewayError && path.startsWith('/v2/studio/')) throw error;
+            if (
+                error instanceof GatewayError &&
+                (path.startsWith('/v2/studio/') ||
+                    path.startsWith('/v2/realtime/') ||
+                    path === '/v2/diagnostics')
+            )
+                throw error;
             if (error instanceof LedgerError)
                 throw new GatewayError(memoryErrorStatus(error), error.message);
             if (error instanceof z.ZodError)
@@ -323,16 +346,29 @@ export async function startCompanion(options: HostOptions) {
         throw new Error(
             'Stop Tars. Preview tars companion migrate, then run tars companion migrate --apply before starting the companion.'
         );
+    const diagnostics = new Diagnostics(home, () =>
+        logger.warn('Companion diagnostics could not be recorded.')
+    );
+    const realtime = new RealtimeSessions(
+        home,
+        (device) => (event, id, ms, seq) =>
+            diagnostics.record(device, id, 'engine', event, { ms, seq })
+    );
     const gateway = new GatewayServer({
         home,
+        diagnostics,
         port: network.port,
         allowedHosts: [new URL(network.origin).hostname],
-        onDeviceRevoked: (id) => cancelSpeechStreams(home, id),
+        onDeviceRevoked: (id) => {
+            realtime.stop(id);
+            cancelProfileUploads(id);
+            cancelSpeechStreams(home, id);
+        },
         oauthReturn: { origin: network.origin, finish: (url) => finishOAuthReturn(home, url) },
         maxAudioBytes: VOICE_INPUT_WAV_MAX_BYTES,
         log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
         run: companionTurn(options),
-        handle: companionRoutes(options),
+        handle: companionRoutes(options, { diagnostics, realtime }),
         onCommitted: (id, text, reply) => {
             const at = new Date().toISOString();
             recordDreamEvidence(home, {
@@ -357,8 +393,11 @@ export async function startCompanion(options: HostOptions) {
         .catch(() => logger.warn('Voice Studio could not resume. Check Voice & touch.'));
     return {
         async stop() {
+            realtime.stop();
+            cancelProfileUploads();
             cancelSpeechStreams(home);
             await gateway.stop();
+            diagnostics.close();
             await stopBrowser(home).catch(() => undefined);
             closeMemoryLedgers();
         }
