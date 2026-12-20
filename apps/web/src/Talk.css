@@ -1,0 +1,409 @@
+.chatTimeline,
+.dock.chatDock {
+    --gutter: clamp(12px, 3vw, 28px);
+    --measure: 760px;
+    --muted: #a1a1aa;
+}
+.hero .chatShortcut {
+    margin-top: 18px;
+    gap: 11px;
+    padding-inline: 15px;
+    flex-shrink: 0;
+}
+.chatShortcut svg:first-child,
+.chatHeading > svg,
+.chatFile > svg,
+.chatLatest svg {
+    color: var(--signal);
+}
+.chatTimeline {
+    min-height: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    background: linear-gradient(#060607b8, var(--paper));
+}
+.chatHeading,
+.chatContent,
+.dock.chatDock {
+    width: 100%;
+    max-width: calc(var(--measure) + 2 * var(--gutter));
+    margin-inline: auto;
+    padding-inline: var(--gutter);
+}
+.chatHeading {
+    height: 52px;
+    flex: none;
+    border-bottom: 1px solid #ffffff0e;
+}
+.chatHeading input,
+.chatComposer textarea {
+    border: 0;
+    background: transparent;
+    font: 450 16px/1.5 var(--display);
+    caret-color: var(--signal);
+    color: #f4f4f5;
+}
+.chatHeading input {
+    padding: 4px;
+}
+.chatHeading input::placeholder,
+.chatComposer textarea::placeholder {
+    color: #93939f;
+}
+.chatFeed {
+    position: relative;
+    min-height: 0;
+    flex: 1;
+}
+.chatScroll {
+    height: 100%;
+    overflow-y: auto;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+    outline-offset: -2px;
+}
+.chatContent {
+    padding-block: 12px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+.chatEmpty {
+    text-align: center;
+    padding-block: 10dvh;
+}
+.chatEmpty img {
+    width: 48px;
+}
+.chatEmpty h2 {
+    margin: 14px 0 6px;
+}
+.chatDay {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+}
+.chatDay::before,
+.chatDay::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--edge);
+}
+.chatOlder {
+    align-self: center;
+}
+.chatFeed .chatLatest {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    translate: -50%;
+    box-shadow: 0 3px 20px #000c;
+    background: #19191b;
+    border-color: #47474d;
+    border-radius: 20px;
+    white-space: nowrap;
+}
+.chatEntry {
+    min-width: 0;
+    font-size: 15.5px;
+    line-height: 1.62;
+    padding-inline: 4px;
+}
+.chatEntry.chatMine {
+    align-self: flex-end;
+    max-width: 94%;
+    padding: 5px 14px 12px;
+    background: linear-gradient(115deg, #1e160f, #181411);
+    border: 1px solid #422d1b;
+    border-radius: 15px 15px 3px 15px;
+}
+.chatText {
+    white-space: pre-wrap;
+    color: #fae7d9;
+}
+.chatEntry header {
+    min-height: 38px;
+    gap: 6px;
+    margin-right: -6px;
+    font-size: 14px;
+}
+.chatEntry header b {
+    color: #fafafa;
+    font-weight: 700;
+}
+.chatMine header b {
+    color: #ffc08a;
+}
+.chatEntry header img {
+    width: 20px;
+    height: 20px;
+}
+.chatEntry time {
+    white-space: nowrap;
+    font-size: 10px;
+    margin-left: 3px;
+}
+.chatEntry time,
+.chatEntry .icon,
+.chatComposer .icon:not(.primary) {
+    color: var(--muted);
+}
+.chatEntry .icon:hover,
+.chatComposer .icon:not(.primary):hover {
+    color: var(--signal);
+}
+.chatEntry .icon {
+    border-radius: 7px;
+    margin-left: -5px;
+}
+.chatEntry svg,
+.chatFile svg {
+    width: 16px;
+    height: 16px;
+}
+.chatCopy {
+    position: relative;
+}
+.chatCopy span {
+    position: absolute;
+}
+.chatCopy span:not(:empty) {
+    right: 0;
+    top: 100%;
+    background: #29292d;
+    color: white;
+    white-space: nowrap;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font: 11px var(--code);
+    z-index: 1;
+}
+.chatMarkdown :where(p, h1, h2, h3, h4, ul, ol, blockquote, hr, .chatCode, .chatTable) {
+    margin: 0 0 0.8em;
+}
+.chatMarkdown :last-child {
+    margin-bottom: 0;
+}
+.chatMarkdown :is(h1, h2, h3, h4) {
+    margin-bottom: 0.45em;
+    margin-top: 1em;
+    font-size: 1.1em;
+}
+.chatMarkdown :is(h1, h2) {
+    font-size: 1.3em;
+}
+.chatMarkdown > :first-child {
+    margin-top: 0;
+}
+.chatMarkdown a,
+.chatMarkdown li::marker {
+    color: #ffad68;
+    text-underline-offset: 3px;
+}
+.chatMarkdown :is(ul, ol) {
+    padding-left: 1.45em;
+}
+.chatMarkdown li + li {
+    margin-top: 0.3em;
+}
+.chatMarkdown li.task-list-item {
+    list-style: none;
+    margin-left: -1.45em;
+}
+.chatMarkdown blockquote {
+    border-left: 2px solid var(--signal);
+    padding-inline: 13px;
+    color: #c4c4ca;
+}
+.chatMarkdown hr {
+    border: 0;
+    border-top: 1px solid var(--edge);
+}
+.chatMarkdown code {
+    font: 0.86em/1.6 var(--code);
+    background: #222225;
+    border-radius: 4px;
+    padding: 1px 4px;
+    color: #ffd1a9;
+}
+.chatCode,
+.chatTable {
+    background: #101012;
+    border: 1px solid #2b2b2e;
+    border-radius: 10px;
+    position: relative;
+    font-size: 14px;
+}
+.chatCode pre,
+.chatTable {
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+}
+.chatCode pre {
+    margin: 0;
+    padding: 14px 48px 14px 14px;
+}
+.chatCode code {
+    font-size: 13px;
+    padding: 0;
+    background: transparent;
+    color: #e0e0e4;
+}
+.chatCode .chatCopy {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    background: #19191cec;
+}
+.chatTable table {
+    width: 100%;
+    border-collapse: collapse;
+}
+.chatTable th,
+.chatTable td {
+    padding: 7px 12px;
+    text-align: left;
+    overflow-wrap: normal;
+}
+.chatTable th {
+    background: #1d1d20;
+}
+.chatTable td {
+    border-top: 1px solid var(--edge);
+}
+.dock.chatDock {
+    max-height: 52dvh;
+    overflow: auto;
+    flex: none;
+}
+.chatDock > * {
+    flex-shrink: 0;
+}
+.chatDock .between .chip {
+    flex-shrink: 0;
+}
+.chatActivity {
+    font: 12px/1.55 var(--code);
+    color: var(--signal);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .chatActivity .dot,
+    .chatLive .dot {
+        animation: chatBlink 1s ease-in-out alternate infinite;
+    }
+    @keyframes chatBlink {
+        to {
+            opacity: 0.3;
+        }
+    }
+}
+.chatComposer {
+    background: linear-gradient(130deg, #161618, #101011);
+    border: 1px solid #353538;
+    border-radius: 16px;
+    padding: 10px 8px 8px;
+    box-shadow: 0 6px 26px #0005;
+    position: relative;
+}
+.chatComposer:focus-within {
+    border-color: #b66a32;
+    box-shadow: 0 0 0 2px #f9731612;
+}
+.chatComposer textarea {
+    display: block;
+    width: 100%;
+    resize: none;
+    padding: 2px 8px;
+    outline: none;
+    min-height: 28px;
+    max-height: min(23dvh, 180px);
+    margin-bottom: 7px;
+}
+.chatTools.flex {
+    gap: 3px;
+}
+.chatTools .icon {
+    border-radius: 10px;
+    min-width: 42px;
+    min-height: 42px;
+}
+#chatKeys {
+    display: none;
+    font: 10px/1.5 var(--code);
+    color: var(--muted);
+    margin-right: 12px;
+}
+.chatDrop {
+    position: absolute;
+    inset: 0;
+    border: 1px dashed var(--signal);
+    color: #ffba82;
+    border-radius: inherit;
+    background: #211408f2;
+    pointer-events: none;
+}
+.chatFiles.flex {
+    gap: 7px;
+    margin-top: 8px;
+}
+.chatComposer .chatFiles {
+    overflow-x: auto;
+    margin: 0 0 7px;
+    padding: 2px;
+}
+.chatFile.flex {
+    flex: none;
+    max-width: 100%;
+    border-radius: 8px;
+    border: 1px solid #38383b;
+    background: #1c1c1f;
+    font: 11px/1.4 var(--code);
+    padding: 7px 9px;
+    gap: 7px;
+}
+.chatComposer .chatFile {
+    padding: 0 0 0 9px;
+    max-width: min(100%, 240px);
+}
+.chatFile .icon {
+    border-radius: 8px;
+}
+@media (min-width: 700px) {
+    #chatKeys {
+        display: block;
+    }
+    .chatEntry.chatMine {
+        max-width: 84%;
+    }
+    .chatContent {
+        gap: 26px;
+    }
+}
+@media (max-height: 540px) {
+    .chatHeading {
+        height: 40px;
+    }
+    .dock.chatDock {
+        padding-block: 4px;
+        gap: 4px;
+    }
+    .chatComposer {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: flex-end;
+        padding: 4px;
+    }
+    .chatComposer textarea {
+        flex: 1;
+        min-width: 0;
+    }
+    .chatComposer .chatFiles,
+    .chatComposer .notice {
+        width: 100%;
+    }
+    #chatKeys {
+        display: none;
+    }
+}
