@@ -33,14 +33,15 @@ export class RealtimePcm {
     }
 }
 
-export function decodeRealtimePcm(pcm: string) {
+export function decodeRealtimePcm(pcm: string, samplesPerFrame = samples) {
     if (pcm === '') return;
-    if (typeof pcm !== 'string' || pcm.length !== 4 * Math.ceil((samples * 2) / 3))
+    if (typeof pcm !== 'string' || pcm.length !== 4 * Math.ceil((samplesPerFrame * 2) / 3))
         throw Error('Invalid frame size');
     const raw = atob(pcm);
-    if (raw.length !== samples * 2 || btoa(raw) !== pcm) throw Error('Invalid frame encoding');
-    const output = new Float32Array(samples);
-    for (let i = 0; i < samples; i++) {
+    if (raw.length !== samplesPerFrame * 2 || btoa(raw) !== pcm)
+        throw Error('Invalid frame encoding');
+    const output = new Float32Array(samplesPerFrame);
+    for (let i = 0; i < samplesPerFrame; i++) {
         const value = raw.charCodeAt(i * 2) | (raw.charCodeAt(i * 2 + 1) << 8);
         output[i] = (value >= 32768 ? value - 65536 : value) / 32768;
     }
