@@ -189,6 +189,21 @@ export function registerCompanion(program: Command) {
         .description('Show a one-time QR code and approve a new device')
         .action(pair);
     group
+        .command('logs')
+        .description('Show local Companion and Core events, newest first (no conversation content)')
+        .option('--trace <id>', 'Filter by session or turn ID')
+        .option('--limit <count>', 'Rows to return (1-50000)', '200')
+        .action(async (options: { trace?: string; limit: string }) => {
+            const limit = Number(options.limit);
+            if (!Number.isInteger(limit) || limit < 1 || limit > 50000)
+                throw Error('Limit must be 1-50000.');
+            const { readDiagnostics } = await import('../../gateway/diagnostics.js');
+            for (const row of readDiagnostics(getTarsHome(), options.trace, limit))
+                console.log(
+                    JSON.stringify(row, (_key, value) => (value === null ? undefined : value))
+                );
+        });
+    group
         .command('status')
         .description('List configuration and paired devices')
         .action(() => {

@@ -246,6 +246,7 @@ export class Supervisor extends EventEmitter {
             throw new Error(SUPERVISOR_BUSY_MESSAGE);
         }
         try {
+            if (!isPrivate) live?.trace?.('waiting');
             const reply = await this.withRunSlot('owner', signal, false, (run) =>
                 isPrivate
                     ? this.executePrivateTurn(text, run, instruction, voiceSuggestion, live)
@@ -339,6 +340,7 @@ export class Supervisor extends EventEmitter {
         const signal = run.controller.signal;
         const started = performance.now();
         let firstTextMs: number | undefined;
+        turn.live?.trace?.('acquired');
         const report = turn.live && companionOutput(turn.live, signal);
         if (turn.coreContext)
             turn.live?.update({
@@ -360,6 +362,7 @@ export class Supervisor extends EventEmitter {
         // Proactive compression check before run starts
         if (sessionIdToUse) {
             await this.performCompressionIfNeeded(sessionIdToUse, false, signal);
+            turn.live?.trace?.('context');
         }
 
         let toolCallCount = 0;
@@ -382,6 +385,11 @@ export class Supervisor extends EventEmitter {
                             await this.sessionManager.save(sessionIdToUse);
                         }
 
+                        if (event.type === 'tool_call' || event.type === 'tool_response')
+                            turn.live?.trace?.(
+                                event.type === 'tool_call' ? 'tool_start' : 'tool_end',
+                                event.toolName
+                            );
                         // Log all tool calls for observability
                         if (event.type === 'tool_call' && event.toolName) {
                             run.effectStarted = true;
@@ -446,8 +454,15 @@ export class Supervisor extends EventEmitter {
                         if (event.type === 'done' && event.usageStats) {
                             await this.sessionManager.updateUsage(event.usageStats);
                         }
-                        if (event.type === 'text' && event.role === 'assistant' && event.content)
-                            firstTextMs ??= Math.round(performance.now() - started);
+                        if (
+                            event.type === 'text' &&
+                            event.role === 'assistant' &&
+                            event.content &&
+                            firstTextMs === undefined
+                        ) {
+                            firstTextMs = Math.round(performance.now() - started);
+                            turn.live?.trace?.('first_text');
+                        }
                         if (
                             event.type === 'done' &&
                             event.usageStats &&
@@ -503,6 +518,7 @@ export class Supervisor extends EventEmitter {
                     sessionIdToUse
                 ) {
                     retryCount++;
+                    turn.live?.trace?.('retry');
                     logger.info(
                         `🔄 Context overflow detected (attempt ${retryCount}/${maxRetries}). Triggering compression and retry...`
                     );

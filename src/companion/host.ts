@@ -2,6 +2,7 @@ import { Worker } from '../workers/protocol.js';
 import { existsSync } from 'node:fs';
 import { resolveMemoryMode } from '../memory/ledger-bridge.js';
 import logger from '../utils/logger.js';
+import { Diagnostics } from '../gateway/diagnostics.js';
 import { join } from 'node:path';
 import { z } from 'zod';
 import {
@@ -100,6 +101,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
                 suggestion,
                 live
             );
+        live?.trace?.('direct');
         const action = await ownerAction(home, model, text, signal, effect);
         if (action) return action;
         const reminder = await directReminder(
@@ -147,6 +149,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
             effect?.committed();
             return created ? 'Saved to Memory.' : 'That’s already in Memory.';
         }
+        live?.trace?.('recall');
         live?.update({ activity: 'Checking memory' });
         const memories = openMemoryLedger(home)
             .recall(owner, text, { budget: 'voice' })
@@ -323,8 +326,13 @@ export async function startCompanion(options: HostOptions) {
         throw new Error(
             'Stop Tars. Preview tars companion migrate, then run tars companion migrate --apply before starting the companion.'
         );
+    const diagnostics = new Diagnostics(home, () =>
+        logger.warn('Companion diagnostics could not be recorded.')
+    );
+    const routes = companionRoutes(options);
     const gateway = new GatewayServer({
         home,
+        diagnostics,
         port: network.port,
         allowedHosts: [new URL(network.origin).hostname],
         onDeviceRevoked: (id) => cancelSpeechStreams(home, id),
@@ -332,7 +340,11 @@ export async function startCompanion(options: HostOptions) {
         maxAudioBytes: VOICE_INPUT_WAV_MAX_BYTES,
         log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
         run: companionTurn(options),
-        handle: companionRoutes(options),
+        handle: async (method, path, body, context) => {
+            if (path === '/v2/diagnostics')
+                return diagnostics.handle(context.deviceId, method, body);
+            return routes(method, path, body, context);
+        },
         onCommitted: (id, text, reply) => {
             const at = new Date().toISOString();
             recordDreamEvidence(home, {
@@ -359,6 +371,7 @@ export async function startCompanion(options: HostOptions) {
         async stop() {
             cancelSpeechStreams(home);
             await gateway.stop();
+            diagnostics.close();
             await stopBrowser(home).catch(() => undefined);
             closeMemoryLedgers();
         }

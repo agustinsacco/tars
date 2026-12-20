@@ -1,3 +1,4 @@
+import type { CoreStage } from './diagnostics.js';
 /** The user transcript is the turn text. A speech frontend may supply a separate advisory interpretation. */
 export interface VoiceHandoff {
     transcript: string;
@@ -23,6 +24,7 @@ export interface CoreMetrics {
 }
 
 export interface LiveTurn {
+    trace?: (stage: CoreStage, tool?: string) => void;
     complete?: (metrics: CoreMetrics) => void;
     attachments: Attachment[];
     /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */

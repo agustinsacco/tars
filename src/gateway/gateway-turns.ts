@@ -1,3 +1,4 @@
+import type { Diagnostics, CoreStage } from './diagnostics.js';
 import { isUtf8 } from 'node:buffer';
 import { hmacHex, sha256Hex } from './gateway-secrets.js';
 import type { GatewayStore, TurnState } from './gateway-store.js';
@@ -34,6 +35,7 @@ export const SHUTDOWN_NOTICE = 'Interrupted by a host shutdown. It was not retri
 type AbortCause = 'cancel' | 'revoked' | 'timeout' | 'shutdown';
 
 interface PendingTurn {
+    admitted: number;
     id: string;
     deviceId: string;
     isPrivate: boolean;
@@ -71,6 +73,7 @@ export interface TurnSubmission {
     attachments?: Attachment[];
 }
 export interface GatewayTurnsOptions {
+    diagnostics?: Diagnostics;
     timeoutMs?: number;
     privateRetentionMs?: number;
     onCommitted?: (id: string, text: string, reply: string) => void;
@@ -271,7 +274,12 @@ export class GatewayTurns {
             files: isPrivate ? undefined : attachments.map(({ name, mime }) => ({ name, mime }))
         });
         this.bufferedAttachmentBytes += attachmentBytes;
+        if (!isPrivate)
+            this.options.diagnostics?.record(deviceId, input.id, 'gateway', 'queued', {
+                count: this.queue.length
+            });
         this.live.set(input.id, {
+            admitted: performance.now(),
             id: input.id,
             deviceId,
             isPrivate,
@@ -391,8 +399,25 @@ export class GatewayTurns {
         return {
             attachments: live.attachments,
             ...(!live.isPrivate && {
+                trace: (stage: CoreStage, tool?: string) => {
+                    if (live.state === 'running' && !live.cause)
+                        this.options.diagnostics?.record(live.deviceId, live.id, 'core', stage, {
+                            ms: performance.now() - live.admitted,
+                            tool
+                        });
+                },
                 complete: (metrics: CoreMetrics) => {
-                    if (live.state === 'running' && !live.cause) live.metrics = metrics;
+                    if (live.state === 'running' && !live.cause) {
+                        live.metrics = metrics;
+                        this.options.diagnostics?.record(
+                            live.deviceId,
+                            live.id,
+                            'core',
+                            'usage',
+                            { ms: metrics.elapsedMs },
+                            metrics
+                        );
+                    }
                 }
             }),
             update: ({ delta, activity, reset }) => {
@@ -416,6 +441,10 @@ export class GatewayTurns {
             return;
         }
         live.state = 'running';
+        if (!live.isPrivate)
+            this.options.diagnostics?.record(live.deviceId, live.id, 'gateway', 'running', {
+                ms: performance.now() - live.admitted
+            });
         const controller = new AbortController();
         live.controller = controller;
         const timer = setTimeout(() => this.abort(live, 'timeout'), this.timeoutMs);
@@ -491,6 +520,14 @@ export class GatewayTurns {
         if (state === 'done' && live.metrics && !live.isPrivate && !live.cause && !this.stopped) {
             this.latest.set(live.deviceId, { id: live.id, metrics: live.metrics });
         }
+        if (!live.isPrivate)
+            this.options.diagnostics?.record(
+                live.deviceId,
+                live.id,
+                'gateway',
+                state === 'done' ? state : (live.cause ?? state),
+                { ms: performance.now() - live.admitted }
+            );
         live.state = state;
         live.result = text;
         if (!live.isPrivate || live.cause === 'revoked' || this.stopped) {
