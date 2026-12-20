@@ -31,6 +31,7 @@ export interface GatewayServerOptions {
     /** Tars home; gateway state lives in `<home>/data/gateway/`. */
     home: string;
     run: GatewayRun;
+    onCommitted?: (id: string, text: string, reply: string) => void;
     handle: GatewayHandle;
     /** Loopback TCP port. 0 picks a free port. */
     port?: number;
@@ -191,6 +192,7 @@ export class GatewayServer {
         this.store = new GatewayStore(gatewayDatabasePath(options.home), { now: this.now });
         this.turns = new GatewayTurns(this.store, options.run, {
             timeoutMs: options.turnTimeoutMs,
+            onCommitted: options.onCommitted,
             onError: (turnId, error, isPrivate) =>
                 this.log(
                     isPrivate

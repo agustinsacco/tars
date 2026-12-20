@@ -1,5 +1,6 @@
 import { bootstrap, wireMessageRouting } from './bootstrap.js';
 import logger from '../utils/logger.js';
+import { startCompanion } from '../companion/host.js';
 
 /**
  * Tars Main Entry Point (PM2 Background Mode)
@@ -23,6 +24,11 @@ async function main(): Promise<void> {
         wireMessageRouting(channelManager, supervisor, sessionManager, tarsEngine, config);
 
         // Start everything
+        const companion = await startCompanion({
+            home: config.homeDir,
+            model: config.piModel,
+            supervisor
+        });
         await channelManager.start();
         await workers
             .start()
@@ -37,7 +43,11 @@ async function main(): Promise<void> {
         logger.info('✨ Tars successfully initialized and running.');
 
         // Graceful shutdown
-        process.on('SIGINT', async () => {
+        let stopping = false;
+        const shutdown = async () => {
+            if (stopping) return;
+            stopping = true;
+            await companion?.stop();
             logger.info('🛑 Shutting down...');
             await workers.stop();
             await channelManager.stop();
@@ -46,7 +56,9 @@ async function main(): Promise<void> {
             cron.stop();
             await dashboard.stop();
             process.exit(0);
-        });
+        };
+        process.on('SIGINT', shutdown);
+        process.on('SIGTERM', shutdown);
     } catch (error: unknown) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         logger.error(`💥 Fatal error during startup: ${errorMsg}`);

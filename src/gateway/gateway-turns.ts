@@ -44,6 +44,7 @@ export interface TurnSubmission {
 export interface GatewayTurnsOptions {
     timeoutMs?: number;
     privateRetentionMs?: number;
+    onCommitted?: (id: string, text: string, reply: string) => void;
     /** Receives run failures. For private turns, do not record anything derived from the text. */
     onError?: (turnId: string, error: unknown, isPrivate: boolean) => void;
 }
@@ -246,6 +247,8 @@ export class GatewayTurns {
     private finish(live: LiveTurn, state: Exclude<TurnState, 'queued' | 'running'>, text: string) {
         try {
             this.store.updateTurn(live.id, state, text);
+            if (state === 'done' && !live.isPrivate)
+                this.options.onCommitted?.(live.id, live.text, text);
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.
             this.options.onError?.(live.id, error, live.isPrivate);

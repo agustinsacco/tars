@@ -140,5 +140,8 @@
         "minimatch@>=7 <11": "11.0.13",
         "cross-spawn@^7": "7.1.2",
         "ws@^8": "8.23.2"
+    },
+    "optionalDependencies": {
+        "playwright": "1.66.1"
     }
 }
