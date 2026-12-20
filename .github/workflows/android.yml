@@ -9,7 +9,7 @@ on:
     workflow_dispatch:
         inputs:
             release:
-                description: 'Sign a production APK (main only, requires protected environment approval)'
+                description: 'Sign a production APK manually (protected main only)'
                 type: boolean
                 default: false
             notes:
@@ -56,7 +56,7 @@ jobs:
                   "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging android/app/build/outputs/apk/release/app-release-unsigned.apk \
                     | grep -F "package: name='$package' versionCode='$TARS_BUILD_NUMBER' "
             - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-              if: ${{ inputs.release }}
+              if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
               with:
                   name: unsigned-release
                   path: apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
@@ -68,7 +68,8 @@ jobs:
         outputs:
             signer: ${{ steps.identity.outputs.signer }}
         needs: build
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main' }}
+        # PRs only build. Never release from a tag, unprotected ref or preview dispatch.
+        if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
         environment: android-release
         runs-on: ubuntu-latest
         timeout-minutes: 10
@@ -78,6 +79,7 @@ jobs:
               with:
                   name: unsigned-release
             - name: Check release notes
+              if: github.event_name == 'workflow_dispatch'
               env:
                   NOTES: ${{ inputs.notes }}
               run: |
@@ -131,11 +133,11 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
                   SIGNER: ${{ needs.sign.outputs.signer }}
-                  NOTES: ${{ inputs.notes }}
+                  NOTES: ${{ github.event_name == 'push' && format('Automatic Android update from protected main. See {0}/{1}/commit/{2}', github.server_url, github.repository, github.sha) || inputs.notes }}
               run: |
                   set -euo pipefail
                   if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
-                    echo "::error::main changed during approval. Dispatch Android APK again from main."
+                    echo "::error::main changed during the build. Dispatch Android APK again from main."
                     exit 1
                   fi
                   sha256sum -c tars.apk.sha256
