@@ -416,6 +416,7 @@ test('mobile native auth, real worklet capture, editable dictation, speech and b
     await button(page, 'Finish speaking').last().click();
     await expect(page.getByText('Listening', { exact: true })).toBeVisible();
     expect(writes.at(-1)?.body.text).toBe('Voice question');
+    expect(writes.at(-1)?.body.voice).toEqual({ transcript: 'Voice question', instructions: '' });
     await button(page, 'End voice').click();
     const bridge = await page.evaluate(() => (window as any).bridge);
     await expect(page.locator('link[rel=manifest]')).toHaveCount(0);

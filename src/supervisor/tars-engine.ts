@@ -1036,7 +1036,38 @@ export class TarsEngine extends EventEmitter {
             // Agent.abort() only reaches an active prompt, so a cancellation
             // during setup must stop the turn before it starts.
             if (signal?.aborted) throw new RunCancelledError();
-            await agent.prompt(promptText, promptImages);
+            if (core?.read) {
+                // The host, not the model or the speech adapter, selected this narrow read.
+                // Use real paired Pi messages so providers can answer in a single generation.
+                const { name, args } = core.read;
+                const reader = tools.find((tool) => tool.name === name);
+                if (!reader) throw new Error('Read unavailable.');
+                const id = 'read_' + randomUUID().replaceAll('-', '').slice(0, 16);
+                const timestamp = Date.now();
+                await onEvent({ type: 'tool_call', toolName: name, callId: id, sessionId: sid });
+                signal?.throwIfAborted();
+                const result = await reader.execute(id, args, signal);
+                signal?.throwIfAborted();
+                await onEvent({ type: 'tool_response', toolName: id, sessionId: sid });
+                const note = tarsAssistantNote(model, '');
+                if (note.role !== 'assistant') throw new Error('Missing assistant context.');
+                await agent.prompt([
+                    { role: 'user', content: promptText, timestamp },
+                    {
+                        ...note,
+                        stopReason: 'toolUse',
+                        content: [{ type: 'toolCall', id, name, arguments: args }]
+                    },
+                    {
+                        role: 'toolResult',
+                        toolCallId: id,
+                        toolName: name,
+                        content: result.content,
+                        isError: false,
+                        timestamp: Date.now()
+                    }
+                ]);
+            } else await agent.prompt(promptText, promptImages);
             const turnMessages = agent.state.messages.slice(startIndex);
 
             if (signal?.aborted) {

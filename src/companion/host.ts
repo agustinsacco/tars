@@ -33,7 +33,7 @@ import { handleSpeechStream, cancelSpeechStreams } from '../voice/stream.js';
 import { VoiceStudio } from '../voice/studio.js';
 import { handleVoiceManagement } from '../voice/management.js';
 import { finishOAuthReturn, handleAccountManagement } from '../connectors/management.js';
-import { coreTools } from './core-tools.js';
+import { coreTools, initialCoreRead } from './core-tools.js';
 import { ownerAction } from './owner-actions.js';
 import { directReminder } from './reminders.js';
 import { listener, profile, updateProfile, conversationStyle } from './preferences.js';
@@ -154,6 +154,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
         signal.throwIfAborted();
         const context = {
             mode: voice ? ('voice' as const) : ('text' as const),
+            read: initialCoreRead(text, !!listWorkers),
             memories: DLPService.scrub(JSON.stringify(memories)).slice(0, 4000)
         };
         return supervisor.runCompanion(

@@ -4,6 +4,11 @@ import type { Context, Message, TextContent } from '@earendil-works/pi-ai';
 export interface CoreContext {
     mode: 'text' | 'voice';
     memories: string;
+    /** Deterministic read chosen by the host from the transcript, never by a voice hint. */
+    read?:
+        | { name: 'upcoming_calendar'; args: { days: number } }
+        | { name: 'read_mail_headers'; args: { fromAddress: string } }
+        | { name: 'list_workers' | 'list_skills'; args: Record<string, never> };
 }
 
 // Rebuild ordinary messages from their timestamp and mode so the previous

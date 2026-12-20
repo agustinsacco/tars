@@ -174,6 +174,8 @@ describe('coreTools', () => {
     it.each([
         ['address not in the owner text', 'show my emails from boss@example.com', 'x@example.com'],
         ['no mail intent', 'call boss@example.com tomorrow', 'boss@example.com'],
+        ['negative request', 'Do not read mail from boss@example.com', 'boss@example.com'],
+        ['draft request', 'Draft an email to boss@example.com', 'boss@example.com'],
         ['no owner text', undefined, 'boss@example.com']
     ])(
         'read_mail_headers refuses without explicit owner authority: %s',

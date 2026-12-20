@@ -72,6 +72,8 @@ on a shared computer or when another service on that host is untrusted. Closing 
 
 ## Continue a conversation
 
+Voice and text use one TARS Core session. Ask “What meetings do I have tomorrow?” or “Which background workers are running?” to request a verified read. The voice screen shows activity while Core works. Only the final answer is spoken. **Settings → Activity** shows tool counts, time to first text and reported cache reuse for your last personal Core response. Private turns and uploaded files cannot call tools.
+
 Open **Conversation** to see the same owner timeline on your paired devices. Search for a phrase,
 load older messages or return to Talk. Tars can summarize older model context without resetting
 the transcript. During a turn, watch the reply appear or choose **Cancel work**. Reopening checks
