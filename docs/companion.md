@@ -14,7 +14,20 @@ The companion is part of the existing supervisor. It is off until you configure 
 
 The default web session lasts for one tab. On a personal HTTPS device you can opt into 30 days of access. This uses a host-only, Secure, HttpOnly cookie. Cookies span HTTPS ports: use a separate hostname if any service on the same hostname is untrusted. Closing a tab is not revocation. If you forget a browser while offline, also revoke it on the host. Android uses Keystore and a pinned network broker. The trusted host supplies the UI. Do not install untrusted scripts or extensions on this origin. Neither the loopback listener nor a device token protects the host from a hostile process running as the host user.
 
-## Speech and accounts
+## Companion and Core diagnostics
+
+Open **Settings → Activity → Diagnostics** in personal mode. Refresh to see this device’s last 300 events. Filter by stage, tool or ID. Select a trace to see up to 500 recent events for that session or turn. Select the linked Core ID on a delegation to see its queue, tool and generation events. Rate a completed reply or session from 1 to 5. Ratings are subjective reports, not automated judgments.
+
+The host operator can inspect all paired devices locally, newest first:
+
+```sh
+tars companion logs --limit 100
+tars companion logs --trace <id> --limit 50000
+```
+
+Gateway and Core stage times are cumulative from admission. Subtract `waiting` from `acquired` for supervisor queue time. The `usage` row measures execution inside the supervisor. `firstTextMs` refers to the first text delta, not the final answer. Cache counts come from the provider, not an estimate. Engine `frame` rows time the local request and response, not the phone network or speaker. The displayed p95 covers the displayed sample, not the entire device lifetime. Device events are untrusted observations, never task receipts.
+
+TARS stores numeric measurements, allowlisted labels, random trace IDs and a device hash in `data/gateway/diagnostics.sqlite`. Reads are limited to seven days. Startup and each hundred inserts prune old samples; the store targets 50,000 recent events. There is no remote reporting. The trace excludes private turns, prompt text, captions, tool inputs and outputs, credentials, audio and hidden reasoning. Ordinary conversation history and explicitly saved voice clips are separate. Use operator logs only on the host.
 
 ## One conversation
 
@@ -43,6 +56,14 @@ Speech and typed messages share one owner conversation. The conversational front
 The assistant uses the host's selected chat model. Change it locally with `tars model`. A subscription is not a guarantee that an account supports a model. Run `tars connect setup google` or `tars connect setup microsoft` on the host for the one-time OAuth registration instructions. Use **Accounts & tools** on the paired device to [connect an account and manage grants](../src/connectors/README.md). The provider redirects to the configured private origin at `/oauth-return`. Do not log callback query strings at your proxy. Calendar access is read-only. To request recent mailbox headers, use “Show mail from sender@example.com”. Tars does not send mail from this view. The [isolated browser](../src/browser/README.md) requires a separate OS user. It is disabled by default.
 
 Private turns have no tools or durable chat text. They still send the prompt to the configured model and leave a receipt for retry detection. Deleting a memory is **not** deletion of the original messages, the source files, the provider's records, or old backups. Review those separately. A calendar item with a legacy monitor script needs manual review before it can run.
+
+### Realtime Lab (experimental)
+
+Use **Settings → Haru voice** to choose a tone and accent. Or say “Set your voice style to calm and British.” The change applies at the next Lab start. A style hint does not guarantee the accent. You can supply a clear 3–30 second voice reference you have permission to use and the exact spoken words. This saves a private local clip and transcript. There is space for eight different clips. Switching or disabling a clip retains the file. The Lab does not replace the Talk voice.
+
+Open **Settings → Realtime Lab** in personal mode. The [host runtime](../services/voice/README.md#haru-realtime-lab) must be ready. Start audio explicitly. Haru conversations are unverified and temporary. Haru has no tools, personal memory or access to Core responses. It can say incorrect things. Do not treat its speech as confirmation. Each session has one device and lasts up to 25 minutes. A network interruption or backgrounding stops audio. Do not expect it to reconnect automatically.
+
+The phone sends one 133 ms frame at a time through the authenticated gateway. Whisper separately transcribes eligible mic segments after a pause. Overlap with playback is skipped. Mute the Lab voice and repeat if needed. Review the transcript before **Confirm & send to Core**. You can talk while Core runs. Only confirmed turns go to the owner conversation. The Lab uses the existing Core tools and queue, not an independent web researcher. Only one confirmed request can be pending in this panel. **Read Core reply aloud** uses regular speech synthesis and pauses Lab input. **Stop audio** does not cancel Core. Use **Cancel Core work** separately.
 
 ## Existing installation: migration and rollback
 

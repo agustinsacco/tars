@@ -115,6 +115,10 @@ devices. Restart the host speech service after an upgrade. Voice Studio lets you
 and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
 different with other text or a different runtime.
 
+**Realtime Lab** is experimental. It uses a separate local Haru runtime, not the normal Talk voice. Open **Settings → Haru voice** to change the tone, accent or authorized reference for your next session. Haru can speak while listening, but it cannot verify facts or take actions. Review a microphone transcript and confirm before sending it to Core. Use **Read Core reply aloud** for the actual reply. See the [runtime requirements](https://github.com/agustinsacco/tars/tree/main/services/voice#haru-realtime-lab).
+
+Open **Settings → Activity → Diagnostics** for this device’s recent trace events. Select a session or turn to inspect timing and rate a reply. Use `tars companion logs` on the host for content-free traces across devices. Private turns are excluded.
+
 Check **Settings → Activity** after a personal voice turn. Timings start at submission and end
 when playback starts. They include the network but exclude the initial pause and speaker delay.
 
