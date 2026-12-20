@@ -1,8 +1,17 @@
 import { useRef, useState } from 'react';
-import { native, useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
+import {
+    mobile,
+    native,
+    useConnection,
+    useSnapshot,
+    useWrite,
+    type Device,
+    type Settings
+} from './api';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
-import { VoiceStudio } from './VoiceStudio';
+import { useRealtimeStatus } from './RealtimeLab';
+import { useCoreVoice } from './VoiceStudio';
 import { VoiceManager } from './VoiceManager';
 import { AccountManager } from './AccountManager';
 import type { AudioPrefs, Mode } from './voice';
@@ -10,8 +19,9 @@ import type { AudioPrefs, Mode } from './voice';
 export const sections = {
     persona: 'How I respond',
     sound: 'Voice & touch',
-    realtime: 'Realtime Lab',
-    haru: 'Haru voice',
+    haru: 'Realtime voice',
+    studio: 'Core voice',
+    speech: 'Speech service',
     pulse: 'Pulse & delivery',
     models: 'Models & plans',
     memory: 'Memory',
@@ -52,25 +62,13 @@ export function SettingsView({
                 <Row
                     icon="mic"
                     title={sections.sound}
-                    detail="Tap to talk"
+                    detail={
+                        privateMode
+                            ? 'Classic voice & device controls'
+                            : 'Voice identity, device & diagnostics'
+                    }
                     onClick={() => open('sound')}
                 />
-                {!privateMode && (
-                    <Row
-                        icon="wave"
-                        title={sections.realtime}
-                        detail="Experimental · Live conversation"
-                        onClick={() => open('realtime')}
-                    />
-                )}
-                {!privateMode && (
-                    <Row
-                        icon="mic"
-                        title={sections.haru}
-                        detail="Tone, accent and reference clip"
-                        onClick={() => open('haru')}
-                    />
-                )}
                 <Row
                     icon="pulse"
                     title={sections.pulse}
@@ -129,6 +127,20 @@ export function SettingsView({
                     onClick={() => open('activity')}
                 />
             </div>
+            {mobile && '__tarsDuplex' in window && !!window.__tarsDuplex && (
+                <div className="cell">
+                    <Row
+                        icon="shield"
+                        title="Screenshot settings"
+                        detail="Allowing screenshots can expose private messages and account details to other apps."
+                        onClick={() =>
+                            window.ReactNativeWebView?.postMessage(
+                                JSON.stringify({ type: 'screenshots' })
+                            )
+                        }
+                    />
+                </div>
+            )}
             {window.__TARS_UPDATES__ && (
                 <button className="soft" onClick={() => native({ type: 'updates' })}>
                     Check for Android updates
@@ -242,21 +254,136 @@ export function Sound({
     prefs,
     change,
     begin,
-    busy
+    busy,
+    open,
+    privateMode
 }: {
     prefs: AudioPrefs;
     change: (prefs: AudioPrefs) => void;
     begin: (mode: Mode, file?: File) => void;
     busy: boolean;
+    open: (section: Section) => void;
+    privateMode: boolean;
 }) {
     const { online } = useConnection(),
         file = useRef<HTMLInputElement>(null);
+    const { profile, ready, reason } = useRealtimeStatus(!privateMode);
+    const coreVoice = useCoreVoice();
+    return (
+        <>
+            <div className="eyebrow">Voice identity · All devices</div>
+            <div className="cell">
+                {!privateMode && (
+                    <Row
+                        icon="wave"
+                        title={sections.haru}
+                        signal={ready}
+                        detail={
+                            ready
+                                ? `Haru · ${profile?.style || 'Default style'} · ${profile?.reference ? 'Reference clip' : 'No clip'}`
+                                : `Haru · ${reason}`
+                        }
+                        onClick={() => open('haru')}
+                    />
+                )}
+                <Row
+                    icon="mic"
+                    title={sections.studio}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}Classic & read-aloud replies`}
+                    onClick={() => open('studio')}
+                />
+            </div>
+            <div className="eyebrow label">This device · Classic</div>
+            <div className="cell">
+                <Row
+                    icon="wave"
+                    title="Try Classic"
+                    detail="Hands-free · Pausing sends speech to Core"
+                    signal
+                    disabled={busy || !online}
+                    onClick={() => begin('dialogue')}
+                />
+                <Row
+                    icon="talk"
+                    title="Interrupt by speaking"
+                    detail="Mic on during replies · Tap to interrupt always works"
+                    checked={prefs.barge}
+                    onClick={() => change({ ...prefs, barge: !prefs.barge })}
+                />
+                {mobile && (
+                    <Row
+                        icon="pulse"
+                        title="Haptic cues"
+                        detail="On supported Android devices"
+                        checked={prefs.haptic}
+                        onClick={() => change({ ...prefs, haptic: !prefs.haptic })}
+                    />
+                )}
+            </div>
+            <Select
+                label="Speaking speed"
+                options={['0.9×', '1.0×', '1.15×']}
+                value={prefs.speed}
+                onChange={(speed) => change({ ...prefs, speed })}
+            />
+            <div className="eyebrow label">Audio checks · Local only</div>
+            <div className="cell">
+                <Row
+                    icon="mic"
+                    title="Test mic"
+                    detail="Up to 30 seconds · No upload"
+                    disabled={!online}
+                    onClick={() => begin('mic test')}
+                />
+                <Row
+                    icon="wave"
+                    title="Local clip"
+                    detail="Up to 45 seconds · 10 MB"
+                    disabled={!online}
+                    onClick={() => file.current?.click()}
+                />
+            </div>
+            <input
+                ref={file}
+                hidden
+                type="file"
+                accept="audio/*"
+                onChange={(e) => {
+                    const clip = e.target.files?.[0];
+                    if (clip) begin('local clip', clip);
+                }}
+            />
+            <div className="eyebrow label">Host controls</div>
+            <div className="cell">
+                <Row
+                    icon="host"
+                    title={sections.speech}
+                    detail="Recognition language, setup & service controls"
+                    onClick={() => open('speech')}
+                />
+                {!privateMode && (
+                    <Row
+                        icon="pulse"
+                        title={sections.diagnostics}
+                        detail="Timings and ratings · No audio or words"
+                        onClick={() => open('diagnostics')}
+                    />
+                )}
+            </div>
+            <p>
+                Talk and dictation send audio to your host. Leaving Talk stops capture. Wake
+                detection is off.
+            </p>
+        </>
+    );
+}
+export function Speech() {
+    const { online } = useConnection();
     const settings = useSnapshot('settings'),
         recognition = useWrite('settings');
     const languages = { auto: 'Detect automatically', en: 'English', es: 'Spanish' };
     return (
         <>
-            <VoiceStudio />
             <VoiceManager />
             <div className="eyebrow">Listening · All devices</div>
             <fieldset
@@ -284,68 +411,6 @@ export function Sound({
                 </p>
                 <Problem error={recognition.error} />
             </fieldset>
-            <div className="eyebrow">This device</div>
-            <div className="cell">
-                <Row
-                    icon="wave"
-                    title="Try the voice"
-                    detail="Tap once to keep talking · End voice to stop"
-                    signal
-                    disabled={busy || !online}
-                    onClick={() => begin('dialogue')}
-                />
-                <Row
-                    icon="talk"
-                    title="Interrupt by speaking"
-                    detail="Mic on during replies · Tap to interrupt always works"
-                    checked={prefs.barge}
-                    onClick={() => change({ ...prefs, barge: !prefs.barge })}
-                />
-                <Row
-                    icon="pulse"
-                    title="Haptic cues"
-                    detail="On supported Android devices"
-                    checked={prefs.haptic}
-                    onClick={() => change({ ...prefs, haptic: !prefs.haptic })}
-                />
-            </div>
-            <Select
-                label="Speaking speed"
-                options={['0.9×', '1.0×', '1.15×']}
-                value={prefs.speed}
-                onChange={(speed) => change({ ...prefs, speed })}
-            />
-            <div className="eyebrow label">Voice lab · Local only</div>
-            <div className="cell">
-                <Row
-                    icon="mic"
-                    title="Test mic"
-                    detail="Up to 30 seconds · No upload"
-                    disabled={!online}
-                    onClick={() => begin('mic test')}
-                />
-                <Row
-                    icon="wave"
-                    title="Local clip"
-                    detail="Up to 45 seconds · 10 MB"
-                    disabled={!online}
-                    onClick={() => file.current?.click()}
-                />
-            </div>
-            <input
-                ref={file}
-                hidden
-                type="file"
-                accept="audio/*"
-                onChange={(e) => {
-                    const clip = e.target.files?.[0];
-                    if (clip) begin('local clip', clip);
-                }}
-            />
-            <p>
-                Voice and dictation send audio to your host. Leaving this screen ends capture. Wake
-                detection is off.
-            </p>
         </>
     );
 }

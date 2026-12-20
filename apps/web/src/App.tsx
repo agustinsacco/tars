@@ -7,6 +7,7 @@ import {
     Preferences,
     SettingsView,
     Sound,
+    Speech,
     sections,
     type Section
 } from './Settings';
@@ -16,7 +17,8 @@ import { Inbox, Memories, Review, isOpen } from './Review';
 import { useSpeechTiming } from './speech-timing';
 import { Talk } from './Talk';
 import { Diagnostics } from './Diagnostics';
-import { RealtimeLab } from './RealtimeLab';
+import { useRealtimeCore } from './RealtimeLab';
+import { VoiceStudio } from './VoiceStudio';
 import { RealtimeProfile } from './RealtimeProfile';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
@@ -49,6 +51,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
     const [privateMode, setPrivate] = useState(false),
         [showChat, setShowChat] = useState(workspace.chat || !!workspace.pending),
         [panel, setPanel] = useState<Section | Item>();
+    const [classic, setClassic] = useState(false);
+    const core = useRealtimeCore(!privateMode);
     const chat = useConversation(privateMode, prefs, () => setShowChat(true), workspace);
     useEffect(() => {
         if (privateMode) return;
@@ -238,7 +242,20 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     </>
                 );
             case 'sound':
-                return <Sound prefs={prefs} change={changePrefs} begin={begin} busy={!!chat.id} />;
+                return (
+                    <Sound
+                        prefs={prefs}
+                        change={changePrefs}
+                        begin={begin}
+                        busy={!!chat.id}
+                        open={open}
+                        privateMode={privateMode}
+                    />
+                );
+            case 'speech':
+                return <Speech />;
+            case 'studio':
+                return <VoiceStudio />;
             case 'memory':
                 return <Memories />;
             case 'browser':
@@ -257,6 +274,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                                 disabled={!!chat.id}
                                 onClick={() => {
                                     chat.switchScope();
+                                    if (!core.pending) core.clear();
                                     setPrivate(!privateMode);
                                     setShowChat(
                                         privateMode && readWorkspace(deviceId, trusted).chat
@@ -277,8 +295,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 );
             case 'haru':
                 return privateMode ? null : <RealtimeProfile api={api} online={online} />;
-            case 'realtime':
-                return privateMode ? null : <RealtimeLab api={api} />;
             case 'diagnostics':
                 return privateMode ? null : <Diagnostics />;
             case 'activity':
@@ -288,7 +304,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         <pre className="tui">
                             {chat.id
                                 ? chat.status.data?.activity || chat.state
-                                : 'No active turn on this device.'}
+                                : !privateMode && core.pending
+                                  ? core.turn.data?.activity ||
+                                    (core.turn.error
+                                        ? 'Core status unknown'
+                                        : 'Checking realtime request')
+                                  : 'No active turn on this device.'}
                         </pre>
                         <div className="cell">
                             <Row
@@ -484,7 +505,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 )}
                 {tab === 'talk' ? (
                     <Talk
+                        key={privateMode ? 'private' : 'personal'}
                         chat={chat}
+                        core={core}
+                        panelOpen={!!panel}
+                        classic={classic}
+                        setClassic={setClassic}
+                        openHome={() => setShowChat(false)}
                         openChat={() => setShowChat(true)}
                         showChat={showChat}
                         name={name}
@@ -569,6 +596,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     close={close}
                     title={typeof panel === 'string' ? sections[panel] : panel.title}
                 >
+                    {(panel === 'studio' || panel === 'speech' || panel === 'haru') && (
+                        <button className="chip" onClick={() => open('sound')}>
+                            <Icon name="back" /> Voice &amp; touch
+                        </button>
+                    )}
                     {typeof panel === 'string' ? (
                         content(panel)
                     ) : (

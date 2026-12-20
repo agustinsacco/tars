@@ -100,6 +100,7 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
         if (path === 'pair/claim') return json(claims++ ? session : { pending: true });
         if (mode === 'mobile' ? !!auth : auth !== `Bearer ${session.token}`)
             errors.push(`Wrong auth: ${path}`);
+        if (path === 'realtime/status') return json({ available: false });
         if (path === 'studio/status') return route.fulfill({ status: 404, json: {} });
         if (path === 'voice/transcribe') {
             const bytes = request.postDataBuffer()!;
@@ -694,7 +695,7 @@ test('native audio focus interruption releases capture, stops playback and fence
     await button(page, 'Settings').click();
     await page.getByText('Voice & touch').click();
     await page.getByText('Interrupt by speaking').click();
-    await page.getByText('Try the voice').click();
+    await page.getByText('Try Classic').click();
     await expect(page.getByText('Listening', { exact: true })).toBeVisible();
     await page.waitForTimeout(500);
     await button(page, 'Finish speaking').last().click();
@@ -972,4 +973,18 @@ test('a revoked session at stream startup closes the mic without fallback', asyn
     expect(await tracks(page)).toEqual(['ended']);
     expect(speech.chunks).toEqual([]);
     expect(errors).toEqual([]);
+});
+
+test('only a supported mobile shell exposes screenshot settings with a privacy warning', async ({
+    page
+}) => {
+    await page.addInitScript(() => Object.assign(window, { __tarsDuplex: {} }));
+    await boot(page, 'mobile');
+    await button(page, 'Settings').click();
+    const option = page.getByRole('button', { name: /Screenshot settings/ });
+    await expect(option).toContainText('expose private messages');
+    await option.click();
+    expect(await page.evaluate(() => (window as any).bridge)).toContainEqual({
+        type: 'screenshots'
+    });
 });
