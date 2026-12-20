@@ -1,4 +1,4 @@
-/* global URL, EventTarget, Request, Response, DOMException, btoa, atob, setImmediate, Buffer, AbortController, Event */
+/* global URL, EventTarget, Request, Response, DOMException, btoa, atob, setImmediate, Buffer, AbortController, Event, CustomEvent */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -35,6 +35,7 @@ function page(capture = null) {
         URL,
         Response,
         DOMException,
+        CustomEvent,
         btoa,
         atob
     });
@@ -183,4 +184,156 @@ test('hiding the document stops playback and rejects capture even across an imme
     await record();
     window.dispatchEvent(new Event('pagehide'));
     assert.deepEqual({ captures, stopped, paused }, { captures: 3, stopped: 3, paused: 2 });
+});
+
+function duplexPage() {
+    const context = page();
+    const events = [];
+    // Details are created in the page realm; compare plain copies.
+    context.window.addEventListener('tars:duplex', (event) =>
+        events.push(JSON.parse(JSON.stringify(event.detail)))
+    );
+    const native = (event) => context.reply(event);
+    const commands = () => context.messages.filter((message) => message.type === 'duplex');
+    return { ...context, events, native, commands, duplex: context.window.__tarsDuplex };
+}
+
+test('exposes one frozen duplex bridge whose socket events follow the native socket', () => {
+    const { window, events, native, commands, duplex } = duplexPage();
+    assert.deepEqual(Object.keys(duplex).sort(), [
+        'close',
+        'flush',
+        'open',
+        'play',
+        'send',
+        'startAudio',
+        'stopAudio'
+    ]);
+    assert.ok(Object.isFrozen(duplex));
+    assert.throws(() => {
+        window.__tarsDuplex = null;
+    }, TypeError);
+    assert.equal(window.__tarsDuplex, duplex);
+    duplex.send('{"id":"early"}');
+    duplex.open();
+    duplex.send('{"id":"before-open"}');
+    native({ duplex: 'message', socket: 1, text: 'early' });
+    native({ duplex: 'open', socket: 1 });
+    const ticket = JSON.stringify({ id: 'session', ticket: 'abc' });
+    duplex.send(ticket);
+    native({ duplex: 'message', socket: 1, text: '{"ready":true}' });
+    native({ duplex: 'message', socket: 1, text: { not: 'text' } });
+    native({ duplex: 'close', socket: 1 });
+    native({ duplex: 'message', socket: 1, text: 'late' });
+    duplex.send('{"seq":0}');
+    assert.deepEqual(commands(), [
+        { type: 'duplex', op: 'open', socket: 1 },
+        { type: 'duplex', op: 'send', socket: 1, text: ticket }
+    ]);
+    assert.deepEqual(events, [
+        { type: 'open' },
+        { type: 'message', text: '{"ready":true}' },
+        { type: 'close' }
+    ]);
+});
+
+test('closing or replacing a socket silences every later event from it', () => {
+    const { events, native, commands, duplex } = duplexPage();
+    duplex.open();
+    native({ duplex: 'open', socket: 1 });
+    duplex.open();
+    native({ duplex: 'message', socket: 1, text: 'stale' });
+    native({ duplex: 'close', socket: 1 });
+    native({ duplex: 'open', socket: 2 });
+    duplex.close();
+    duplex.close();
+    native({ duplex: 'message', socket: 2, text: 'after close' });
+    native({ duplex: 'close', socket: 2 });
+    assert.deepEqual(
+        commands().map(({ op, socket }) => [op, socket]),
+        [
+            ['open', 1],
+            ['close', 1],
+            ['open', 2],
+            ['close', 2]
+        ]
+    );
+    assert.deepEqual(events, [{ type: 'open' }, { type: 'open' }]);
+});
+
+test('native audio starts only on request and fences frames after stopAudio', () => {
+    const { events, native, commands, duplex } = duplexPage();
+    const frame = Buffer.alloc(960).toString('base64');
+    duplex.play(frame);
+    duplex.startAudio();
+    duplex.startAudio();
+    duplex.play(frame);
+    native({ duplex: 'pcm', capture: 1, text: frame });
+    native({ duplex: 'audioReady', capture: 1, text: 'aec' });
+    native({ duplex: 'pcm', capture: 1, text: frame });
+    duplex.play(frame);
+    duplex.flush();
+    duplex.stopAudio();
+    native({ duplex: 'pcm', capture: 1, text: frame });
+    native({ duplex: 'audioError', capture: 1, text: 'unavailable' });
+    duplex.play(frame);
+    duplex.startAudio();
+    native({ duplex: 'audioError', capture: 2, text: 'permission' });
+    native({ duplex: 'audioReady', capture: 2 });
+    assert.deepEqual(
+        commands().map(({ op, capture }) => [op, capture]),
+        [
+            ['startAudio', 1],
+            ['play', 1],
+            ['flush', 1],
+            ['stopAudio', 1],
+            ['startAudio', 2]
+        ]
+    );
+    assert.equal(commands()[1].pcm, frame);
+    assert.deepEqual(events, [
+        { type: 'audioReady', text: 'aec' },
+        { type: 'pcm', text: frame },
+        { type: 'audioError', text: 'permission' }
+    ]);
+});
+
+test('an interrupt closes the socket and microphone once and never restarts capture', () => {
+    const { window, document, events, native, commands, duplex } = duplexPage();
+    duplex.open();
+    native({ duplex: 'open', socket: 1 });
+    duplex.startAudio();
+    native({ duplex: 'audioReady', capture: 1 });
+    window.dispatchEvent(new Event('tars:interrupt'));
+    document.hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    native({ duplex: 'pcm', capture: 1, text: 'AAAA' });
+    native({ duplex: 'message', socket: 1, text: 'late' });
+    native({ duplex: 'close', socket: 1 });
+    assert.deepEqual(
+        commands().map(({ op }) => op),
+        ['open', 'startAudio', 'close', 'stopAudio']
+    );
+    assert.deepEqual(events, [
+        { type: 'open' },
+        { type: 'audioReady' },
+        { type: 'close' },
+        { type: 'audioError', text: 'interrupted' }
+    ]);
+});
+
+test('duplex events never resolve a pending fetch with the same number', async () => {
+    const { window, messages, native, events, duplex } = duplexPage();
+    const pending = window.fetch('/v2/realtime/status');
+    await tick();
+    duplex.open();
+    native({ duplex: 'close', socket: 1, id: messages[0].id });
+    native({
+        id: messages[0].id,
+        status: 200,
+        contentType: 'application/json',
+        body: btoa('{"stream":1}')
+    });
+    assert.deepEqual(await (await pending).json(), { stream: 1 });
+    assert.deepEqual(events, [{ type: 'close' }]);
 });
