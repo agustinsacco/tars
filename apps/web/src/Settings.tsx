@@ -1,0 +1,446 @@
+import { useRef, useState } from 'react';
+import { useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
+import { Loading, Problem, Row, Select } from './ui';
+import type { AudioPrefs, Mode } from './voice';
+
+export const sections = {
+    persona: 'How I respond',
+    sound: 'Voice & touch',
+    pulse: 'Pulse & delivery',
+    models: 'Models & plans',
+    memory: 'Memory',
+    privacy: 'Privacy & context',
+    accounts: 'Accounts & tools',
+    browser: 'Browser & computer',
+    host: 'Host & devices',
+    activity: 'Activity',
+    actions: 'Ask or direct',
+    commands: 'Go to',
+    pair: 'Pair a device'
+};
+export type Section = keyof typeof sections;
+
+export function SettingsView({ open, privateMode }: { open: (s: Section) => void; privateMode: boolean }) {
+    const { host, online } = useConnection(),
+        query = useSnapshot('settings'),
+        settings = query.data;
+    return (
+        <div className="scroll stack">
+            <h1>Settings</h1>
+            <Loading query={query} />
+            <div className="cell">
+                <Row
+                    icon="wave"
+                    title={settings?.name || 'Assistant'}
+                    detail={settings && `${settings.tone} humor · ${settings.detail} replies`}
+                    signal
+                    onClick={() => open('persona')}
+                />
+                <Row icon="mic" title={sections.sound} detail="Tap to talk" onClick={() => open('sound')} />
+                <Row
+                    icon="pulse"
+                    title={sections.pulse}
+                    detail={
+                        settings && `${settings.quiet ? 'Quiet mode' : 'Quiet mode off'} · ${settings.zone}`
+                    }
+                    onClick={() => open('pulse')}
+                />
+            </div>
+            <div className="eyebrow label">Intelligence</div>
+            <div className="cell">
+                <Row
+                    icon="star"
+                    title={sections.models}
+                    detail={settings?.model || 'Check model availability'}
+                    onClick={() => open('models')}
+                />
+                <Row
+                    icon="memory"
+                    title="Memory"
+                    detail="Sources, revisions & corrections"
+                    onClick={() => open('memory')}
+                />
+                <Row
+                    icon="shield"
+                    title={sections.privacy}
+                    detail={privateMode ? 'Private session' : 'Personal'}
+                    onClick={() => open('privacy')}
+                />
+            </div>
+            <div className="eyebrow label">Access</div>
+            <div className="cell">
+                <Row
+                    icon="link"
+                    title={sections.accounts}
+                    detail="Provider & connection status"
+                    onClick={() => open('accounts')}
+                />
+                <Row
+                    icon="browser"
+                    title={sections.browser}
+                    detail="Dedicated browser session"
+                    onClick={() => open('browser')}
+                />
+                <Row
+                    icon="host"
+                    title={`${host.host} & devices`}
+                    detail={online ? 'Connected' : 'Disconnected'}
+                    onClick={() => open('host')}
+                />
+                <Row
+                    icon="terminal"
+                    title="Activity"
+                    detail="Conversation and inbox records"
+                    onClick={() => open('activity')}
+                />
+            </div>
+            <button className="soft" onClick={() => open('pair')}>
+                Pair a device
+            </button>
+        </div>
+    );
+}
+export function Preferences({
+    settings,
+    section,
+    close
+}: {
+    settings: Settings;
+    section: 'models' | 'accounts' | 'persona' | 'pulse';
+    close: () => void;
+}) {
+    const { online } = useConnection(),
+        save = useWrite('settings', close);
+    const [name, setName] = useState(settings.name),
+        [tone, setTone] = useState(settings.tone),
+        [detail, setDetail] = useState(settings.detail),
+        [quiet, setQuiet] = useState(settings.quiet),
+        [model, setModel] = useState(settings.model);
+    if (section === 'accounts')
+        return (
+            <>
+                <p>Connect and authorize providers on the host. Never paste credentials in chat.</p>
+                {settings.connections.length ? (
+                    <div className="cell">
+                        {settings.connections.map((c, index) => (
+                            <Row key={index} icon="link" title={c.name} detail={c.status} />
+                        ))}
+                    </div>
+                ) : (
+                    <div className="ghost">No connections reported.</div>
+                )}
+            </>
+        );
+    const patch =
+        section === 'persona'
+            ? { name: name.trim(), tone, detail }
+            : section === 'pulse'
+              ? { quiet }
+              : { model };
+    return (
+        <form
+            className="stack"
+            onSubmit={(e) => {
+                e.preventDefault();
+                save.mutate({ method: 'PATCH', body: patch });
+            }}
+        >
+            <div className="eyebrow">Host preference · All devices</div>
+            {section === 'persona' ? (
+                <>
+                    <label className="field">
+                        Assistant name
+                        <input required value={name} onChange={(e) => setName(e.target.value)} />
+                    </label>
+                    <Select
+                        label="Humor"
+                        options={['Off', 'Dry', 'Playful']}
+                        value={tone}
+                        onChange={setTone}
+                    />
+                    <Select
+                        label="Answer length"
+                        options={['Short', 'Balanced', 'Detailed']}
+                        value={detail}
+                        onChange={setDetail}
+                    />
+                    <p>Style changes don’t change permissions.</p>
+                </>
+            ) : section === 'pulse' ? (
+                <>
+                    <div className="cell">
+                        <Row
+                            icon="moon"
+                            title="Quiet mode"
+                            detail={`Host time · ${settings.zone}`}
+                            checked={quiet}
+                            onClick={() => setQuiet(!quiet)}
+                        />
+                    </div>
+                    <p>Delivery rules are applied by the host. Check your inbox for updates.</p>
+                </>
+            ) : (
+                <>
+                    <p>
+                        Choose the host’s conversation model. Confirm your provider and plan before changing
+                        routes.
+                    </p>
+                    {settings.models.length ? (
+                        <Select
+                            label="Conversation"
+                            options={settings.models}
+                            value={model}
+                            onChange={setModel}
+                        />
+                    ) : (
+                        <div className="ghost">No selectable models reported.</div>
+                    )}
+                </>
+            )}
+            <Problem error={save.error} />
+            <button
+                className="solid"
+                disabled={
+                    !online ||
+                    save.isPending ||
+                    (section === 'persona' && !name.trim()) ||
+                    (section === 'models' && !settings.models.includes(model))
+                }
+            >
+                Save settings
+            </button>
+        </form>
+    );
+}
+export function Sound({
+    prefs,
+    change,
+    begin,
+    busy
+}: {
+    prefs: AudioPrefs;
+    change: (prefs: AudioPrefs) => void;
+    begin: (mode: Mode, file?: File) => void;
+    busy: boolean;
+}) {
+    const { online } = useConnection(),
+        file = useRef<HTMLInputElement>(null);
+    return (
+        <>
+            <div className="eyebrow">This device</div>
+            <div className="cell">
+                <Row
+                    icon="wave"
+                    title="Try the voice"
+                    detail="Tap to start · Pause to send"
+                    signal
+                    disabled={busy || !online}
+                    onClick={() => begin('dialogue')}
+                />
+                <Row
+                    icon="talk"
+                    title="Interrupt by speaking"
+                    detail="Mic on during replies · Tap to interrupt always works"
+                    checked={prefs.barge}
+                    onClick={() => change({ ...prefs, barge: !prefs.barge })}
+                />
+                <Row
+                    icon="pulse"
+                    title="Haptic cues"
+                    detail="On supported Android devices"
+                    checked={prefs.haptic}
+                    onClick={() => change({ ...prefs, haptic: !prefs.haptic })}
+                />
+            </div>
+            <Select
+                label="Speaking speed"
+                options={['0.9×', '1.0×', '1.15×']}
+                value={prefs.speed}
+                onChange={(speed) => change({ ...prefs, speed })}
+            />
+            <div className="eyebrow label">Voice lab · Local only</div>
+            <div className="cell">
+                <Row
+                    icon="mic"
+                    title="Test mic"
+                    detail="Up to 30 seconds · No upload"
+                    disabled={!online}
+                    onClick={() => begin('mic test')}
+                />
+                <Row
+                    icon="wave"
+                    title="Local clip"
+                    detail="Up to 45 seconds · 10 MB"
+                    disabled={!online}
+                    onClick={() => file.current?.click()}
+                />
+            </div>
+            <input
+                ref={file}
+                hidden
+                type="file"
+                accept="audio/*"
+                onChange={(e) => {
+                    const clip = e.target.files?.[0];
+                    if (clip) begin('local clip', clip);
+                }}
+            />
+            <p>
+                Voice and dictation send audio to your host. Leaving this screen ends capture. Wake detection
+                is off.
+            </p>
+        </>
+    );
+}
+export function Devices({ pair }: { pair: () => void }) {
+    const { online, host, logout, deviceId } = useConnection(),
+        devices = useSnapshot('devices');
+    const [selected, setSelected] = useState<Device>(),
+        [forget, setForget] = useState(false);
+    const revoke = useWrite('devices', () => {
+        if (selected?.id === deviceId) logout();
+        else setSelected(undefined);
+    });
+    if (forget)
+        return (
+            <>
+                <p>
+                    Remove access from this session? The device will remain in the host’s list until revoked.
+                </p>
+                <button className="danger" onClick={logout}>
+                    Forget this session
+                </button>
+                <button className="soft" onClick={() => setForget(false)}>
+                    Cancel
+                </button>
+            </>
+        );
+    if (selected)
+        return (
+            <>
+                <div className="card stack">
+                    <h3>{selected.name}</h3>
+                    <span className="mono">{selected.id}</span>
+                </div>
+                <p>This will revoke access for this device, including any current session.</p>
+                <Problem error={revoke.error} />
+                <button
+                    className="danger"
+                    disabled={!online || revoke.isPending}
+                    onClick={() => revoke.mutate({ method: 'DELETE', id: selected.id })}
+                >
+                    Revoke device
+                </button>
+                <button className="soft" onClick={() => setSelected(undefined)}>
+                    Cancel
+                </button>
+            </>
+        );
+    return (
+        <>
+            <div className="card stack">
+                <div className="between">
+                    <b>{host.host}</b>
+                    <span className="signal">{online ? 'Connected' : 'Offline'}</span>
+                </div>
+                <span className="mono">
+                    {location.host} · v{host.version}
+                </span>
+                <small>{host.fingerprint}</small>
+            </div>
+            <Loading query={devices} />
+            <div className="cell">
+                <Row icon="plus" title="Pair a device" detail="Approve on your host" onClick={pair} />
+                {devices.data?.devices.map((d) => (
+                    <Row
+                        key={d.id}
+                        icon="shield"
+                        title={d.name}
+                        detail={`${deviceId === d.id ? 'This session · ' : ''}${d.id}`}
+                        onClick={() => setSelected(d)}
+                    />
+                ))}
+            </div>
+            <button className="soft" onClick={() => void devices.refetch()}>
+                Refresh devices
+            </button>
+            <button className="danger" onClick={() => setForget(true)}>
+                Sign out
+            </button>
+        </>
+    );
+}
+export function Browser() {
+    const { online } = useConnection(),
+        browser = useSnapshot('browser', 5000),
+        write = useWrite('browser');
+    const [url, setUrl] = useState('');
+    const state = browser.data?.state?.toLowerCase(),
+        busy = !online || write.isPending;
+    const stopped = state && ['stopped', 'idle', 'closed', 'inactive'].includes(state);
+    const paused = state === 'paused';
+    return (
+        <>
+            <Loading query={browser} />
+            {browser.data && (
+                <>
+                    <div className="card stack">
+                        <span className="eyebrow">{browser.data.state}</span>
+                        <h3>{browser.data.title}</h3>
+                        <span className="mono">{browser.data.url}</span>
+                    </div>
+                    <p>
+                        Use a dedicated host browser. Sign in directly on the host while paused, never through
+                        chat.
+                    </p>
+                    {stopped ? (
+                        <form
+                            className="stack"
+                            onSubmit={(e) => {
+                                e.preventDefault();
+                                write.mutate({ body: { action: 'start', url } });
+                            }}
+                        >
+                            <label className="field">
+                                Permitted site
+                                <input
+                                    required
+                                    type="url"
+                                    pattern="https://.+"
+                                    placeholder="https://"
+                                    value={url}
+                                    onChange={(e) => setUrl(e.target.value)}
+                                />
+                            </label>
+                            <button className="solid" disabled={busy}>
+                                Start browser
+                            </button>
+                        </form>
+                    ) : state === 'unavailable' || state === 'disabled' ? (
+                        <div className="ghost">Browser service unavailable.</div>
+                    ) : (
+                        <>
+                            <button
+                                className="solid"
+                                disabled={busy}
+                                onClick={() =>
+                                    write.mutate({ body: { action: paused ? 'resume' : 'pause' } })
+                                }
+                            >
+                                {paused ? 'Resume' : 'Pause for handoff'}
+                            </button>
+                            <button
+                                className="danger"
+                                disabled={busy}
+                                onClick={() => write.mutate({ body: { action: 'stop' } })}
+                            >
+                                Stop browser session
+                            </button>
+                        </>
+                    )}
+                </>
+            )}
+            <Problem error={write.error} />
+        </>
+    );
+}

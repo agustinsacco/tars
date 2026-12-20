@@ -1,0 +1,61 @@
+const rate = 16000;
+export const maxSeconds = 30;
+
+/** Mono PCM16, bounded to the host's 30-second utterance limit. */
+export function wav(samples: Float32Array, sampleRate: number) {
+    const step = sampleRate / rate;
+    const length = Math.min(rate * maxSeconds, Math.floor(samples.length / step));
+    const buffer = new ArrayBuffer(44 + length * 2);
+    const view = new DataView(buffer);
+    function ascii(offset: number, s: string) {
+        for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+    }
+    ascii(0, 'RIFF');
+    view.setUint32(4, buffer.byteLength - 8, true);
+    ascii(8, 'WAVEfmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    ascii(36, 'data');
+    view.setUint32(40, length * 2, true);
+    for (let i = 0; i < length; i++) {
+        const start = Math.floor(i * step),
+            end = Math.max(start + 1, Math.floor((i + 1) * step));
+        let v = 0;
+        for (let j = start; j < end; j++) v += samples[j];
+        view.setInt16(
+            44 + 2 * i,
+            Math.max(-32768, Math.min(32767, Math.round((v * 32768) / (end - start)))),
+            true
+        );
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/** Operates on post-echo-cancellation mono frames; never uses the output envelope. */
+export class SpeechDetector {
+    private activeMs = 0;
+    private quietMs = 0;
+    private floor = 0.002;
+    speaking = false;
+    push(frame: Float32Array, rate: number) {
+        let power = 0;
+        for (const n of frame) power += n * n;
+        const rms = Math.sqrt(power / frame.length),
+            ms = (1000 * frame.length) / rate;
+        if (rms < Math.max(0.018, this.floor * 3)) {
+            this.floor += 0.08 * (rms - this.floor);
+            this.quietMs += ms;
+            if (this.quietMs > 80) this.activeMs = 0;
+        } else {
+            this.activeMs += ms;
+            this.quietMs = 0;
+        }
+        if (this.activeMs >= 110) this.speaking = true;
+        return this.speaking && this.quietMs > 1000;
+    }
+}
