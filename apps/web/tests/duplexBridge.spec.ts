@@ -31,6 +31,7 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
             played: 0,
             peak: 0,
             queued: 0,
+            flushed: 0,
             stop: 0,
             closed: 0,
             release: 0,
@@ -64,7 +65,9 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
             play() {
                 stats.played++;
             },
-            flush() {},
+            flush() {
+                stats.flushed++;
+            },
             stopAudio() {
                 stats.stop++;
                 clearInterval(timer);
@@ -106,6 +109,13 @@ test('mobile keeps capture moving during 385 ms round trips and fences late nati
     expect(running.peak).toBeLessThanOrEqual(6);
     expect(running.last.phase).toBe('live');
     expect(running.last.dropped).toBe(0);
+    await page.evaluate(() => {
+        const w = window as any;
+        for (let n = 0; n < 6; n++) w.emit('pcm', btoa('\x01\x60'.repeat(480)));
+    });
+    const interrupted = await snapshot();
+    expect(interrupted.last.phase).toBe('live');
+    expect(interrupted.flushed).toBeGreaterThan(running.flushed);
     await page.evaluate(() => {
         const w = window as any;
         w.emit('audioError');

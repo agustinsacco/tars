@@ -1,5 +1,5 @@
 import { DuplexLink, FrameClock, type Frame } from './duplex';
-import { mobile, type Client, ApiError } from './api';
+import { mobile, native, type Client, ApiError } from './api';
 import { playSpeechStream } from './stream';
 import { speechChunks } from './wav';
 import { decodeRealtimePcm, frameMs, RealtimePcm, realtimeRate } from './realtimePcm';
@@ -83,6 +83,9 @@ export class RealtimeAudio {
     private cursor = 0;
     private echoUntil = 0;
     private played = false;
+    private interruptMs = 0;
+    private interruptUntil = 0;
+    private outputLevel = 0;
     private vad = new SpeechDetector();
     private speech: Float32Array[] = [];
     private overlap = false;
@@ -168,7 +171,8 @@ export class RealtimeAudio {
 
     constructor(
         private api: Client,
-        private render: (state: LiveAudio) => void
+        private render: (state: LiveAudio) => void,
+        private prefs: { barge: boolean; haptic: boolean } = { barge: true, haptic: false }
     ) {}
 
     private update(patch: Partial<LiveAudio>) {
@@ -195,7 +199,11 @@ export class RealtimeAudio {
         this.clips.clear();
         this.cursor = 0;
         this.ignoreBefore = this.clock.next;
-        this.bridge?.flush();
+        try {
+            this.bridge?.flush();
+        } catch {
+            /* Activity teardown already revoked the output. */
+        }
     }
 
     toggleMute() {
@@ -326,12 +334,46 @@ export class RealtimeAudio {
             }
             this.watchdog = window.setTimeout(this.stalled, 2000);
             this.update({ phase: 'live' });
+            if (this.prefs.haptic) native({ type: 'haptic' });
         } catch {
             this.stop('Could not start live audio. Check microphone access and host availability.');
         }
     }
 
     private stalled = () => this.stop('Microphone stalled. Tap to restart.');
+
+    private rms(samples: Float32Array) {
+        let sum = 0;
+        for (const sample of samples) sum += sample * sample;
+        return Math.sqrt(sum / samples.length);
+    }
+
+    // Stop buffered output locally during a strong post-AEC interruption. The
+    // microphone continues to feed Haru, never turning overlap into a command.
+    private interrupt(data: Float32Array, rate: number, now: number) {
+        if (
+            !this.prefs.barge ||
+            this.state.muted ||
+            (now > this.cursor + 0.04 && now > this.interruptUntil)
+        ) {
+            this.interruptMs = 0;
+            return;
+        }
+        const ms = (1000 * data.length) / rate;
+        this.outputLevel *= Math.exp(-ms / 350);
+        if (this.rms(data) < Math.max(0.045, this.outputLevel * 1.1)) {
+            this.interruptMs = 0;
+            return;
+        }
+        this.interruptMs += ms;
+        if (this.interruptMs < 100) return;
+        if (now >= this.interruptUntil) {
+            this.silence();
+            this.report({ event: 'interruption', count: 1 });
+        }
+        this.interruptUntil = now + 0.18;
+        this.ignoreBefore = this.clock.next;
+    }
 
     private capture(data: Float32Array, rate: number) {
         if (!this.active()) return;
@@ -344,6 +386,7 @@ export class RealtimeAudio {
             }
             const audio = this.audio!;
             if (this.reading || audio.currentTime < this.suppressUntil) data.fill(0);
+            else this.interrupt(data, rate, audio.currentTime);
             this.pcm.push(data, rate, (pcm) => this.enqueue(pcm));
             if (this.active()) this.detect(data, audio, rate);
         } catch {
@@ -387,7 +430,7 @@ export class RealtimeAudio {
         const suppress =
             this.reading ||
             frame.seq < this.ignoreBefore ||
-            this.audio!.currentTime < this.suppressUntil ||
+            this.audio!.currentTime < Math.max(this.suppressUntil, this.interruptUntil) ||
             elapsed > 1000;
         if (!suppress && !this.state.muted && output?.some(Boolean))
             this.play(output, frame.pcm, elapsed);
@@ -417,6 +460,7 @@ export class RealtimeAudio {
             this.silence();
         }
         const at = Math.max(this.cursor, now + (this.bridge ? 0 : this.clock.lead / 1000));
+        this.outputLevel = this.rms(output);
         if (this.bridge) this.bridge.play(pcm);
         else {
             const clip = audio.createBufferSource();

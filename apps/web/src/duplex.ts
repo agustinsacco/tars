@@ -150,8 +150,13 @@ export class DuplexLink {
         }
         try {
             this.bridge?.stopAudio();
-        } finally {
+        } catch {
+            /* The native page may already be detached. */
+        }
+        try {
             this.bridge?.close();
+        } catch {
+            /* Never skip local cleanup on native failure. */
         }
     }
 }
