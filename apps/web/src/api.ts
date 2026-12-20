@@ -4,12 +4,13 @@ import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 declare global {
     interface Window {
         __TARS_MOBILE__?: boolean;
+        __TARS_UPDATES__?: boolean;
         ReactNativeWebView?: { postMessage: (message: string) => void };
     }
 }
 export const mobile = window.__TARS_MOBILE__ === true;
 export function native(
-    message: { type: 'haptic' | 'logout' } | { type: 'audio'; active: boolean }
+    message: { type: 'haptic' | 'logout' | 'updates' } | { type: 'audio'; active: boolean }
 ) {
     if (mobile) window.ReactNativeWebView?.postMessage(JSON.stringify(message));
 }

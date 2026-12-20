@@ -21,12 +21,12 @@ without recall, tools, or a shared transcript. The model provider's own retentio
 
 ## Choose your interface
 
-| Interface                                   | Best for                                                           | Requirements and limits                                                  |
-| ------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
-| [Private web](/getting-started/companion)   | Talk, text, Calendar, Inbox and Memory                             | Paired browser tab; app and API served by your host                      |
-| [Android preview](/getting-started/android) | Same companion with native pairing, device key storage and haptics | Foreground WebView, private network, test APK; not an offline assistant  |
-| [Terminal](/cli/process)                    | Local foreground chat and recovery                                 | Stop the daemon before `tars chat --no-discord`; not an attached session |
-| [Discord](/getting-started/discord)         | Optional owner messages and eligible DM notifications              | Separate bot and owner ID; Discord receives those messages               |
+| Interface                                 | Best for                                                           | Requirements and limits                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| [Private web](/getting-started/companion) | Talk, text, Calendar, Inbox and Memory                             | Paired browser tab; app and API served by your host                       |
+| [Android app](/getting-started/android)   | Same companion with native pairing, device key storage and haptics | Foreground WebView, private network, signed APK; not an offline assistant |
+| [Terminal](/cli/process)                  | Local foreground chat and recovery                                 | Stop the daemon before `tars chat --no-discord`; not an attached session  |
+| [Discord](/getting-started/discord)       | Optional owner messages and eligible DM notifications              | Separate bot and owner ID; Discord receives those messages                |
 
 [Local voice](/getting-started/voice) works with the web and phone companion. The older loopback
 voice relay accepts text from a separate client. It isn't a microphone service or an internet gateway.

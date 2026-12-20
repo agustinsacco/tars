@@ -12,6 +12,9 @@ on:
                 description: 'Sign a production APK (main only, requires protected environment approval)'
                 type: boolean
                 default: false
+            notes:
+                description: 'What changed in this Android build (required to publish)'
+                type: string
 
 permissions:
     contents: read
@@ -45,30 +48,13 @@ jobs:
               run: |
                   "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
                   cd android
-                  ./gradlew --no-daemon --max-workers=2 ${{ inputs.release && '-Pproduction' || '-Ppreview' }} :app:testReleaseUnitTest :app:assembleRelease
-            - name: Sign preview using a disposable test key
-              if: ${{ !inputs.release }}
+                  ./gradlew --no-daemon --max-workers=2 -Pproduction :app:testReleaseUnitTest :app:assembleRelease
+            - name: Verify unsigned build identity
               run: |
                   set -euo pipefail
-                  apk="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-                  key="$RUNNER_TEMP/preview.p12"
-                  trap 'rm -f "$key"' EXIT
-                  export PREVIEW_PASS="$(openssl rand -hex 24)"
-                  keytool -genkeypair -keystore "$key" -alias preview -keyalg RSA -keysize 3072 -validity 365 \
-                    -storepass:env PREVIEW_PASS -keypass:env PREVIEW_PASS -dname 'CN=Tars preview only'
-                  "$apk" sign --ks "$key" --ks-pass env:PREVIEW_PASS --out tars-preview.apk \
-                    android/app/build/outputs/apk/release/app-release-unsigned.apk
-                  "$apk" verify --verbose --print-certs tars-preview.apk
-                  sha256sum tars-preview.apk > tars-preview.apk.sha256
-            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-              if: ${{ !inputs.release }}
-              with:
-                  name: tars-android-preview
-                  path: |
-                      apps/mobile/tars-preview.apk
-                      apps/mobile/tars-preview.apk.sha256
-                  if-no-files-found: error
-                  retention-days: 7
+                  package="com.saccolabs.tars"
+                  "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging android/app/build/outputs/apk/release/app-release-unsigned.apk \
+                    | grep -F "package: name='$package' versionCode='$TARS_BUILD_NUMBER' "
             - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               if: ${{ inputs.release }}
               with:
@@ -78,6 +64,9 @@ jobs:
                   retention-days: 1
 
     sign:
+        concurrency: tars-android-production
+        outputs:
+            signer: ${{ steps.identity.outputs.signer }}
         needs: build
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main' }}
         environment: android-release
@@ -88,7 +77,13 @@ jobs:
             - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
               with:
                   name: unsigned-release
+            - name: Check release notes
+              env:
+                  NOTES: ${{ inputs.notes }}
+              run: |
+                  [[ "$NOTES" =~ [^[:space:]] && ${#NOTES} -le 2000 ]]
             - name: Sign and verify production identity
+              id: identity
               env:
                   TARS_KEYSTORE_BASE64: ${{ secrets.TARS_KEYSTORE_BASE64 }}
                   TARS_STORE_PASSWORD: ${{ secrets.TARS_STORE_PASSWORD }}
@@ -102,13 +97,15 @@ jobs:
                   trap 'rm -f "$key"' EXIT
                   printf '%s' "${TARS_KEYSTORE_BASE64:?}" | base64 --decode > "$key"
                   tools="$ANDROID_HOME/build-tools/36.0.0"
-                  "$tools/aapt" dump badging app-release-unsigned.apk | grep "^package: name='com.saccolabs.tars' "
+                  "$tools/aapt" dump badging app-release-unsigned.apk | grep -F "package: name='com.saccolabs.tars' versionCode='${{ github.run_number }}' "
                   "$tools/apksigner" sign --ks "$key" --ks-key-alias "${TARS_KEY_ALIAS:?}" \
                     --ks-pass env:TARS_STORE_PASSWORD --key-pass env:TARS_KEY_PASSWORD \
                     --out tars.apk app-release-unsigned.apk
                   certs="$("$tools/apksigner" verify --verbose --print-certs tars.apk)"
                   digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")"
                   test "${digest:?}" = "${TARS_SIGNER_SHA256:?}"
+                  [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+                  echo "signer=$digest" >> "$GITHUB_OUTPUT"
                   sha256sum tars.apk > tars.apk.sha256
             - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
               with:
@@ -117,3 +114,39 @@ jobs:
                       tars.apk
                       tars.apk.sha256
                   if-no-files-found: error
+
+    publish:
+        needs: sign
+        concurrency: tars-android-publish
+        timeout-minutes: 10
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        steps:
+            - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: tars-android-release
+            - name: Publish only forward, same-signer upgrades
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  SIGNER: ${{ needs.sign.outputs.signer }}
+                  NOTES: ${{ inputs.notes }}
+              run: |
+                  set -euo pipefail
+                  if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+                    echo "::error::main changed during approval. Dispatch Android APK again from main."
+                    exit 1
+                  fi
+                  sha256sum -c tars.apk.sha256
+                  [[ "$SIGNER" =~ ^[a-f0-9]{64}$ ]]
+                  # Never overwrite a build or silently rotate the published signing identity.
+                  tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^android-[0-9]+$"))) | .tag_name')"
+                  previous="$(sort -V <<< "$tags" | tail -1)"
+                  if [[ -n "$previous" ]]; then
+                    [[ "$GITHUB_RUN_NUMBER" -gt "${previous#android-}" ]]
+                    gh release view "$previous" --json body --jq '.body | split("\n")[0]' | grep -Fx "Android signer SHA-256: $SIGNER"
+                  fi
+                  printf 'Android signer SHA-256: %s\n\n%s\n' "$SIGNER" "$NOTES" > notes.txt
+                  gh release create "android-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" --latest=false \
+                    --title "TARS Android · build $GITHUB_RUN_NUMBER" --notes-file notes.txt tars.apk tars.apk.sha256

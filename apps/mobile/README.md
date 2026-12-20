@@ -4,7 +4,7 @@ The React Native launcher pairs with **your** Tars host. No account, public rela
 
 ## Install and pair
 
-1. For testing, download `tars-android-preview` from the **Android APK** workflow. Unzip and run `sha256sum -c tars-preview.apk.sha256`, then install `tars-preview.apk` on the device or use `adb install tars-preview.apk`. This non-debuggable preview uses a disposable signing key and a separate `.preview` application ID. Uninstall an earlier preview before installing a new one. Don't use preview builds for production.
+1. Install `tars.apk` from a verified `android-<number>` GitHub release. See [install and update](../../site/src/pages/getting-started/android.md). The stable package (`com.saccolabs.tars`) coexists with historical previews (`.preview`). Pair once in the stable app. New production builds update in place. No CI preview is distributed.
 2. Join your private network. The HTTPS origin must have a system-trusted certificate and resolve **only** to RFC 1918, Tailscale/CGNAT `100.64.0.0/10` or IPv6 ULA addresses. No path, query, credentials, public IP, redirect, cleartext fallback or trust override is supported.
 3. Run `tars pair` on the host. Scan the invite (JSON `{url, code, fingerprint}`) or enter the private HTTPS origin and one-time code. Camera access is optional. Confirm the displayed origin and **exact fingerprint** against your terminal before sending the code. Approve the matching request ID locally. The app polls for approval for up to two minutes.
 4. Use Android Back to return to the launcher. **Forget this phone** deletes the local pairing; revoke the device on the host too. An expired/revoked token (HTTP 401) clears pairing. If the host identity or TLS public key changes, the app refuses to reconnect. Verify the change locally, revoke the old device, forget, then pair again.
@@ -44,6 +44,18 @@ cd android
 
 Gradle emits an **unsigned** standalone Hermes release APK; the workflow signs and verifies it outside Gradle. The lockfile pins the RN toolchain; Gradle 9.3.1 uses a verified distribution checksum, and native library versions are fixed directly or by the locked React Native Gradle plugin. No signing keys belong in this tree.
 
-For production, configure GitHub environment **android-release** with required reviewers, deployments restricted to `main`, secrets `TARS_KEYSTORE_BASE64`, `TARS_STORE_PASSWORD`, `TARS_KEY_ALIAS`, `TARS_KEY_PASSWORD` and variable `TARS_SIGNER_SHA256` (lowercase SHA-256 of the production signing certificate, no separators). Back up the keystore securely. Dispatch **Android APK** on `main` with **release** checked. The separate signing job checks the package ID and signing identity, and uploads `tars-android-release` with `tars.apk` and `tars.apk.sha256`. Verify the checksum and `apksigner verify --print-certs tars.apk` against the independently recorded certificate before installing. Upgrades use the same identity and an increasing workflow run number as the version code.
+### One-time signing setup
+
+The release owner must do these steps. Never share passwords or key material in chat, commits or workflow inputs.
+
+1. On a trusted machine, use the existing production key if one exists. For the **first** production identity only, run `keytool -genkeypair -storetype PKCS12 -keystore tars-release.p12 -alias tars -keyalg RSA -keysize 4096 -validity 36500 -dname "CN=TARS Android"` outside the repository. Use a unique password at the prompt. Make and verify an encrypted offline backup of the keystore and password.
+2. Run `keytool -list -v -keystore tars-release.p12 -alias tars`. Record the certificate SHA-256 independently and share this public fingerprint with installers.
+3. Create the GitHub environment **android-release** with required reviewers and deployments restricted to `main`. Set environment secrets `TARS_KEYSTORE_BASE64` (single-line Base64 of the keystore), `TARS_STORE_PASSWORD`, `TARS_KEY_ALIAS` (`tars`) and `TARS_KEY_PASSWORD` (same password for this PKCS12). Set environment variable `TARS_SIGNER_SHA256` to the lowercase certificate digest without separators.
+
+### Publish updates
+
+Dispatch **Android APK** on `main` with **release** checked and plain-text release notes. Review the commit before approving the environment. Only the signing job receives the key. It checks the package ID, version code and pinned signer. A separate publish job checks the previous public signer and increasing build number, then attaches `tars.apk` and its checksum to a new `android-<number>` release. Server releases remain separate. Never change the workflow run counter, delete the signing identity or substitute a preview.
+
+The native update prompt uses unauthenticated GitHub API requests only on confirmation. It checks the advertised signer against the installed app and constructs a fixed release URL. The system browser downloads the APK. Android verifies the actual package and signer before updating. No installer permission or silent installation is used.
 
 Before release, exercise pairing mismatch/expiry, denied camera and mic, approval and revocation, changing networks, process death, screen lock during capture and playback, headset routing, large text and an upgrade retaining the existing key on real hardware. For reminders, check denied/regranted Android permissions, opt-in and opt-out, a recurring reminder across process restarts, private lock-screen behavior, quiet hours, offline catch-up, and cancellation on logout and a revoked pairing. A CI build alone is not evidence for these checks.

@@ -41,9 +41,9 @@ export const NAV_SECTIONS = [
                 keywords: ['web', 'Tailscale', 'proxy', 'tars companion', 'QR', 'fingerprint']
             },
             {
-                title: 'Android APK Preview',
+                title: 'Android app',
                 href: '/getting-started/android',
-                summary: 'Find and verify a test artifact and pair your phone.',
+                summary: 'Install and update the signed app and pair your phone.',
                 keywords: ['mobile', 'workflow', 'download', 'checksum', 'WebView']
             },
             {

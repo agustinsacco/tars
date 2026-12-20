@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
+import { native, useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
 import { VoiceStudio } from './VoiceStudio';
@@ -110,6 +110,11 @@ export function SettingsView({
                     onClick={() => open('activity')}
                 />
             </div>
+            {window.__TARS_UPDATES__ && (
+                <button className="soft" onClick={() => native({ type: 'updates' })}>
+                    Check for Android updates
+                </button>
+            )}
             <InstallButton />
             <button className="soft" onClick={() => open('pair')}>
                 Pair a device

@@ -189,7 +189,8 @@ class CompanionActivity : Activity() {
             }
         }
         val script = assets.open("transport.js").bufferedReader().use { it.readText() }
-        WebViewCompat.addDocumentStartJavaScript(view, resume + script, origins)
+        WebViewCompat.addDocumentStartJavaScript(view, resume + script + "\nwindow.__TARS_UPDATES__ = " +
+            AndroidUpdates.supported(this) + ";", origins)
         view.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         surface.addView(view, 0)
         view.postDelayed({
@@ -241,6 +242,7 @@ class CompanionActivity : Activity() {
                 drafts.execute { runCatching { store.saveWorkspace(session, state) } }
             }
             "abort" -> channel.abort(message.optLong("id"))
+            "updates" -> if (resumed && picker?.pending != true && channel === transport) AndroidUpdates.show(this)
             "oauth" -> if (resumed && picker?.pending != true && channel === transport) {
                 val origin = pairedSession?.identity?.origin ?: return
                 val url = message.optString("url")
