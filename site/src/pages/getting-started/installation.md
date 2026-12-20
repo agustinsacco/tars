@@ -57,7 +57,7 @@ asks whether to enable Discord. Leave Discord and the dashboard off unless you n
 any extension policy issues before starting. Protect `.env`, `auth.json` and the entire home.
 
 1. [Configure private HTTPS and pair a browser](/getting-started/companion). This step includes
-   `tars companion setup` and `tars start`. Test a typed message first.
+   `tars companion setup`, [migrate memory](/getting-started/migration), then run `tars start`. Test a typed message first.
 2. [Pair the Android preview](/getting-started/android) if you want the native launcher.
 3. [Add speech](/getting-started/voice) and test with a non-sensitive phrase.
 

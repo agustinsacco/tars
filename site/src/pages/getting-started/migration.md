@@ -26,14 +26,15 @@ second copy of live jobs for a rehearsal.
 
 ## Preview legacy memory
 
+Set the [private origin](/getting-started/companion) with `tars companion setup` before previewing. Keep the host stopped.
+
 ```bash
 tars companion migrate
 ```
 
 This is a counts-only dry run for `data/memory/facts.json`, `data/memory/notes/`,
 `workspace/USER.md` and `workspace/MEMORY.md`. Identity, heartbeat instructions, chats and the
-knowledge index are deferred, not rewritten into facts. `deferred` counts source categories, not
-imported entries. Review `counts`, especially invalid, excluded and quarantined units. Stop on a
+knowledge index are deferred, not rewritten into facts. Review `counts`, especially invalid, excluded and quarantined units. Stop on a
 verification error or unexpected totals. `balanced` and `originalsUnchanged` verify accounting and
 source integrity, not the accuracy of the facts.
 
@@ -46,8 +47,7 @@ tars companion migrate --apply
 ```
 
 The command repeats the preview, then imports into `data/memory-ledger.db` without changing the
-source files. Keep the batch ID and report private. Identical inputs are recognized on subsequent
-runs. Imported values aren't owner confirmations; review conflicts in Inbox and corrections in
+source files. Keep the batch ID and report private. After cutover, repeated runs report `already`. Disabling the companion does not reactivate legacy memory. Imported values aren't owner confirmations; review conflicts in Inbox and corrections in
 Memory. This is not a two-way sync, a history migration or a conversion of old schedules. Legacy
 monitor scripts are blocked; review each job and replace it deliberately rather than re-enabling it.
 

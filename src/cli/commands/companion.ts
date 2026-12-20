@@ -105,6 +105,10 @@ async function pair() {
 }
 
 export function registerCompanion(program: Command) {
+    program
+        .command('pair')
+        .description('Pair a phone or browser (alias of companion pair)')
+        .action(pair);
     const group = program
         .command('companion')
         .description('Manage the private web and phone gateway');

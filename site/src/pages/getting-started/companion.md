@@ -28,12 +28,15 @@ Don't replace another application's route. Once you've confirmed the route is fr
 
 ```bash
 tars companion setup --url https://studio.example.ts.net
+tars companion migrate
+# Review the preview. On existing homes, follow the migration guide first.
+tars companion migrate --apply
 tars start
 tailscale serve --bg --https=443 http://127.0.0.1:7820
 tailscale serve status
 ```
 
-Use `tars restart` instead of `tars start` if already running. Confirm the private URL in
+Run migration only while Tars is stopped. [Back up existing homes first](/getting-started/migration). Confirm the private URL in
 [Serve](https://tailscale.com/kb/1312/serve) matches the configured origin. `--port` on
 `tars companion setup` changes the **local** port; point the proxy to that port too.
 
