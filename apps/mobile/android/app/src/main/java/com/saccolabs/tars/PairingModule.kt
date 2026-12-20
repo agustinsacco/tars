@@ -60,6 +60,8 @@ private class Pending(val id: String, val secret: String, val deadline: Long)
 
 class PairingModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     override fun getName() = MODULE
+    override fun getConstants(): MutableMap<String, Any> =
+        mutableMapOf("supportsUpdates" to AndroidUpdates.supported(context))
     private val store = SessionStore(context)
     private val worker = Executors.newSingleThreadExecutor()
     private var identity: Identity? = null

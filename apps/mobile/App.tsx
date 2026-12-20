@@ -18,6 +18,7 @@ import {
 type Identity = { origin: string; fingerprint: string };
 type ReminderStatus = 'off' | 'on' | 'blocked';
 type Pairing = {
+    supportsUpdates: boolean;
     updates(): void;
     saved(): Promise<string | null>;
     inspect(url: string, expected: string): Promise<Identity>;
@@ -402,12 +403,14 @@ export default function App() {
                         />
                     </>
                 )}
-                <Action
-                    secondary
-                    label="Check for Android updates"
-                    disabled={busy}
-                    onPress={() => pairing.updates()}
-                />
+                {pairing.supportsUpdates && (
+                    <Action
+                        secondary
+                        label="Check for Android updates"
+                        disabled={busy}
+                        onPress={() => pairing.updates()}
+                    />
+                )}
                 {!!error && (
                     <Text accessibilityRole="alert" style={styles.error}>
                         {error}

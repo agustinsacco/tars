@@ -13,6 +13,16 @@ class AndroidUpdateTest {
         .put("assets", JSONArray().put(JSONObject().put("name", "tars.apk").put("state", "uploaded")
             .put("browser_download_url", "https://github.com/agustinsacco/tars/releases/download/android-$n/tars.apk")))
 
+    @Test fun findsNewestAndroidTagRegardlessOfServerReleases() {
+        val refs = JSONArray()
+        repeat(100) { refs.put(JSONObject().put("ref", "refs/tags/v1.$it.0")) }
+        assertThrows(Exception::class.java) { latestAndroidBuild(refs) }
+        for (name in listOf("android-10", "android-9", "android-20-rc", "android-21/other")) {
+            refs.put(JSONObject().put("ref", "refs/tags/$name"))
+        }
+        assertEquals(10, latestAndroidBuild(refs))
+    }
+
     @Test fun newerStableOnly() {
         val releases = listOf(release(9), release(10), release(11).put("draft", true),
             release(12).put("prerelease", true), release(13).put("tag_name", "v1.55.0"))

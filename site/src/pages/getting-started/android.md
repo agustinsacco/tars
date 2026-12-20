@@ -6,8 +6,8 @@ section: Get Started
 ---
 
 The Android launcher handles pairing and loads the same private companion UI as a browser. It
-requires a running [protocol 2 host](/getting-started/companion). For everyday access without a
-test APK, open your private HTTPS address in a supported browser.
+requires a running [protocol 2 host](/getting-started/companion). For everyday access without an
+APK, open your private HTTPS address in a supported browser.
 
 ## Device requirements
 

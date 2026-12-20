@@ -190,7 +190,7 @@ class CompanionActivity : Activity() {
         }
         val script = assets.open("transport.js").bufferedReader().use { it.readText() }
         WebViewCompat.addDocumentStartJavaScript(view, resume + script + "\nwindow.__TARS_UPDATES__ = " +
-            (packageName == "com.saccolabs.tars") + ";", origins)
+            AndroidUpdates.supported(this) + ";", origins)
         view.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         surface.addView(view, 0)
         view.postDelayed({

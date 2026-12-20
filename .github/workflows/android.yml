@@ -118,6 +118,7 @@ jobs:
     publish:
         needs: sign
         concurrency: tars-android-publish
+        timeout-minutes: 10
         runs-on: ubuntu-latest
         permissions:
             contents: write
@@ -133,6 +134,10 @@ jobs:
                   NOTES: ${{ inputs.notes }}
               run: |
                   set -euo pipefail
+                  if [[ "$(gh api "repos/$GH_REPO/commits/main" --jq .sha)" != "$GITHUB_SHA" ]]; then
+                    echo "::error::main changed during approval. Dispatch Android APK again from main."
+                    exit 1
+                  fi
                   sha256sum -c tars.apk.sha256
                   [[ "$SIGNER" =~ ^[a-f0-9]{64}$ ]]
                   # Never overwrite a build or silently rotate the published signing identity.

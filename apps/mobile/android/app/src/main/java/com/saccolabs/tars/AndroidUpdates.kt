@@ -14,7 +14,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val REPO = "agustinsacco/tars"
-private const val PAGE_SIZE = 25
+internal fun latestAndroidBuild(refs: JSONArray): Int {
+    val tag = Regex("refs/tags/android-([1-9][0-9]{0,9})")
+    return (0 until refs.length()).mapNotNull {
+        tag.matchEntire(refs.getJSONObject(it).getString("ref"))?.groupValues?.get(1)?.toInt()
+    }.maxOrNull() ?: error("No Android tag found")
+}
 
 internal data class AndroidUpdate(val build: Int, val notes: String) {
     // Do not open a URL supplied by the host, a web message or the release body.
@@ -42,6 +47,8 @@ internal fun androidUpdate(releases: List<JSONObject>, installed: Int, signer: S
 }
 
 internal object AndroidUpdates {
+    fun supported(context: android.content.Context) = context.packageName == "com.saccolabs.tars"
+
     private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(12, TimeUnit.SECONDS).build()
     private var dialog = java.lang.ref.WeakReference<AlertDialog>(null)
@@ -50,7 +57,7 @@ internal object AndroidUpdates {
     @Suppress("DEPRECATION")
     fun show(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed || dialog.get()?.isShowing == true) return
-        if (activity.packageName != "com.saccolabs.tars") return
+        if (!supported(activity)) return
         val pm = activity.packageManager
         val info = pm.getPackageInfo(activity.packageName, if (Build.VERSION.SDK_INT >= 28)
             PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES)
@@ -70,22 +77,19 @@ internal object AndroidUpdates {
                     val signatures = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
                     val signer = MessageDigest.getInstance("SHA-256").digest(checkNotNull(signatures).single().toByteArray())
                         .joinToString("") { "%02x".format(it) }
-                    val releases = mutableListOf<JSONObject>()
-                    for (page in 1..3) {
-                        if (Thread.currentThread().isInterrupted) return@Thread
-                        val request = Request.Builder()
-                            .url("https://api.github.com/repos/$REPO/releases?per_page=$PAGE_SIZE&page=$page")
+                    fun fetch(path: String): String {
+                        val request = Request.Builder().url("https://api.github.com/repos/$REPO/$path")
                             .header("User-Agent", "Tars-Android").build()
-                        val entries = client.newCall(request).execute().use {
+                        return client.newCall(request).execute().use {
                             check(it.isSuccessful)
-                            JSONArray(checkNotNull(it.body).readLimited(2 * 1024 * 1024L).toString(Charsets.UTF_8))
+                            checkNotNull(it.body).readLimited(2 * 1024 * 1024L).toString(Charsets.UTF_8)
                         }
-                        for (i in 0 until entries.length()) releases.add(entries.getJSONObject(i))
-                        if (entries.length() < PAGE_SIZE || releases.any {
-                            it.optString("tag_name").startsWith("android-") && !it.optBoolean("prerelease") && !it.optBoolean("draft")
-                        }) break
                     }
-                    androidUpdate(releases, installed, signer)
+                    val build = latestAndroidBuild(JSONArray(fetch("git/matching-refs/tags/android-")))
+                    if (Thread.currentThread().isInterrupted) return@Thread
+                    val release = JSONObject(fetch("releases/tags/android-$build"))
+                    check(release.getString("tag_name") == "android-$build")
+                    androidUpdate(listOf(release), installed, signer)
                 }
                 activity.runOnUiThread {
                     if (activity.isDestroyed || activity.isFinishing || !prompt.isShowing) return@runOnUiThread

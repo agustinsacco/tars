@@ -58,7 +58,7 @@ any extension policy issues before starting. Protect `.env`, `auth.json` and the
 
 1. [Configure private HTTPS and pair a browser](/getting-started/companion). This step includes
    `tars companion setup`, [migrate memory](/getting-started/migration), then run `tars start`. Test a typed message first.
-2. [Pair the Android preview](/getting-started/android) if you want the native launcher.
+2. [Pair the Android app](/getting-started/android) if you want the native launcher.
 3. [Add speech](/getting-started/voice) and test with a non-sensitive phrase.
 
 For a local text-only trial instead, run `tars chat --no-discord` **while the daemon is stopped**.
