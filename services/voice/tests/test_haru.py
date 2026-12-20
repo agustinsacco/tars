@@ -26,6 +26,22 @@ class HaruTests(unittest.TestCase):
                 haru.run(Path(tmp))
             run.assert_not_called()
 
+    def test_restart_reclaims_only_dead_unix_socket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / 'engine.sock'
+            with haru.socket.socket(haru.socket.AF_UNIX) as stale:
+                stale.bind(str(path))
+            with haru.listener(directory):
+                self.assertTrue(path.is_socket())
+                with self.assertRaises(BlockingIOError), haru.listener(directory):
+                    self.fail('second listener')
+            self.assertFalse(path.exists())
+            path.write_text('not a socket')
+            with self.assertRaises(ValueError), haru.listener(directory):
+                self.fail('unsafe path')
+            self.assertEqual(path.read_text(), 'not a socket')
+
     def test_bridge_must_be_private(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

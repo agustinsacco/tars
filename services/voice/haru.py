@@ -3,6 +3,8 @@
 import asyncio
 import contextlib
 import hashlib
+import fcntl
+import socket
 import os
 from pathlib import Path
 import signal
@@ -106,13 +108,39 @@ async def bridge(reader, writer):
         writer.close()
 
 
-async def serve():
+@contextlib.contextmanager
+def listener(directory):
+    # A killed namespace cannot clean up its socket. Serialize restart and only
+    # replace a refused connection at our exact, private socket path.
+    path = str(directory / 'engine.sock')
+    with open(directory / 'engine.lock', 'a', encoding='ascii') as lock, socket.socket(socket.AF_UNIX) as sock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(path):
+            before = os.lstat(path)
+            if not stat.S_ISSOCK(before.st_mode) or before.st_uid != os.getuid():
+                raise ValueError('Unsafe bridge socket.')
+            with socket.socket(socket.AF_UNIX) as probe:
+                probe.settimeout(0.25)
+                try:
+                    probe.connect(path)
+                except ConnectionRefusedError:
+                    if os.path.samestat(before, os.lstat(path)):
+                        os.unlink(path)
+                else:
+                    raise ValueError('Bridge already active.')
+        sock.bind(path)
+        owned = os.lstat(path)
+        os.chmod(path, 0o600)
+        try:
+            yield sock
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(owned, os.lstat(path)):
+                    os.unlink(path)
+
+
+async def serve(sock):
     # Do not forward native model logs: they may contain private speech or a character card.
-    import socket
-    sock = socket.socket(socket.AF_UNIX)
-    path = '/bridge/engine.sock'
-    sock.bind(path)
-    os.chmod(path, 0o600)
     child = await asyncio.create_subprocess_exec(
         '/app/bin/radiance', '--model', '/haru.rad', '--host', '127.0.0.1', '--port', str(PORT),
         '--tp', '1', '--max-model-len', '14500', '--max-num-seqs', '1', '--num-speculative-tokens', '0',
@@ -127,15 +155,14 @@ async def serve():
         if child.returncode is None:
             child.terminate()
             await child.wait()
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(path)
 
 
 if __name__ == '__main__':
     os.umask(0o077)
     try:
         if sys.argv[1:] == ['serve'] and __file__ == '/bridge.py':
-            sys.exit(asyncio.run(serve()))
+            with listener(Path('/bridge')) as bridge_socket:
+                sys.exit(asyncio.run(serve(bridge_socket)))
         if len(sys.argv) != 3 or sys.argv[1] != 'run' or os.getuid() == 0:
             raise ValueError('Use tars voice realtime run as the Tars user.')
         sys.exit(run(Path(sys.argv[2])))
