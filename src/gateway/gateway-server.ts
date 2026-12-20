@@ -2,6 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import { z } from 'zod';
 import { isDeviceTokenShape } from './gateway-secrets.js';
+import { serveOAuthReturn, serveOAuthResult, type OAuthReturn } from './oauth-return.js';
 import { resolveWebRoot, serveStatic } from './gateway-static.js';
 import { GatewayStore, gatewayDatabasePath, type GatewayDevice } from './gateway-store.js';
 import { GatewayTurns } from './gateway-turns.js';
@@ -33,6 +34,7 @@ export interface GatewayServerOptions {
     run: GatewayRun;
     onCommitted?: (id: string, text: string, reply: string) => void;
     handle: GatewayHandle;
+    oauthReturn?: OAuthReturn;
     /** Loopback TCP port. 0 picks a free port. */
     port?: number;
     /** Only loopback addresses are accepted; remote access goes through a private HTTPS proxy. */
@@ -288,6 +290,17 @@ export class GatewayServer {
             const url = new URL(request.url ?? '/', 'http://gateway.invalid');
             const pathname = url.pathname;
             const method = (request.method ?? 'GET').toUpperCase();
+            if (pathname === '/oauth-return') {
+                await serveOAuthReturn(request, response, this.options.oauthReturn);
+                return;
+            }
+            if (
+                method === 'GET' &&
+                (pathname === '/oauth-result/complete' || pathname === '/oauth-result/failed')
+            ) {
+                serveOAuthResult(response, pathname === '/oauth-result/complete');
+                return;
+            }
             if (pathname === '/v2' || pathname.startsWith('/v2/')) {
                 this.checkSameOrigin(request, hostHeader);
                 await this.api(request, response, method, pathname);

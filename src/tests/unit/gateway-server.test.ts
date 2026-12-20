@@ -87,6 +87,39 @@ async function startGateway(overrides: Partial<GatewayServerOptions> = {}) {
     return { home, port, run, handle, server };
 }
 
+it('isolates provider callbacks, strips the query and never logs authorization failures', async () => {
+    const log = vi.fn();
+    const finish = vi
+        .fn<(url: string) => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new Error('sensitive-code'));
+    const origin = 'https://demo.test:7820';
+    const { port, handle } = await startGateway({
+        log,
+        allowedHosts: ['demo.test'],
+        oauthReturn: { origin, finish }
+    });
+    const headers = { host: 'demo.test:7820', 'sec-fetch-site': 'cross-site' };
+    const path = '/oauth-return?state=nonce&code=sensitive-code';
+    for (const host of ['demo.test', 'demo.test:47615', '127.0.0.1'])
+        expect((await send(port, path, { headers: { host } })).status).toBe(400);
+    expect((await send(port, path, { headers, method: 'POST' })).status).toBe(400);
+    expect(finish).not.toHaveBeenCalled();
+    for (const result of ['complete', 'failed']) {
+        const res = await send(port, path, { headers });
+        expect(res.status).toBe(303);
+        expect(res.headers.location).toBe('/oauth-result/' + result);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.headers['referrer-policy']).toBe('no-referrer');
+        const final = await send(port, res.headers.location!, { headers });
+        expect(final.body.toString()).not.toContain('sensitive-code');
+        expect(final.headers['content-security-policy']).toContain("default-src 'none'");
+    }
+    expect(finish).toHaveBeenCalledWith(origin + path);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('sensitive-code');
+    expect(handle).not.toHaveBeenCalled();
+});
+
 async function pair(port: number, home: string, name = 'Pixel') {
     const { code } = createPairingInvite(home);
     const started = await send(port, '/v2/pair/start', {

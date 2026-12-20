@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.ViewGroup
@@ -173,6 +174,18 @@ class CompanionActivity : Activity() {
                 }
             }
             "abort" -> channel.abort(message.optLong("id"))
+            "oauth" -> if (resumed && channel === transport) {
+                val origin = pairedSession?.identity?.origin ?: return
+                val url = message.optString("url")
+                if (!isProviderAuthorization(url, origin)) return
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                        addCategory(Intent.CATEGORY_BROWSABLE)
+                    })
+                }.onFailure {
+                    android.widget.Toast.makeText(this, "Open a browser to connect your account.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
             "logout" -> forget(null)
             "haptic" -> if (resumed) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             "audio" -> if (message.optBoolean("active") && resumed) {
