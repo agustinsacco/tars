@@ -17,6 +17,10 @@ function page(capture = null) {
     const bridge = { postMessage: (text) => messages.push(JSON.parse(text)) };
     window.ReactNativeWebView = bridge;
     const mediaDevices = { getUserMedia: capture };
+    const document = Object.assign(new EventTarget(), {
+        hidden: false,
+        querySelectorAll: () => []
+    });
     class BrowserRequest extends Request {
         constructor(input, init) {
             super(typeof input === 'string' ? new URL(input, origin) : input, init);
@@ -26,7 +30,7 @@ function page(capture = null) {
         window,
         location: { origin },
         navigator: { mediaDevices },
-        document: { hidden: false, querySelectorAll: () => [] },
+        document,
         Request: BrowserRequest,
         URL,
         Response,
@@ -35,7 +39,7 @@ function page(capture = null) {
         atob
     });
     const reply = (data) => bridge.onmessage({ data: JSON.stringify(data) });
-    return { window, messages, reply, mediaDevices };
+    return { window, messages, reply, mediaDevices, document };
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -153,4 +157,30 @@ test('focus loss stops active and newly granted microphone streams', async () =>
     window.dispatchEvent(new Event('tars:interrupt'));
     await assert.rejects(pending, { name: 'AbortError' });
     assert.equal(stopped, 2);
+});
+
+test('hiding the document stops playback and rejects capture even across an immediate return', async () => {
+    let captures = 0;
+    let stopped = 0;
+    let paused = 0;
+    const { document, mediaDevices, window } = page(async () => {
+        captures++;
+        const track = { stop: () => stopped++, addEventListener() {} };
+        return { active: true, getTracks: () => [track] };
+    });
+    document.querySelectorAll = () => [{ pause: () => paused++ }];
+    const record = () => mediaDevices.getUserMedia({ audio: true });
+    await record();
+    const pending = record();
+    document.hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    const hidden = record();
+    document.hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await assert.rejects(hidden, { name: 'AbortError' });
+    await assert.rejects(pending, { name: 'AbortError' });
+    assert.deepEqual({ captures, stopped, paused }, { captures: 2, stopped: 2, paused: 1 });
+    await record();
+    window.dispatchEvent(new Event('pagehide'));
+    assert.deepEqual({ captures, stopped, paused }, { captures: 3, stopped: 3, paused: 2 });
 });

@@ -83,6 +83,7 @@
     if (media?.getUserMedia) {
         const capture = media.getUserMedia.bind(media);
         media.getUserMedia = async (options) => {
+            if (document.hidden) throw new DOMException('Capture interrupted', 'AbortError');
             const current = generation;
             const stream = await capture(options);
             if (document.hidden || generation !== current) {
@@ -97,11 +98,16 @@
             return stream;
         };
     }
-    window.addEventListener('tars:interrupt', () => {
+    function interrupt() {
         generation++;
         for (const stream of streams) stream.getTracks().forEach((track) => track.stop());
         streams.clear();
         document.querySelectorAll('audio,video').forEach((player) => player.pause());
+    }
+    window.addEventListener('tars:interrupt', interrupt);
+    window.addEventListener('pagehide', interrupt);
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) interrupt();
     });
     Object.defineProperty(window, '__TARS_MOBILE__', { value: true });
 })();
