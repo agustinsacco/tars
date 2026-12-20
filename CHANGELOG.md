@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.55.0](https://github.com/agustinsacco/tars/compare/v1.54.0...v1.55.0) (2026-12-20)
+
+
+### Features
+
+* add continuous multimodal chat, local Voice Studio and managed connections ([#205](https://github.com/agustinsacco/tars/issues/205)) ([bffd488](https://github.com/agustinsacco/tars/commit/bffd4883fddf22f8d29c33b7209f5754d7ad916a))
+
 ## [1.54.0](https://github.com/agustinsacco/tars/compare/v1.53.1...v1.54.0) (2026-12-20)
 
 
