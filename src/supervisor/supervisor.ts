@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { RunCancelledError, type TarsEngine, type StatusUpdateHandler } from './tars-engine.js';
 import { type SessionManager } from './session-manager.js';
+import type { LiveTurn } from '../gateway/gateway-types.js';
 import { type TarsOutputHandler, type AttachmentContext, type TarsEvent } from '../types/index.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
@@ -86,6 +87,44 @@ function scrubEvent(event: TarsEvent): TarsEvent {
     if (event.error !== undefined) scrubbedEvent.error = DLPService.scrub(event.error);
     if (event.toolArgs !== undefined) scrubbedEvent.toolArgs = DLPService.scrubDeep(event.toolArgs);
     return scrubbedEvent;
+}
+
+/** Only assistant text and fixed activity labels may cross the live companion boundary. */
+function companionOutput(live: LiveTurn, signal: AbortSignal): (event: TarsEvent) => void {
+    live.update({ activity: live.attachments.length ? 'Reviewing attachments…' : 'Working…' });
+    let pending = '';
+    let preceding = '';
+    let writing = false;
+    return (event) => {
+        if (signal.aborted) return;
+        if (event.type === 'tool_call' || event.type === 'tool_response') {
+            writing = false;
+            live.update({
+                activity: event.type === 'tool_call' ? 'Using a tool…' : 'Reviewing results…'
+            });
+            return;
+        }
+        if (event.type === 'text' && event.role === 'assistant' && event.content) {
+            if (!writing) live.update({ activity: 'Writing…' });
+            writing = true;
+            pending += event.content;
+            if (!/\s/.test(event.content)) return;
+        } else if (event.type !== 'done') return;
+
+        // A delta can end in the middle of a credential. Release only whole words,
+        // retaining two words of lookbehind for `TOKEN = value`. PEM keys span
+        // whitespace: leave everything from a possible header to the final reply.
+        const end =
+            event.type === 'done'
+                ? pending.length
+                : Math.max(pending.lastIndexOf(' '), pending.lastIndexOf('\n')) + 1;
+        if (!end || pending.includes('-----BEGIN')) return;
+        const complete = preceding + pending.slice(0, end);
+        const delta = DLPService.scrub(complete).slice(DLPService.scrub(preceding).length);
+        preceding = complete.trimEnd().split(/\s+/).slice(-2).join(' ') + ' ';
+        pending = pending.slice(end);
+        if (delta) live.update({ delta });
+    };
 }
 
 function backgroundToolNames(options: BackgroundTaskOptions): string[] {
@@ -196,7 +235,8 @@ export class Supervisor extends EventEmitter {
         isPrivate: boolean,
         instruction?: string,
         tools?: readonly AgentTool[],
-        voiceSuggestion?: string
+        voiceSuggestion?: string,
+        live?: LiveTurn
     ): Promise<string> {
         if (this.ownerQueue.length >= OWNER_QUEUE_LIMIT) {
             throw new Error(SUPERVISOR_BUSY_MESSAGE);
@@ -204,10 +244,11 @@ export class Supervisor extends EventEmitter {
         try {
             const reply = await this.withRunSlot('owner', signal, false, (run) =>
                 isPrivate
-                    ? this.executePrivateTurn(text, run, instruction, voiceSuggestion)
+                    ? this.executePrivateTurn(text, run, instruction, voiceSuggestion, live)
                     : this.executeOwnerTurn(text, () => undefined, run, {
                           extraSystemInstruction: instruction,
                           voiceSuggestion,
+                          live,
                           tools
                       })
             );
@@ -284,11 +325,13 @@ export class Supervisor extends EventEmitter {
             onStatus?: StatusUpdateHandler;
             extraSystemInstruction?: string;
             voiceSuggestion?: string;
+            live?: LiveTurn;
             tools?: readonly AgentTool[];
         }
     ): Promise<string> {
         logger.info(`🤖 Supervisor processing request (${content.length} characters)`);
         const signal = run.controller.signal;
+        const report = turn.live && companionOutput(turn.live, signal);
 
         // Track whether memory-mutating tools were used this turn
         let memoryMutated = false;
@@ -332,16 +375,17 @@ export class Supervisor extends EventEmitter {
                                 callIdToNameMap.set(event.callId, event.toolName);
                             }
 
-                            const argsPreview = JSON.stringify(
-                                DLPService.scrubDeep(event.toolArgs ?? {})
-                            );
-                            const truncatedArgs =
-                                argsPreview.length > 150
-                                    ? argsPreview.substring(0, 150) + '...'
-                                    : argsPreview;
-
                             logger.info(`🛠️  [Tool #${toolCallCount}] ${event.toolName}`);
-                            logger.info(`   📥 Input: ${truncatedArgs}`);
+                            if (!turn.live) {
+                                const argsPreview = JSON.stringify(
+                                    DLPService.scrubDeep(event.toolArgs ?? {})
+                                );
+                                const truncatedArgs =
+                                    argsPreview.length > 150
+                                        ? argsPreview.substring(0, 150) + '...'
+                                        : argsPreview;
+                                logger.info(`   📥 Input: ${truncatedArgs}`);
+                            }
 
                             // Detect memory-mutating MCP tool calls
                             const toolName = event.toolName;
@@ -358,7 +402,7 @@ export class Supervisor extends EventEmitter {
                         }
 
                         // Log tool responses
-                        if (event.type === 'tool_response' && event.toolName) {
+                        if (!turn.live && event.type === 'tool_response' && event.toolName) {
                             const toolName = callIdToNameMap.get(event.toolName) || 'unknown_tool';
                             const content = DLPService.scrubTextOrJson(event.content || '');
 
@@ -387,7 +431,8 @@ export class Supervisor extends EventEmitter {
                         if (event.type === 'done' && event.usageStats) {
                             await this.sessionManager.updateUsage(event.usageStats);
                         }
-                        await onEvent(scrubEvent(event));
+                        if (report) report(event);
+                        else await onEvent(scrubEvent(event));
                     },
                     sessionIdToUse || undefined,
                     turn.attachments,
@@ -398,6 +443,9 @@ export class Supervisor extends EventEmitter {
                             extraSystemInstruction: turn.extraSystemInstruction
                         }),
                         ...(turn.voiceSuggestion && { voiceSuggestion: turn.voiceSuggestion }),
+                        ...(turn.live?.attachments.length && {
+                            companionAttachments: turn.live.attachments
+                        }),
                         ...(turn.tools !== undefined && { tools: turn.tools })
                     }
                 );
@@ -450,17 +498,21 @@ export class Supervisor extends EventEmitter {
         text: string,
         run: ActiveRun,
         instruction: string | undefined,
-        voiceSuggestion?: string
+        voiceSuggestion?: string,
+        live?: LiveTurn
     ): Promise<string> {
-        return this.tarsEngine.run(text, () => undefined, randomUUID(), undefined, undefined, {
+        const signal = run.controller.signal;
+        const report = live ? companionOutput(live, signal) : () => undefined;
+        return this.tarsEngine.run(text, report, randomUUID(), undefined, undefined, {
             ephemeral: true,
             allowedToolNames: [],
             allowNotifications: false,
             allowMemoryWrites: false,
             recallWorkspace: false,
             modelRole: 'chat',
-            signal: run.controller.signal,
+            signal,
             ...(voiceSuggestion && { voiceSuggestion }),
+            ...(live?.attachments.length && { companionAttachments: live.attachments }),
             ...(instruction !== undefined && { extraSystemInstruction: instruction })
         });
     }

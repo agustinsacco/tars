@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Supervisor } from '../../supervisor/supervisor.js';
 import { RunCancelledError } from '../../supervisor/tars-engine.js';
 import type { TarsEvent } from '../../types/index.js';
+import type { LiveTurn } from '../../gateway/gateway-types.js';
+import { DLPService } from '../../utils/dlp-service.js';
 
 vi.mock('../../memory/memory-manager.js', () => ({
     MemoryManager: vi.fn().mockImplementation(function MemoryManagerMock() {
@@ -108,6 +110,113 @@ describe('Supervisor.runCompanion', () => {
         expect(sessionManager.touchActivity).not.toHaveBeenCalled();
         expect(sessionManager.updateUsage).not.toHaveBeenCalled();
         expect(engine.compressSession).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])(
+        'streams only safe assistant text and fixed activity (private: %s)',
+        async (isPrivate) => {
+            const update = vi.fn<LiveTurn['update']>();
+            const attachments: LiveTurn['attachments'] = [
+                { name: 'note.txt', mime: 'text/plain', data: 'bm90ZQ==' }
+            ];
+            const visible = () => update.mock.calls.map(([event]) => event.delta).join('');
+            const key = `sk-proj-${'a'.repeat(36)}`;
+            const reply = `First words. ${key} TOKEN = sensitive-value last.`;
+            engine.run.mockImplementationOnce(async (_prompt, onEvent) => {
+                await onEvent({ type: 'thought', content: 'hidden reasoning' });
+                await onEvent({ type: 'text', role: 'user', content: 'user input' });
+                await onEvent({
+                    type: 'tool_call',
+                    toolName: 'hidden_tool',
+                    toolArgs: { field: 'hidden arguments' }
+                });
+                await onEvent({ type: 'tool_response', content: 'hidden result' });
+                const text = (content: string) =>
+                    onEvent({ type: 'text', role: 'assistant', content });
+                await text(`First words. ${key.slice(0, 31)}`);
+                expect(visible()).toBe('First words. ');
+                await text(`${key.slice(31)} TOKEN `);
+                await text('= ');
+                await text('sensiti');
+                expect(visible()).not.toContain('sensiti');
+                await text('ve-value last.');
+                await onEvent({ type: 'done' });
+                return reply;
+            });
+
+            const result = await supervisor.runCompanion(
+                'review',
+                new AbortController().signal,
+                isPrivate,
+                undefined,
+                [],
+                undefined,
+                { attachments, update }
+            );
+
+            expect(engine.run.mock.calls[0][3]).toBeUndefined();
+            expect(engine.run.mock.calls[0][5]).toMatchObject({
+                companionAttachments: attachments
+            });
+            expect(visible()).toBe(DLPService.scrub(reply));
+            expect(result).toBe(visible());
+            expect(update).toHaveBeenCalledWith({ activity: 'Using a tool…' });
+            expect(update).toHaveBeenCalledWith({ activity: 'Writing…' });
+            expect(JSON.stringify(update.mock.calls)).not.toMatch(
+                /hidden|user input|sensitive-value|aaaaaaa/
+            );
+            expect(sessionManager.load).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
+        }
+    );
+
+    it('withholds multiline private-key material split across chunks', async () => {
+        const update = vi.fn<LiveTurn['update']>();
+        engine.run.mockImplementationOnce(async (_prompt, onEvent) => {
+            const chunks = [
+                'Safe. -----BE',
+                'GIN RSA PRIVATE KEY-----\n',
+                'hidden material\n',
+                '-----END RSA PRIVATE KEY-----'
+            ];
+            for (const content of chunks)
+                await onEvent({ type: 'text', role: 'assistant', content });
+            await onEvent({ type: 'done' });
+            return chunks.join('');
+        });
+        const result = await supervisor.runCompanion(
+            'q',
+            new AbortController().signal,
+            true,
+            undefined,
+            [],
+            undefined,
+            { attachments: [], update }
+        );
+        expect(update.mock.calls.map(([event]) => event.delta).join('')).toBe('Safe. ');
+        expect(result).not.toContain('hidden material');
+    });
+
+    it('does not forward late updates after cancellation', async () => {
+        const update = vi.fn<LiveTurn['update']>();
+        const controller = new AbortController();
+        engine.run.mockImplementationOnce(async (_prompt, onEvent) => {
+            await onEvent({ type: 'text', role: 'assistant', content: 'Visible. pending' });
+            controller.abort();
+            await onEvent({ type: 'text', role: 'assistant', content: ' late.' });
+            await onEvent({ type: 'done' });
+            throw new RunCancelledError();
+        });
+        const turn = supervisor.runCompanion(
+            'q',
+            controller.signal,
+            true,
+            undefined,
+            [],
+            undefined,
+            { attachments: [], update }
+        );
+        await expect(turn).rejects.toBeInstanceOf(RunCancelledError);
+        expect(update.mock.calls.map(([event]) => event.delta).join('')).toBe('Visible. ');
     });
 
     it('uses a fresh session id for every private turn', async () => {
