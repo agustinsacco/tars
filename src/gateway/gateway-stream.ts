@@ -256,8 +256,13 @@ export class GatewayStreams {
         if (request.method !== 'GET') throw new GatewayError(405, 'Method not allowed');
         if (request.headers['sec-websocket-protocol'] !== undefined)
             throw new GatewayError(400, 'Subprotocols are not supported');
-        if (this.connections.size >= MAX_CONNECTIONS)
-            throw new GatewayError(503, 'Too many realtime streams');
+        if (this.connections.size >= MAX_CONNECTIONS) {
+            // Half-open handshakes cannot reserve all slots for the entire hello deadline.
+            // Never evict a connection that already redeemed its ticket.
+            const waiting = [...this.connections].find((peer) => !peer.deviceId);
+            if (!waiting) throw new GatewayError(503, 'Too many realtime streams');
+            waiting.close('overload');
+        }
         this.server.handleUpgrade(request, socket, head, (webSocket) => {
             const connection = new StreamConnection(webSocket, this.options, (closed, kind) => {
                 this.connections.delete(closed);

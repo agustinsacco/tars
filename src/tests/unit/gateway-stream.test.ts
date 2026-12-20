@@ -546,11 +546,9 @@ describe('gateway realtime socket', () => {
         const { port, stream, server } = await startGateway();
         const held = [await ready(port), await connect(port), await connect(port)];
         held.push(await connect(port));
-        expect(await refused(port)).toBe(503);
-        held[1].socket.close();
-        await held[1].closed;
-        held[1] = await connect(port);
-        expect(await refused(port)).toBe(503);
+        const newcomer = await connect(port);
+        expect(await held[1].closed).toBe(1006);
+        held[1] = newcomer;
 
         const stopping = server.stop();
         expect(await Promise.all(held.map((client) => client.closed))).toEqual([

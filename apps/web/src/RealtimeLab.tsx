@@ -108,7 +108,8 @@ export function useRealtimeCore(personal: boolean) {
     });
     const result = turn.data;
     const terminal = result && ['done', 'failed', 'cancelled'].includes(result.state);
-    const pending = !!request && request.admission !== 'rejected' && !terminal;
+    const missing = turn.error instanceof ApiError && [404, 410].includes(turn.error.status);
+    const pending = !!request && !missing && request.admission !== 'rejected' && !terminal;
     useEffect(() => {
         if (terminal) {
             for (const key of ['history', 'inbox', 'calendar', 'settings'])

@@ -419,7 +419,7 @@ export class RealtimeAudio {
 
     private enqueue(pcm: string) {
         const now = performance.now();
-        if (this.clock.depth && now - this.clock.oldest > 2000) {
+        if (this.clock.depth && now - this.clock.oldest > 3500) {
             this.report({ event: 'overrun', count: 1 });
             this.stop('No audio response for two seconds. Tap to restart.');
             return;

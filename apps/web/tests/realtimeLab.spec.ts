@@ -285,6 +285,19 @@ test('cancellation is separate from stopping audio and not final until Core conf
     await expect(page.getByText('Cancelled by Core.')).toBeVisible();
 });
 
+test('a missing Core admission can be dismissed without replaying a request', async ({ page }) => {
+    const host = await open(page);
+    await page.route('**/v2/turns/*', (r) => r.fulfill({ status: 404, json: {} }));
+    await button(page, 'Start live audio').click();
+    await expect(page.getByText(caption)).toBeVisible();
+    await page.evaluate(() => window.talkMic.speak());
+    await button(page, 'Confirm & send to Core').click();
+    await expect(page.getByText(/Status unknown/)).toBeVisible();
+    await button(page, 'Dismiss receipt').click();
+    await expect(page.getByText(/Status unknown/)).toHaveCount(0);
+    expect(host.sends).toHaveLength(1);
+});
+
 test('an unrelated turn cannot be displayed as a verified answer or cause a second submission', async ({
     page
 }) => {

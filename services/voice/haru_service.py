@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import haru
@@ -52,8 +53,11 @@ def manage(home, action):
     if action == 'enable' and props.get('LoadState') == 'not-found' and not os.path.lexists(path):
         haru.check(home)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w', encoding='utf8') as target:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', encoding='utf8') as target:
             target.write(content)
+            target.flush()
+            os.fsync(target.fileno())
+            os.link(target.name, path)
     if (path.is_symlink() or not path.is_file() or path.stat().st_uid != os.getuid()
             or path.stat().st_mode & 0o022 or path.stat().st_size > 8192 or path.read_bytes() != content.encode()):
         raise ValueError('No matching managed service. Use enable --yes after installing the runtime.')

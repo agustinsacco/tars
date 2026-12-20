@@ -159,6 +159,8 @@ internal class DuplexAudio(
                 // Small writes bound how much stale speech can follow a flush.
                 while (running && offset < chunk.size && playback.current(epoch)) {
                     val count = speaker.write(chunk, offset, minOf(DUPLEX_FRAME_BYTES, chunk.size - offset))
+                    // A concurrent flush pauses AudioTrack and can interrupt a blocking write.
+                    if (!playback.current(epoch)) break
                     if (count <= 0) {
                         if (running) failed()
                         return
