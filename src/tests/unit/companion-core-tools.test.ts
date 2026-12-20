@@ -155,6 +155,14 @@ describe('coreTools', () => {
         expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Reading calendar' });
     });
 
+    it('a proposed calendar tool cannot override a declined calendar read', async () => {
+        mocks.handleAttention.mockResolvedValue({ tasks: [] });
+        const { call } = setup('Do not read my calendar.');
+        const result = JSON.parse(await call('upcoming_calendar', { days: 1 }));
+        expect(result.connected).toMatch(/^Not read/);
+        expect(mocks.listConnectorCalendar).not.toHaveBeenCalled();
+    });
+
     it('upcoming_calendar reads connected calendars when asked, bounded and capped', async () => {
         const start = new Date(Date.now() + DAY).toISOString();
         mocks.listConnectorCalendar.mockResolvedValue({

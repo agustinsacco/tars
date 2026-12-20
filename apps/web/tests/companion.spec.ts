@@ -172,6 +172,7 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
             return json({});
         }
         if (path.startsWith('turns/')) return json(turn);
+        if (path === 'activity') return json({ available: true, workers: [] });
         if (path === 'memory/one') return json({ versions: [memory.memories[0]] });
         return json(
             (
@@ -219,6 +220,37 @@ test('host approval, tab-only bearer, message, cancellation and private transcri
     await expect(field).toBeVisible();
     await expect(page.getByText('keep private')).toHaveCount(0);
     expect(errors).toEqual([]);
+});
+
+test('Activity shows timing, cache reuse and verified tool counts for the last personal response', async ({
+    page
+}) => {
+    await boot(page);
+    await page.route('**/v2/turns/*', (route) =>
+        route.fulfill({
+            json: {
+                id: route.request().url().split('/').at(-1),
+                state: 'done',
+                text: 'Received.',
+                metrics: {
+                    mode: 'text',
+                    elapsedMs: 620,
+                    firstTextMs: 405,
+                    inputTokens: 10000,
+                    cachedTokens: 9910,
+                    outputTokens: 25,
+                    toolCalls: 2
+                }
+            }
+        })
+    );
+    await page.getByLabel('Message Tars').fill('Check my schedule');
+    await page.getByLabel('Message Tars').press('Enter');
+    await expect(page.getByText('Received.')).toBeVisible();
+    await button(page, 'Settings').click();
+    await page.getByText('Activity', { exact: true }).click();
+    await expect(page.getByText(/0.62 s in Core · 2 tool calls/)).toBeVisible();
+    await expect(page.getByText('99% of input reported cached')).toBeVisible();
 });
 
 test('web and phone navigation, revision-bound memory change, settings and device revocation', async ({

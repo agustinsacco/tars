@@ -50,6 +50,7 @@ const ACTIVITY = {
     skills: 'Checking skills'
 } as const;
 
+const DECLINED_READ = /\b(?:not|don't|don’t|never|without)\b/i;
 const CALENDAR_INTENT =
     /\b(calendar|events?|scheduled?|appointments?|meetings?|agenda|upcoming|calls?|reminders?)\b/i;
 // A draft, quoted message or instruction not to read mail is not a grant. Match
@@ -75,7 +76,7 @@ export function initialCoreRead(text: string, workers: boolean): CoreContext['re
         )
     )
         return;
-    if (/\b(?:not|don't|don’t|never|without)\b/i.test(request)) return;
+    if (DECLINED_READ.test(request)) return;
     if (workers && /\b(?:workers?|background jobs?)\b/i.test(request))
         return { name: 'list_workers', args: {} };
     if (/\bskills?\b/i.test(request)) return { name: 'list_skills', args: {} };
@@ -211,16 +212,14 @@ export function coreTools(
                 const result: Record<string, unknown> = {
                     from,
                     to,
-                    reminders: due
-                        .slice(0, MAX_REMINDERS)
-                        .map(({ title, nextRun }) => ({
-                            title: line(title, 140),
-                            nextRun,
-                            localTime: display.format(new Date(nextRun))
-                        })),
+                    reminders: due.slice(0, MAX_REMINDERS).map(({ title, nextRun }) => ({
+                        title: line(title, 140),
+                        nextRun,
+                        localTime: display.format(new Date(nextRun))
+                    })),
                     remindersTruncated: due.length > MAX_REMINDERS
                 };
-                if (CALENDAR_INTENT.test(request)) {
+                if (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request)) {
                     const data = await listConnectorCalendar(home, { from, to }, active);
                     active.throwIfAborted();
                     result.connected = {
