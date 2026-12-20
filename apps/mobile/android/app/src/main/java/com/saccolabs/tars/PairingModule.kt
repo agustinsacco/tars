@@ -116,6 +116,10 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
         }
     }
 
+    @ReactMethod fun updates() {
+        context.runOnUiQueueThread { context.currentActivity?.let(AndroidUpdates::show) }
+    }
+
     @ReactMethod fun scan(promise: Promise) = launch(promise) {
         val scan = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             .setBeepEnabled(false).setPrompt("Scan the invite on your Tars host")

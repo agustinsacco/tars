@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/DocLayout.astro
-title: Android APK preview
-description: Verify a test build, pair the native launcher and understand foreground-only behavior.
+title: Android installation and updates
+description: Verify a signed build, pair the native launcher and understand foreground-only behavior.
 section: Get Started
 ---
 
@@ -17,25 +17,25 @@ test APK, open your private HTTPS address in a supported browser.
   `100.64.0.0/10` or IPv6 ULA addresses. No public address, redirect, subpath, cleartext fallback or
   certificate override. Join the same private network as the host.
 
-## Obtain and verify a preview
+## Install and update
 
-1. Open [Android APK workflow runs](https://github.com/agustinsacco/tars/actions/workflows/android.yml).
-   Choose a successful **preview** build from a trusted revision. Check the repository, branch and
-   commit, not just the artifact name. Avoid unreviewed pull request builds.
-2. Download `tars-android-preview` under **Artifacts** and unzip it. GitHub may require sign-in;
-   preview artifacts expire after seven days. If none is available, a maintainer can run **Android
-   APK** with **release** unchecked. This is not a permanent download or a production release.
-3. In the extracted directory, verify the checksum. Stop if verification fails. A checksum beside
-   the APK checks file integrity, not the publisher's identity.
+1. Find the newest **TARS Android** build in [GitHub Releases](https://github.com/agustinsacco/tars/releases).
+   Use a release tagged `android-<number>`, not a server release or CI artifact. If there is no
+   Android release yet, keep your existing app or use your private web address.
+2. Download `tars.apk` and `tars.apk.sha256`. On a trusted computer, run
+   `sha256sum -c tars.apk.sha256`. Verify the signing certificate with
+   `apksigner verify --print-certs tars.apk` against the fingerprint from your administrator.
+3. Open the APK on your phone. Android may ask you to allow installs from your browser.
+   The stable app installs alongside the old preview. Pair the stable app once and check your
+   history before revoking the old preview device. Drafts and notification settings do not
+   transfer between the two apps.
+4. For future builds, choose **Check for Android updates** in Settings or press Back to the
+   launcher. Confirm the GitHub check, review the notes, then tap **Download update**.
+   Open the download and select **Update**. Android verifies the signature. If Android won't
+   update, keep the installed app and confirm the build and signer with your administrator.
 
-```bash
-sha256sum -c tars-preview.apk.sha256
-```
-
-4. Install `tars-preview.apk` on a test device, or use `adb install tars-preview.apk` from a trusted
-   development machine. The non-debuggable `.preview` app uses a disposable signing key. Revoke
-   the previous pairing and uninstall the old preview before replacing it. Don't use preview builds
-   with production data. See the [native build and signing notes](https://github.com/agustinsacco/tars/tree/main/apps/mobile).
+Only a confirmed update check contacts the public GitHub release API. It sends no private host
+address, pairing token or messages. Your server and Android app update separately.
 
 ## Pair and use
 

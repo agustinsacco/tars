@@ -34,6 +34,23 @@ async function launch(page: Page, mobile = false) {
     return writes;
 }
 
+test('only an update-capable Android launcher receives a native update request', async ({
+    page
+}) => {
+    await launch(page, true);
+    await page.goto('/');
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    const check = page.getByRole('button', { name: 'Check for Android updates' });
+    await settings.click();
+    await expect(check).toHaveCount(0);
+    await page.addInitScript(() => Object.assign(window, { __TARS_UPDATES__: true }));
+    await page.reload();
+    await settings.click();
+    await check.click();
+    const events = await page.evaluate(() => (window as unknown as { events: unknown[] }).events);
+    expect(events).toContainEqual({ type: 'updates' });
+});
+
 test('a slow reopen has a single branded gate, restores personal text only, and never sends it', async ({
     page
 }) => {
