@@ -144,4 +144,7 @@ jobs:
             - run: npm run test:voice
             - run: npm run build
             - run: npm run test:canary
+            - run: ./node_modules/.bin/playwright install --with-deps chromium
+            - run: npm run test:companion
+            - run: npm run test:browser --prefix apps/web
             - run: npm pack --dry-run --ignore-scripts

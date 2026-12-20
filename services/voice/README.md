@@ -107,6 +107,19 @@ Expect `/health` to report both models `warm`, a playable WAV, and transcript te
 - Gateway adapter: `handleVoice(home, method, path, body)` in `src/voice/voice-service.ts`. Pass the raw request bytes in a `Buffer` for transcription and parsed JSON for synthesis. Return a `Buffer` verbatim as `audio/wav` with `Cache-Control: no-store`, or JSON for transcript/errors. The authenticated gateway must enforce body limits as it reads, not after allocating the complete request. Keep any upstream proxy deadline above the adapter's **50 seconds**. A single gateway request is admitted per sidecar; parallel requests are rejected instead of queued.
 - The sidecar serializes requests and kills the model worker if inference exceeds **45 seconds** (or if worker IPC fails). The next request to that model reloads it within the same deadline; restart the service to prewarm if cold starts cannot fit. First startup allows up to **120 seconds per model**, and only then opens its socket. Playback interruption is client-side; this batch contract does not provide streaming, server-side client cancellation, a wake detector or duplex media.
 
+## Linux user service
+
+Qualify a profile in the foreground first. Stop that foreground process. Run the following from a stable installation directory, not a temporary checkout. The first command only prints the unit. The second creates a **new** user unit and starts it. It refuses to overwrite an existing unit.
+
+```sh
+python3 install-user-service.py --profile cpu
+python3 install-user-service.py --profile cpu --apply
+systemctl --user status tars-voice
+curl --fail --unix-socket "$HOME/.tars/voice/sidecar.sock" http://localhost/health
+```
+
+Use the same `--profile`, `--runtime`, `--models`, `--home`, `--piper-voice` and `--cpu-threads` options as the tested setup. The unit only permits Unix sockets. Check user-manager lifetime on a headless host. To stop the service and disable automatic startup, run `systemctl --user disable --now tars-voice`. If the package's absolute path changes during an upgrade, update the unit and verify the socket again.
+
 ## Tests without model weights
 
 From the repository root, run `python3 -B -m unittest discover -s services/voice/tests` and `npm test -- src/tests/voice-service.test.ts`. These use synthetic WAV frames, temporary private sockets, and bounded test workers; no model weights, credentials, or external network are required.

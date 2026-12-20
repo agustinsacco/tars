@@ -8,3 +8,7 @@ logs/
 CHANGELOG.md
 dash/.next/
 site/.astro/
+apps/web/test-results/
+apps/web/playwright-report/
+apps/mobile/android/.gradle/
+apps/mobile/android/app/build/

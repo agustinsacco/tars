@@ -257,6 +257,7 @@ export class Config {
 
         if (
             !this.discordToken &&
+            !fs.existsSync(path.join(this.homeDir, 'companion', 'listener.json')) &&
             !Object.values(this.channels).some((channel) => channel.enabled)
         ) {
             logger.warn('⚠️ No active communication channels found. Please run `tars setup`.');

@@ -41,6 +41,7 @@
         "build": "npm run build:src && npm run build:extensions && npm run build:web",
         "build:web": "npm run build --prefix apps/web && node scripts/package-web.mjs",
         "test:web": "npm test --prefix apps/web",
+        "test:companion": "node --import tsx --test tests/companion/journey.test.ts",
         "test:voice": "python3 -B -m unittest discover -s services/voice/tests",
         "build:src": "npm run clean:src && tsc --project tsconfig.build.json && node scripts/set-cli-mode.mjs",
         "build:extensions": "npm run build --prefix extensions/memory && npm run build --prefix extensions/search && npm run build --prefix extensions/tasks",

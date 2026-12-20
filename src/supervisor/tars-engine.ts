@@ -631,7 +631,11 @@ export class TarsEngine extends EventEmitter {
      * instruction is appended last.
      */
     private getSystemPrompt(
-        options: { recallWorkspace?: boolean; extraSystemInstruction?: string } = {}
+        options: {
+            recallWorkspace?: boolean;
+            extraSystemInstruction?: string;
+            includeSkills?: boolean;
+        } = {}
     ): string {
         const systemPromptPath = this.tarsConfig.systemPromptPath;
         let systemPrompt = '';
@@ -645,6 +649,8 @@ export class TarsEngine extends EventEmitter {
         if (options.recallWorkspace === false) return withExtraInstruction(systemPrompt);
 
         systemPrompt += this.workspacePromptSnapshot ?? '';
+        // Never advertise host skills to a tool-free client or pay their context cost on voice turns.
+        if (options.includeSkills === false) return withExtraInstruction(systemPrompt);
 
         try {
             const { skills } = loadSkills({
@@ -694,6 +700,7 @@ export class TarsEngine extends EventEmitter {
         if (recallWorkspace) await this.ensureWorkspaceSnapshot();
         const promptOptions = {
             recallWorkspace,
+            includeSkills: options.tools?.length !== 0 && options.allowedToolNames?.length !== 0,
             extraSystemInstruction: [
                 options.extraSystemInstruction,
                 ...(recallWorkspace && !options.ephemeral && !options.tools

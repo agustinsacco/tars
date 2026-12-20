@@ -29,7 +29,14 @@ async function main(): Promise<void> {
             model: config.piModel,
             supervisor
         });
-        await channelManager.start();
+        try {
+            await channelManager.start();
+        } catch (error) {
+            if (!companion) throw error;
+            logger.warn(
+                'Optional channels failed to start. The paired companion remains available.'
+            );
+        }
         await workers
             .start()
             .catch(() =>
@@ -55,6 +62,7 @@ async function main(): Promise<void> {
             pulse.stop();
             cron.stop();
             await dashboard.stop();
+            await tarsEngine.shutdown();
             process.exit(0);
         };
         process.on('SIGINT', shutdown);
