@@ -37,7 +37,7 @@ export const WEB_CONTENT_SECURITY_POLICY = [
     "media-src 'self' blob:",
     "font-src 'self' data:",
     "connect-src 'self'",
-    "worker-src 'none'",
+    "worker-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

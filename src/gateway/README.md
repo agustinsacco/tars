@@ -148,4 +148,4 @@ exists, the gateway serves an explicit `503` "not installed" page.
   the root are refused.
 - **Routing:** unknown extensionless paths fall back to `index.html`.
 - **Caching:** `/assets/*` is immutable; everything else is `no-cache`.
-- **Policy:** the CSP allows `connect-src 'self'` and blocks service workers (`worker-src 'none'`).
+- **Policy:** the CSP allows `connect-src 'self'` and same-origin workers (`worker-src 'self'`).
