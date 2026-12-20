@@ -1,0 +1,25 @@
+.realtime-profile.stack {
+    flex: none;
+    gap: 12px;
+    padding: clamp(12px, 3.5vw, 16px);
+}
+.realtime-profile .field {
+    grid-template-columns: minmax(0, 1fr);
+}
+.realtime-profile .row {
+    padding: 0;
+}
+.realtime-style,
+.realtime-actions {
+    display: grid;
+    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+}
+.realtime-actions .soft,
+.realtime-actions .solid {
+    padding: 10px;
+}
+.realtime-profile input[type='file'] {
+    font-size: 13px;
+    max-width: 100%;
+}
