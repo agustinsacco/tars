@@ -11,10 +11,22 @@ export interface Attachment {
     data: string;
 }
 
+/** Source-device only, transient. Never persist tool arguments, output or timing for private turns. */
+export interface CoreMetrics {
+    mode: 'voice' | 'text';
+    elapsedMs: number;
+    firstTextMs?: number;
+    inputTokens: number;
+    cachedTokens?: number;
+    outputTokens: number;
+    toolCalls: number;
+}
+
 export interface LiveTurn {
+    complete?: (metrics: CoreMetrics) => void;
     attachments: Attachment[];
     /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */
-    update: (event: { delta?: string; activity?: string }) => void;
+    update: (event: { delta?: string; activity?: string; reset?: boolean }) => void;
 }
 
 /**

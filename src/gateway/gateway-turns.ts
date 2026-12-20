@@ -5,6 +5,7 @@ import {
     GatewayError,
     type Attachment,
     type GatewayRun,
+    type CoreMetrics,
     type LiveTurn,
     type VoiceHandoff
 } from './gateway-types.js';
@@ -41,6 +42,7 @@ interface PendingTurn {
     attachments: Attachment[];
     attachmentBytes: number;
     privateMac?: string;
+    metrics?: CoreMetrics;
     partial?: string;
     activity?: string;
     state: TurnState;
@@ -54,6 +56,7 @@ interface PendingTurn {
 }
 
 export interface TurnView {
+    metrics?: CoreMetrics;
     id: string;
     state: TurnState;
     text: string;
@@ -197,6 +200,7 @@ function settleWithin(promise: Promise<void> | undefined, ms: number): Promise<v
  * retention window. Nothing admitted by an earlier process is ever re-run.
  */
 export class GatewayTurns {
+    private readonly latest = new Map<string, { id: string; metrics: CoreMetrics }>();
     private readonly live = new Map<string, PendingTurn>();
     private readonly queue: string[] = [];
     private bufferedAttachmentBytes = 0;
@@ -302,7 +306,15 @@ export class GatewayTurns {
         if (!stored || (stored.isPrivate && stored.deviceId !== deviceId))
             throw new GatewayError(404, 'Turn not found');
         if (stored.isPrivate) throw new GatewayError(410, 'Private turn is no longer available');
-        return { id, state: stored.state, text: stored.result ?? '' };
+        const last = this.latest.get(deviceId);
+        return {
+            id,
+            state: stored.state,
+            text: stored.result ?? '',
+            ...(last?.id === id &&
+                stored.deviceId === deviceId &&
+                stored.state === 'done' && { metrics: last.metrics })
+        };
     }
 
     /**
@@ -320,6 +332,7 @@ export class GatewayTurns {
 
     /** Revocation fence: stops the device's queued and running work and drops private replies. */
     fenceDevice(deviceId: string): void {
+        this.latest.delete(deviceId);
         for (const live of [...this.live.values()]) {
             if (live.deviceId !== deviceId) continue;
             if (isTerminal(live.state)) {
@@ -333,6 +346,7 @@ export class GatewayTurns {
     /** Stops accepting turns, fails queued ones and aborts the running one. */
     async stop(): Promise<void> {
         this.stopped = true;
+        this.latest.clear();
         for (const id of this.queue.splice(0)) {
             const live = this.live.get(id);
             if (live) this.finish(live, 'failed', SHUTDOWN_NOTICE);
@@ -376,8 +390,13 @@ export class GatewayTurns {
     private progress(live: PendingTurn): LiveTurn {
         return {
             attachments: live.attachments,
-            update: ({ delta, activity }) => {
+            complete: (metrics) => {
+                if (!live.isPrivate && live.state === 'running' && !live.cause)
+                    live.metrics = metrics;
+            },
+            update: ({ delta, activity, reset }) => {
                 if (live.state !== 'running' || live.cause) return;
+                if (reset) live.partial = undefined;
                 const remaining = MAX_PARTIAL_CHARS - (live.partial?.length ?? 0);
                 if (delta && remaining > 0)
                     live.partial = (live.partial ?? '') + delta.slice(0, remaining);
@@ -467,6 +486,9 @@ export class GatewayTurns {
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.
             this.reportError(live, error);
+        }
+        if (state === 'done' && live.metrics && !live.isPrivate && !live.cause && !this.stopped) {
+            this.latest.set(live.deviceId, { id: live.id, metrics: live.metrics });
         }
         live.state = state;
         live.result = text;

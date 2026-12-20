@@ -57,6 +57,57 @@ describe('TarsEngine companion attachments', () => {
         return { engine, faux, stream };
     }
 
+    it('keeps the same prefix and read tools across speech, text and tool follow-ups without storing temporary evidence', async () => {
+        const { engine, faux, stream } = harness();
+        const execute = vi.fn(async () => ({
+            content: [fauxText('temporary result')],
+            details: {}
+        }));
+        const tools = [
+            {
+                name: 'lookup',
+                label: 'Lookup',
+                description: 'Scoped read',
+                parameters: Type.Object({}),
+                execute
+            }
+        ];
+        faux.setResponses([
+            fauxAssistantMessage('Hi.'),
+            fauxAssistantMessage([fauxToolCall('lookup', {})], { stopReason: 'toolUse' }),
+            fauxAssistantMessage('Verified.'),
+            fauxAssistantMessage('Done.')
+        ]);
+        const coreContext = { mode: 'text' as const, memories: '[]' };
+        await engine.runSync('Hello', session, { coreContext, tools });
+        const voice = { ...coreContext, mode: 'voice' as const, memories: 'memory-two' };
+        expect(
+            await engine.runSync('Check it', session, {
+                coreContext: voice,
+                tools,
+                voiceSuggestion: 'briefly'
+            })
+        ).toBe('Verified.');
+        await engine.runSync('Thanks', session, { coreContext, tools });
+        expect(execute).toHaveBeenCalledTimes(1);
+        const [first, spoken, followup, next] = stream.mock.calls.map((call) => call[1]);
+        for (const request of [spoken, followup, next]) {
+            expect(request.systemPrompt).toBe(first.systemPrompt);
+            expect(request.systemPrompt ?? '').not.toMatch(/time-|memory-|briefly/);
+            expect(request.tools).toEqual(first.tools);
+            expect(request.messages.slice(0, 2)).toEqual(spoken.messages.slice(0, 2));
+        }
+        expect(spoken.messages[0].content).toEqual(first.messages[0].content);
+        expect(JSON.stringify(spoken.messages.at(-1))).toContain('briefly');
+        expect(followup.messages[2]).toEqual(spoken.messages[2]);
+        expect(JSON.stringify(next.messages)).not.toMatch(
+            /time-two|memory-two|briefly|temporary result/
+        );
+        expect(fs.readFileSync(historyPath, 'utf8')).not.toMatch(
+            /memory-|time-|temporary result|briefly/
+        );
+    });
+
     it('adds Pi image and untrusted document blocks only to the current request, never tools or history', async () => {
         const { engine, faux, stream } = harness();
         const execute = vi.fn();

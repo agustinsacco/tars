@@ -40,6 +40,7 @@ import { routeMcpTools } from '../tools/mcp-tool-router.js';
 import { MemoryBridge } from '../memory/ledger-bridge.js';
 
 import { SessionIdSchema, type SessionManager } from './session-manager.js';
+import { coreRequest, type CoreContext } from './core-context.js';
 import { LocalRateLimiter } from './rate-limiter.js';
 import { McpBridge } from './mcp-bridge.js';
 import { ModelManager, type ModelRole, type ModelSource } from './model-manager.js';
@@ -77,6 +78,7 @@ interface EngineRunOptions {
     readonly extraSystemInstruction?: string;
     /** Interpretive hint from the voice frontend. Only include it in this inference request, never history or privileged instructions. */
     readonly voiceSuggestion?: string;
+    readonly coreContext?: CoreContext;
     /** Validated, in-memory companion files. Never add these to Pi's transcript. */
     readonly companionAttachments?: readonly Attachment[];
     /**
@@ -717,12 +719,19 @@ export class TarsEngine extends EventEmitter {
         // Get system prompt (workspace snapshot + skills protocol appended)
         const files = options.companionAttachments;
         const hasFiles = !!files?.length;
+        const core = !hasFiles && !options.ephemeral ? options.coreContext : undefined;
+        if (core && !options.tools) throw new Error('Core requires an explicit tool scope.');
+        let coreSteps = 0;
+        let coreCalls = 0;
         const recallWorkspace = options.recallWorkspace ?? true;
         if (recallWorkspace) await this.ensureWorkspaceSnapshot();
         const promptOptions = {
             recallWorkspace,
             includeSkills:
-                !hasFiles && options.tools?.length !== 0 && options.allowedToolNames?.length !== 0,
+                !core &&
+                !hasFiles &&
+                options.tools?.length !== 0 &&
+                options.allowedToolNames?.length !== 0,
             extraSystemInstruction: [
                 options.extraSystemInstruction,
                 hasFiles &&
@@ -773,6 +782,12 @@ export class TarsEngine extends EventEmitter {
             // Final-operation authorization and cancellation fence: a hidden or
             // routed tool cannot run, and no tool starts after cancellation.
             beforeToolCall: async ({ toolCall, args }) => {
+                if (core && (coreSteps >= 6 || ++coreCalls > 8))
+                    return {
+                        block: true,
+                        reason: 'Read limit reached. Summarize verified results.',
+                        terminate: true
+                    };
                 if (signal?.aborted) {
                     return { block: true, reason: 'Run cancelled.', terminate: true };
                 }
@@ -804,6 +819,10 @@ export class TarsEngine extends EventEmitter {
                         ...context,
                         messages: [...context.messages.slice(0, -1), { ...last, content }]
                     };
+                } else if (core) {
+                    if (++coreSteps > 6) throw new Error('Core reached its read limit.');
+                    input = coreRequest(context, prompt, core, options.voiceSuggestion);
+                    if (coreSteps === 6) input = { ...input, tools: [] };
                 } else if (options.voiceSuggestion && last?.role === 'user') {
                     const hint = (text: string) =>
                         JSON.stringify({
@@ -1023,7 +1042,7 @@ export class TarsEngine extends EventEmitter {
             if (signal?.aborted) {
                 // Keep the prompt and any committed tool results, followed by a
                 // note that stops the next turn from resuming or replaying it.
-                if (!options.ephemeral && !hasFiles) {
+                if (!core && !options.ephemeral && !hasFiles) {
                     await this.saveHistory(sid, [
                         ...agent.state.messages,
                         tarsAssistantNote(model, CANCELLED_TURN_NOTE)
@@ -1039,6 +1058,7 @@ export class TarsEngine extends EventEmitter {
                 if (
                     !options.ephemeral &&
                     !hasFiles &&
+                    !core &&
                     turnMessages.some((m) => m.role === 'toolResult')
                 ) {
                     await this.saveHistory(sid, [
@@ -1053,13 +1073,21 @@ export class TarsEngine extends EventEmitter {
             if (!options.ephemeral) {
                 // File-derived diagnostics, reasoning and attempted tool calls must not
                 // enter future prompts. Only the user text and visible reply survive.
-                const messages: AgentMessage[] = hasFiles
-                    ? [
-                          ...agent.state.messages.slice(0, startIndex),
-                          { role: 'user', content: prompt, timestamp: turnMessages[0].timestamp },
-                          tarsAssistantNote(model, DLPService.scrub(reply))
-                      ]
-                    : agent.state.messages;
+                // Core tools are read-only. Do not replay transient connector results,
+                // hidden reasoning, or the speech handoff into the next owner request.
+                const messages: AgentMessage[] =
+                    hasFiles || core
+                        ? [
+                              ...agent.state.messages.slice(0, startIndex),
+                              {
+                                  role: 'user',
+                                  content: prompt,
+                                  timestamp: turnMessages[0].timestamp,
+                                  ...(core && { coreMode: core.mode })
+                              },
+                              tarsAssistantNote(model, DLPService.scrub(reply))
+                          ]
+                        : agent.state.messages;
                 await this.saveHistory(sid, messages);
             }
 
@@ -1121,11 +1149,15 @@ export class TarsEngine extends EventEmitter {
             }
             // A provider can include the complete request in an error. Preserve only
             // the known overflow signal needed by the supervisor's safe retry path.
-            const errorMessage = hasFiles
+            const errorMessage = core
                 ? getErrorMessage(error).includes('exceeds the available context size')
-                    ? 'Attachment request exceeds the available context size.'
-                    : 'Attachment request failed.'
-                : DLPService.scrub(getErrorMessage(error));
+                    ? 'Core request exceeds the available context size.'
+                    : 'Core request failed.'
+                : hasFiles
+                  ? getErrorMessage(error).includes('exceeds the available context size')
+                      ? 'Attachment request exceeds the available context size.'
+                      : 'Attachment request failed.'
+                  : DLPService.scrub(getErrorMessage(error));
             if (options.ephemeral) logger.error('Ephemeral model request failed');
             else logger.error(`❌ Pi Agent execution error: ${errorMessage}`);
 
@@ -1152,7 +1184,7 @@ export class TarsEngine extends EventEmitter {
                 }
             }
 
-            if (hasFiles) throw new Error(errorMessage);
+            if (hasFiles || core) throw new Error(errorMessage);
             throw error;
         } finally {
             signal?.removeEventListener('abort', abortAgent);
