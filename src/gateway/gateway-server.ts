@@ -1,10 +1,17 @@
 import type { Diagnostics } from './diagnostics.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
+import type { Duplex } from 'node:stream';
 import { z } from 'zod';
 import { isDeviceTokenShape } from './gateway-secrets.js';
 import { serveOAuthReturn, serveOAuthResult, type OAuthReturn } from './oauth-return.js';
 import { resolveWebRoot, serveStatic } from './gateway-static.js';
+import {
+    GatewayStreams,
+    STREAM_PATH,
+    refuseUpgrade,
+    type GatewayStream
+} from './gateway-stream.js';
 import {
     GatewayStore,
     gatewayDatabasePath,
@@ -44,6 +51,8 @@ export interface GatewayServerOptions {
     run: GatewayRun;
     onCommitted?: (id: string, text: string, reply: string) => void;
     handle: GatewayHandle;
+    /** Serves the realtime WebSocket. Without it every upgrade is handled as a plain request. */
+    stream?: GatewayStream;
     oauthReturn?: OAuthReturn;
     onDeviceRevoked?: (deviceId: string) => void;
     /** Loopback TCP port. 0 picks a free port. */
@@ -162,6 +171,16 @@ function trustedHost(request: IncomingMessage): string | null {
     return host;
 }
 
+/**
+ * CSP source for the realtime socket. Older browser engines do not match `'self'` against
+ * WebSocket schemes. Built only from an allowlisted host with a numeric port.
+ */
+function streamSource(hostHeader: string): string | undefined {
+    const host = hostHeader.trim().toLowerCase();
+    if (!/^(\[::1\]|[a-z0-9.-]+)(:\d{1,5})?$/.test(host)) return undefined;
+    return `${LOOPBACK_HOSTNAMES.has(hostnameOf(host)) ? 'ws' : 'wss'}://${host}`;
+}
+
 function checkTrustedRequest(request: IncomingMessage): string {
     const host = trustedHost(request);
     const site = request.headers['sec-fetch-site'];
@@ -223,6 +242,7 @@ export class GatewayServer {
     private readonly server: http.Server;
     private readonly store: GatewayStore;
     private readonly turns: GatewayTurns;
+    private readonly streams?: GatewayStreams;
     private readonly options: GatewayServerOptions;
     private readonly now: () => number;
     private readonly allowedHosts: Set<string>;
@@ -268,6 +288,17 @@ export class GatewayServer {
         this.server = http.createServer({ maxHeaderSize: 16 * 1024 }, (request, response) => {
             void this.onRequest(request, response);
         });
+        if (options.stream) {
+            this.streams = new GatewayStreams({
+                stream: options.stream,
+                isDeviceActive: (deviceId) => this.store.isDeviceActive(deviceId),
+                now: this.now,
+                log: (message) => this.log(message)
+            });
+            this.server.on('upgrade', (request, socket, head) =>
+                this.onUpgrade(request, socket, head)
+            );
+        }
         this.server.headersTimeout = 15_000;
         this.server.requestTimeout = 120_000;
         this.server.keepAliveTimeout = 5_000;
@@ -292,7 +323,10 @@ export class GatewayServer {
         const address = this.server.address();
         this.boundPort = typeof address === 'object' && address ? address.port : 0;
         this.lastDataVersion = this.store.dataVersion();
-        this.watcher = setInterval(() => this.pollRevocations(), REVOCATION_POLL_MS);
+        this.watcher = setInterval(() => {
+            this.pollRevocations();
+            this.closeInactiveStreams();
+        }, REVOCATION_POLL_MS);
         this.watcher.unref();
         return { port: this.boundPort };
     }
@@ -303,6 +337,8 @@ export class GatewayServer {
         clearInterval(this.watcher);
         for (const controllers of this.requests.values())
             for (const controller of controllers) controller.abort(new Error('Gateway stopping'));
+        // Upgraded sockets are not HTTP connections; the listener cannot close until they end.
+        this.streams?.close();
         const closed = this.server.listening
             ? new Promise<void>((resolve) => this.server.close(() => resolve()))
             : Promise.resolve();
@@ -333,9 +369,21 @@ export class GatewayServer {
         }
     }
 
+    /** A stream authenticates once, so its device is rechecked for revocation and expiry. */
+    private closeInactiveStreams(): void {
+        try {
+            this.streams?.closeInactive();
+        } catch (error) {
+            this.log(
+                `Gateway stream check failed: ${error instanceof Error ? error.message : String(error)}`
+            );
+        }
+    }
+
     private fence(deviceId: string): void {
         this.fenced.add(deviceId);
         this.turns.fenceDevice(deviceId);
+        this.streams?.closeDevice(deviceId);
         this.options.onDeviceRevoked?.(deviceId);
         for (const controller of this.requests.get(deviceId) ?? [])
             controller.abort(new Error('Device revoked'));
@@ -371,9 +419,45 @@ export class GatewayServer {
             }
             if (method !== 'GET' && method !== 'HEAD')
                 throw new GatewayError(405, 'Method not allowed');
-            serveStatic(this.webRoot, pathname, method, response);
+            serveStatic(
+                this.webRoot,
+                pathname,
+                method,
+                response,
+                this.streams ? streamSource(hostHeader) : undefined
+            );
         } catch (error) {
             this.fail(response, error);
+        }
+    }
+
+    /**
+     * The realtime socket is the only upgrade. The handshake carries no credential, so the host
+     * must be allowlisted and the exact app origin is mandatory, also for native clients. Fetch
+     * metadata is not consulted: a browser cannot forge Origin, and engines differ on whether a
+     * WebSocket handshake carries `Sec-Fetch-Site` at all.
+     */
+    private onUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+        try {
+            if (this.stopping) throw new GatewayError(503, 'Gateway is shutting down');
+            const hostHeader = request.headers.host;
+            if (!hostHeader || !this.allowedHosts.has(hostnameOf(hostHeader)))
+                throw new GatewayError(421, 'Unknown host');
+            if (request.url !== STREAM_PATH) throw new GatewayError(404, 'Not found');
+            const host = hostHeader.trim().toLowerCase();
+            const origin = request.headers.origin;
+            if (
+                origin !== `https://${host}` &&
+                !(LOOPBACK_HOSTNAMES.has(hostnameOf(host)) && origin === `http://${host}`)
+            )
+                throw new GatewayError(403, 'Cross-origin request refused');
+            this.streams!.accept(request, socket, head);
+        } catch (error) {
+            if (!(error instanceof GatewayError))
+                this.log(
+                    `Gateway upgrade failed: ${error instanceof Error ? error.message : String(error)}`
+                );
+            refuseUpgrade(socket, error instanceof GatewayError ? error.status : 500);
         }
     }
 

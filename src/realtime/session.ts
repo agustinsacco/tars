@@ -1,6 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { resolve } from 'node:path';
 import { z } from 'zod';
+import type { GatewayStream, GatewayStreamLane } from '../gateway/gateway-stream.js';
 import { GatewayError, type GatewayRequestContext } from '../gateway/gateway-types.js';
 import {
     EngineFailure,
@@ -29,6 +30,9 @@ const IDLE_MS = 10_000;
 const STEP_MS = 1_000;
 /** Below the engine's `max_minutes` so the gateway, not the engine, ends long sessions. */
 const LIFETIME_MS = 25 * 60_000;
+/** A stream ticket must be redeemed on the socket within this. */
+const TICKET_MS = 10_000;
+const TICKET_BYTES = 32;
 const ENGINE_MAX_MINUTES = 30;
 /** 7.5 frames per second for the lifetime; faster clients cannot outrun the engine's context. */
 const MAX_FRAMES = (LIFETIME_MS / 1_000) * 7.5;
@@ -55,6 +59,16 @@ const frameInput = z.strictObject({
     pcm: z.string().length(PCM_BASE64_CHARS)
 });
 const stopInput = z.strictObject({ id: z.uuid() });
+const ticketInput = z.strictObject({ id: z.uuid() });
+/** First socket message: the session and its ticket, 32 random bytes as unpadded base64url. */
+const streamHello = z.strictObject({
+    id: z.uuid(),
+    ticket: z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+});
+/** A socket frame is the HTTP frame without the session id, which the ticket already fixed. */
+const streamFrame = frameInput.omit({ id: true });
+
+const ticketHash = (ticket: string) => createHash('sha256').update(ticket).digest();
 
 /** Bounded single-line text with control, format, private-use and unassigned characters removed. */
 function plainText(value: unknown, limit: number): string {
@@ -121,6 +135,10 @@ class RealtimeSession {
     private engine?: EngineLane;
     private nextSeq = 0;
     private pending = false;
+    /** Hash of the one unredeemed stream ticket; the ticket itself is never kept. */
+    private ticket?: { hash: Buffer; expiry: NodeJS.Timeout };
+    private streamed = false;
+    private violated = false;
     running = false;
     ending?: Ending;
 
@@ -169,15 +187,71 @@ class RealtimeSession {
         this.running = false;
         for (const timer of this.timers.splice(0)) clearTimeout(timer);
         clearTimeout(this.idle);
+        this.dropTicket();
         this.abort.abort();
         this.engine?.close();
         if (lane === this) lane = undefined;
         this.emit(ending, Math.round(performance.now() - this.began));
     }
 
+    /** The client broke the frame protocol. Traced as a failure; a stream closes as a violation. */
+    private violation() {
+        this.violated = true;
+        this.end('failure');
+    }
+
+    private dropTicket() {
+        clearTimeout(this.ticket?.expiry);
+        this.ticket = undefined;
+    }
+
+    /** Issues the session's stream ticket, replacing an unredeemed one. One socket per session. */
+    issueTicket(): string {
+        if (!this.running) throw ended();
+        if (this.streamed) throw new GatewayError(409, 'Realtime stream already open');
+        this.dropTicket();
+        const ticket = randomBytes(TICKET_BYTES).toString('base64url');
+        this.ticket = {
+            hash: ticketHash(ticket),
+            expiry: setTimeout(() => this.dropTicket(), TICKET_MS).unref()
+        };
+        return ticket;
+    }
+
+    /**
+     * Redeems the ticket once and binds a socket to this session. The lane ends with the session
+     * and the session ends with the socket; neither is resumed.
+     */
+    openStream(ticket: string): GatewayStreamLane | undefined {
+        const issued = this.ticket;
+        if (!this.running || !issued || !timingSafeEqual(ticketHash(ticket), issued.hash))
+            return undefined;
+        this.dropTicket();
+        this.streamed = true;
+        const lane = new AbortController();
+        this.signal.addEventListener(
+            'abort',
+            () => lane.abort(this.violated ? 'protocol' : this.ending),
+            { once: true }
+        );
+        return {
+            deviceId: this.deviceId,
+            signal: lane.signal,
+            stop: () => this.end('stop'),
+            frame: async (message, signal) => {
+                const input = streamFrame.safeParse(message);
+                if (!input.success) {
+                    this.violation();
+                    throw new GatewayError(400, 'Invalid realtime frame');
+                }
+                return this.frame(input.data.seq, input.data.pcm, signal);
+            }
+        };
+    }
+
     async frame(seq: number, pcm: string, signal: AbortSignal) {
         if (this.pending || seq !== this.nextSeq) {
-            this.end('failure');
+            this.violation();
             throw ended();
         }
         if (seq >= MAX_FRAMES) {
@@ -186,7 +260,7 @@ class RealtimeSession {
         }
         const bytes = framePcm(pcm);
         if (!bytes) {
-            this.end('failure');
+            this.violation();
             throw new GatewayError(400, 'Invalid realtime frame');
         }
         // A dropped request leaves the client unsure whether the engine consumed the frame.
@@ -222,14 +296,17 @@ class RealtimeSession {
 }
 
 /**
- * Host-side controller for the opt-in Realtime Lab: `/v2/realtime/{status,start,frame,stop}`.
+ * Host-side controller for opt-in realtime talk: `/v2/realtime/{status,start,frame,ticket,stop}`
+ * and the frames of `/v2/realtime/socket`.
  *
  * One device holds the one engine lane at a time. Sessions are bound to the starting device, end
- * on any protocol violation, missed deadline, idle gap, lifetime limit, dropped request, device
- * revocation or shutdown, and are never resumed. Haru output is untrusted: frames return its audio
- * and a sanitized caption delta only, and nothing here acts on or stores them.
+ * on any protocol violation, missed deadline, idle gap, lifetime limit, dropped request or socket,
+ * device revocation or shutdown, and are never resumed. Frames arrive either as lockstep HTTP
+ * requests or, after the device redeems a single-use ticket, on one socket; the engine still sees
+ * one frame at a time. Haru output is untrusted: frames return its audio and a sanitized caption
+ * delta only, and nothing here acts on or stores them.
  */
-export class RealtimeSessions {
+export class RealtimeSessions implements GatewayStream {
     private readonly home: string;
 
     constructor(
@@ -249,6 +326,7 @@ export class RealtimeSessions {
             '/v2/realtime/status': 'GET',
             '/v2/realtime/start': 'POST',
             '/v2/realtime/frame': 'POST',
+            '/v2/realtime/ticket': 'POST',
             '/v2/realtime/stop': 'POST'
         };
         if (!Object.hasOwn(routes, path)) return undefined;
@@ -257,6 +335,7 @@ export class RealtimeSessions {
         if (path === '/v2/realtime/status') return this.status(context);
         if (path === '/v2/realtime/start') return this.start(body, context);
         if (path === '/v2/realtime/frame') return this.frame(body, context);
+        if (path === '/v2/realtime/ticket') return this.ticket(body, context.deviceId);
         const input = stopInput.safeParse(body);
         if (!input.success) throw new GatewayError(400, 'Expected a realtime session id');
         this.owned(input.data.id, context.deviceId)?.end('stop');
@@ -267,6 +346,21 @@ export class RealtimeSessions {
     stop(deviceId?: string): void {
         if (lane?.owner === this && (deviceId === undefined || lane.deviceId === deviceId))
             lane.end('stop');
+    }
+
+    /** The socket presents no device credential: the ticket alone selects and proves the session. */
+    openStream(hello: unknown): GatewayStreamLane | undefined {
+        const input = streamHello.safeParse(hello);
+        if (!input.success || lane?.owner !== this || lane.id !== input.data.id) return undefined;
+        return lane.openStream(input.data.ticket);
+    }
+
+    private ticket(body: unknown, deviceId: string) {
+        const input = ticketInput.safeParse(body);
+        if (!input.success) throw new GatewayError(400, 'Expected a realtime session id');
+        const session = this.owned(input.data.id, deviceId);
+        if (!session?.running) throw notFound();
+        return { ticket: session.issueTicket() };
     }
 
     private owned(id: string, deviceId: string) {
@@ -309,6 +403,8 @@ export class RealtimeSessions {
         return {
             available: !reason,
             ...(reason ? { reason } : {}),
+            // Socket streaming, version 1: `/v2/realtime/ticket` then `/v2/realtime/socket`.
+            stream: 1,
             profile: {
                 style: profile?.style ?? '',
                 reference: validReference(profile?.reference) !== undefined
