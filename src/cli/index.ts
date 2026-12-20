@@ -48,9 +48,12 @@ program
     .action(async (args: string[]) => {
         if (args[0] === 'realtime') {
             const setup = args[1] === 'install' && args[2] === '--yes' && args.length === 3;
-            if (!setup && (args.length !== 2 || !['run', 'status'].includes(args[1])))
+            const service =
+                (args.length === 3 && args[1] === 'enable' && args[2] === '--yes') ||
+                (args.length === 2 && ['start', 'stop', 'restart', 'disable'].includes(args[1]));
+            if (!setup && !service && (args.length !== 2 || !['run', 'status'].includes(args[1])))
                 throw Error(
-                    'Use tars voice realtime status | install --yes | run. Install downloads ~10 GiB of third-party code and weights and compiles local GPU software.'
+                    'Use tars voice realtime status | install --yes | run | enable --yes | start | stop | restart | disable. Install downloads ~10 GiB of third-party code and weights and compiles local GPU software.'
                 );
             const home = getTarsHome();
             if (args[1] === 'status') {
@@ -63,16 +66,24 @@ program
             const { userInfo } = await import('node:os');
             const script = fileURLToPath(
                 new URL(
-                    setup ? '../../services/voice/haru_install.py' : '../../services/voice/haru.py',
+                    setup
+                        ? '../../services/voice/haru_install.py'
+                        : service
+                          ? '../../services/voice/haru_service.py'
+                          : '../../services/voice/haru.py',
                     import.meta.url
                 )
             );
             const child = spawn(
                 '/usr/bin/python3',
-                ['-I', '-B', script, ...(setup ? ['--yes'] : ['run', home])],
+                ['-I', '-B', script, ...(setup ? ['--yes'] : [service ? args[1] : 'run', home])],
                 {
                     stdio: ['ignore', 'inherit', 'inherit'],
-                    env: { HOME: userInfo().homedir, PATH: '/usr/bin:/bin' }
+                    env: {
+                        HOME: userInfo().homedir,
+                        PATH: '/usr/bin:/bin',
+                        ...(service ? { XDG_RUNTIME_DIR: '/run/user/' + userInfo().uid } : {})
+                    }
                 }
             );
             process.exitCode = await new Promise<number>((resolve, reject) => {
