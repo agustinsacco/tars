@@ -195,7 +195,8 @@ export class Supervisor extends EventEmitter {
         signal: AbortSignal,
         isPrivate: boolean,
         instruction?: string,
-        tools?: readonly AgentTool[]
+        tools?: readonly AgentTool[],
+        voiceSuggestion?: string
     ): Promise<string> {
         if (this.ownerQueue.length >= OWNER_QUEUE_LIMIT) {
             throw new Error(SUPERVISOR_BUSY_MESSAGE);
@@ -203,9 +204,10 @@ export class Supervisor extends EventEmitter {
         try {
             const reply = await this.withRunSlot('owner', signal, false, (run) =>
                 isPrivate
-                    ? this.executePrivateTurn(text, run, instruction)
+                    ? this.executePrivateTurn(text, run, instruction, voiceSuggestion)
                     : this.executeOwnerTurn(text, () => undefined, run, {
                           extraSystemInstruction: instruction,
+                          voiceSuggestion,
                           tools
                       })
             );
@@ -281,6 +283,7 @@ export class Supervisor extends EventEmitter {
             attachments?: AttachmentContext[];
             onStatus?: StatusUpdateHandler;
             extraSystemInstruction?: string;
+            voiceSuggestion?: string;
             tools?: readonly AgentTool[];
         }
     ): Promise<string> {
@@ -394,6 +397,7 @@ export class Supervisor extends EventEmitter {
                         ...(turn.extraSystemInstruction !== undefined && {
                             extraSystemInstruction: turn.extraSystemInstruction
                         }),
+                        ...(turn.voiceSuggestion && { voiceSuggestion: turn.voiceSuggestion }),
                         ...(turn.tools !== undefined && { tools: turn.tools })
                     }
                 );
@@ -445,7 +449,8 @@ export class Supervisor extends EventEmitter {
     private executePrivateTurn(
         text: string,
         run: ActiveRun,
-        instruction: string | undefined
+        instruction: string | undefined,
+        voiceSuggestion?: string
     ): Promise<string> {
         return this.tarsEngine.run(text, () => undefined, randomUUID(), undefined, undefined, {
             ephemeral: true,
@@ -455,6 +460,7 @@ export class Supervisor extends EventEmitter {
             recallWorkspace: false,
             modelRole: 'chat',
             signal: run.controller.signal,
+            ...(voiceSuggestion && { voiceSuggestion }),
             ...(instruction !== undefined && { extraSystemInstruction: instruction })
         });
     }

@@ -179,7 +179,18 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
         openChat();
         if (!spoken) stopMedia();
         try {
-            await api.request('turns', 'POST', { id: turnId, text, private: privateMode });
+            await api.request('turns', 'POST', {
+                id: turnId,
+                text,
+                private: privateMode,
+                ...(spoken && {
+                    voice: {
+                        transcript: text,
+                        instructions:
+                            'Reply briefly for speech. Ask a short question if the request is ambiguous.'
+                    }
+                })
+            });
             (privateMode ? setEphemeral : setRecent)((prev) => [
                 ...prev,
                 { role: 'user', text, id: turnId + ':user', at: new Date().toISOString() }

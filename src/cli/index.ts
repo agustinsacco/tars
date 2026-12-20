@@ -41,9 +41,14 @@ program.command('stop').description('Stop the assistant supervisor').action(stop
 
 program
     .command('voice [args...]')
-    .description('Manage local speech: status, setup [--yes], start, stop, restart, test')
+    .description('Manage local speech: status, setup [--yes], start, stop, restart, test, studio')
     .allowUnknownOption()
     .action(async (args: string[]) => {
+        if (args[0] === 'studio') {
+            const { runStudioCli } = await import('../voice/studio.js');
+            process.exitCode = await runStudioCli(getTarsHome(), args.slice(1));
+            return;
+        }
         const { runVoiceCli } = await import('../voice/management.js');
         process.exitCode = await runVoiceCli(getTarsHome(), args);
     });

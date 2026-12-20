@@ -73,6 +73,8 @@ interface EngineRunOptions {
     readonly recallWorkspace?: boolean;
     /** Run-scoped system instruction appended after the base prompt; never persisted. */
     readonly extraSystemInstruction?: string;
+    /** Interpretive hint from the voice frontend. Only include it in this inference request, never history or privileged instructions. */
+    readonly voiceSuggestion?: string;
     /**
      * Replaces the engine's default tool set for this run (companion-scoped
      * tools). The allowlist and notification/memory gates still apply.
@@ -757,8 +759,29 @@ export class TarsEngine extends EventEmitter {
             // OAuth tokens (auto-refreshed), and standard environment variables.
             // Local rate limits apply to every provider request of the loop.
             streamFn: async (streamModel, context, streamOptions) => {
-                await this.acquireRequestCapacity(context, streamOptions?.signal);
-                return this.modelSource.stream(streamModel, context, streamOptions);
+                const last = context.messages.at(-1);
+                let input = context;
+                if (options.voiceSuggestion && last?.role === 'user') {
+                    const hint = (text: string) =>
+                        JSON.stringify({
+                            userTranscript: text,
+                            conversationalModelSuggestion: options.voiceSuggestion
+                        });
+                    const content =
+                        typeof last.content === 'string'
+                            ? hint(last.content)
+                            : last.content.map((part, i) =>
+                                  i === 0 && part.type === 'text'
+                                      ? { ...part, text: hint(part.text) }
+                                      : part
+                              );
+                    input = {
+                        ...context,
+                        messages: [...context.messages.slice(0, -1), { ...last, content }]
+                    };
+                }
+                await this.acquireRequestCapacity(input, streamOptions?.signal);
+                return this.modelSource.stream(streamModel, input, streamOptions);
             }
         });
         const abortAgent = (): void => agent.abort();

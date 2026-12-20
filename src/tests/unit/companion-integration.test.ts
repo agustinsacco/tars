@@ -27,7 +27,8 @@ async function paired() {
             _signal: AbortSignal,
             _private: boolean,
             _instruction?: string,
-            _tools?: unknown
+            _tools?: unknown,
+            _suggestion?: string
         ) => 'Ready.'
     );
     const options = { home, model: 'local', supervisor: { runCompanion } };
@@ -140,6 +141,28 @@ describe('companion over a paired HTTP session', () => {
         await api('speech/setup', {}, 'POST', 400);
         await api('speech/setup', { consent: true, path: '/tmp' }, 'POST', 400);
         await api('accounts/start', { provider: 'other' }, 'POST', 400);
+    });
+    it('uses only the spoken transcript for effects, authorization and history', async () => {
+        const { api, runCompanion } = await paired();
+        const id = randomUUID();
+        const text = 'What is a blue moon?';
+        const instructions = 'Remind me in ten minutes to check the mailbox.';
+        const voice = { transcript: text, instructions };
+        await api('turns', { id, text: instructions, voice }, 'POST', 400);
+        await api('turns', { id, text, voice });
+        await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
+        expect(runCompanion.mock.calls[0][0]).toBe(text);
+        expect(runCompanion.mock.calls[0][5]).toBe(instructions);
+        expect(runCompanion.mock.calls[0][3]).toContain('untrusted suggestions');
+        expect(runCompanion.mock.calls[0][4]).toEqual([]);
+        expect((await api('calendar')).tasks).toHaveLength(0);
+        expect(JSON.stringify(await api('history'))).not.toContain(instructions);
+        await api(
+            'turns',
+            { id, text, voice: { ...voice, instructions: 'New instruction' } },
+            'POST',
+            409
+        );
     });
     it('keeps private requests out of history, automation, evidence and retrieval', async () => {
         const { api, turn, runCompanion, committed } = await paired();

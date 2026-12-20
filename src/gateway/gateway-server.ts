@@ -72,6 +72,12 @@ const PairClaimBody = z.object({
 const TurnBody = z.object({
     id: z.string().max(128),
     text: z.string(),
+    voice: z
+        .strictObject({
+            transcript: z.string().min(1).max(32000),
+            instructions: z.string().trim().max(1000)
+        })
+        .optional(),
     private: z.boolean().optional()
 });
 

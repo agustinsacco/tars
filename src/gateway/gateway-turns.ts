@@ -1,6 +1,6 @@
 import { hmacHex } from './gateway-secrets.js';
 import type { GatewayStore, TurnState } from './gateway-store.js';
-import { GatewayError, type GatewayRun } from './gateway-types.js';
+import { GatewayError, type GatewayRun, type VoiceHandoff } from './gateway-types.js';
 
 export const TURN_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 export const MAX_TURN_TEXT_CHARS = 32_000;
@@ -22,6 +22,7 @@ interface LiveTurn {
     deviceId: string;
     isPrivate: boolean;
     text: string;
+    voice?: VoiceHandoff;
     state: TurnState;
     /** Reply or notice once terminal. Only private replies depend on this copy. */
     result: string;
@@ -41,6 +42,7 @@ export interface TurnSubmission {
     id: string;
     text: string;
     private?: boolean;
+    voice?: VoiceHandoff;
 }
 export interface GatewayTurnsOptions {
     timeoutMs?: number;
@@ -98,10 +100,17 @@ export class GatewayTurns {
         const text = input.text.trim();
         if (!text) throw new GatewayError(400, 'Turn text is empty');
         if (text.length > MAX_TURN_TEXT_CHARS) throw new GatewayError(413, 'Turn text is too long');
+        if (input.voice && input.voice.transcript !== input.text)
+            throw new GatewayError(400, 'Voice transcript must match the turn text');
         const isPrivate = input.private === true;
         const requestMac = hmacHex(
             this.macKey,
-            JSON.stringify([deviceId, isPrivate, isPrivate ? input.id : text])
+            JSON.stringify([
+                deviceId,
+                isPrivate,
+                isPrivate ? input.id : text,
+                ...(!isPrivate && input.voice ? [input.voice.instructions] : [])
+            ])
         );
         const existing = this.store.findTurn(input.id);
         if (existing) {
@@ -117,6 +126,7 @@ export class GatewayTurns {
             deviceId,
             isPrivate,
             text,
+            voice: input.voice,
             state: 'queued',
             result: ''
         });
@@ -221,13 +231,21 @@ export class GatewayTurns {
         try {
             const reply = await Promise.resolve().then(() =>
                 live.isPrivate
-                    ? this.run(live.text, controller.signal, true)
-                    : this.run(live.text, controller.signal, false, {
-                          turnId: live.id,
-                          committed: () => {
-                              live.committed = true;
-                          }
-                      })
+                    ? live.voice
+                        ? this.run(live.text, controller.signal, true, undefined, live.voice)
+                        : this.run(live.text, controller.signal, true)
+                    : this.run(
+                          live.text,
+                          controller.signal,
+                          false,
+                          {
+                              turnId: live.id,
+                              committed: () => {
+                                  live.committed = true;
+                              }
+                          },
+                          live.voice
+                      )
             );
             // Discard late model output, never a receipt for an already committed effect.
             if (live.cause && (!live.committed || live.cause === 'revoked'))

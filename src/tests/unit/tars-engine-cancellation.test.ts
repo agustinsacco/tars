@@ -374,6 +374,54 @@ describe('TarsEngine tool authorization and provider requests', () => {
         });
     });
 
+    it('keeps the voice suggestion out of saved history and the system role', async () => {
+        const stream = vi.fn(async () => ({}) as never);
+        const { engine, options } = createEngine(async () => undefined, { stream });
+        await engine.run('hello', vi.fn(), SESSION_ID, undefined, undefined, {
+            ephemeral: true,
+            voiceSuggestion: 'Speak briefly'
+        });
+        const message = { role: 'user' as const, content: 'hello', timestamp: 1 };
+        const context = { systemPrompt: 'system', messages: [message] };
+        await options[0].streamFn!(stubModel, context, {});
+        expect(stream).toHaveBeenCalledWith(
+            stubModel,
+            {
+                systemPrompt: 'system',
+                messages: [
+                    {
+                        ...message,
+                        content: JSON.stringify({
+                            userTranscript: 'hello',
+                            conversationalModelSuggestion: 'Speak briefly'
+                        })
+                    }
+                ]
+            },
+            {}
+        );
+        expect(context.messages[0].content).toBe('hello');
+        const blocks = [{ type: 'text' as const, text: 'hello' }];
+        await options[0].streamFn!(
+            stubModel,
+            { ...context, messages: [{ ...message, content: blocks }] },
+            {}
+        );
+        expect(stream).toHaveBeenLastCalledWith(
+            stubModel,
+            expect.objectContaining({
+                messages: [
+                    {
+                        ...message,
+                        content: [{ type: 'text', text: expect.stringContaining('Speak briefly') }]
+                    }
+                ]
+            }),
+            {}
+        );
+        expect(blocks[0].text).toBe('hello');
+    });
+
     it('applies the local rate limit to every provider request with the request signal', async () => {
         // ARRANGE
         const stream = vi.fn(async () => ({}) as never);

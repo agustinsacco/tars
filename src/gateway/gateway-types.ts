@@ -1,3 +1,9 @@
+/** The user transcript is the turn text. A speech frontend may supply a separate advisory interpretation. */
+export interface VoiceHandoff {
+    transcript: string;
+    instructions: string;
+}
+
 /**
  * Runs one owner turn and resolves with the assistant's final reply text.
  *
@@ -12,7 +18,8 @@ export type GatewayRun = (
     text: string,
     signal: AbortSignal,
     isPrivate: boolean,
-    effect?: { turnId: string; committed: () => void }
+    effect?: { turnId: string; committed: () => void },
+    voice?: VoiceHandoff
 ) => Promise<string>;
 
 /** Request metadata for {@link GatewayHandle}. The gateway has already authenticated the device. */
