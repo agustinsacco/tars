@@ -251,6 +251,38 @@ test('Activity shows timing, cache reuse and verified tool counts for the last p
     await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
     await expect(page.getByText(/0.62 s in Core · 2 tool calls/)).toBeVisible();
     await expect(page.getByText('99% of input reported cached')).toBeVisible();
+    const id = '621235c8-8f73-402e-b412-5f897c2a0374';
+    let rating: number | undefined;
+    await page.route('**/v2/diagnostics', (route) => {
+        const body = route.request().postDataJSON();
+        if (body?.event === 'quality') rating = body.rating;
+        return route.fulfill({
+            json: {
+                events: [
+                    { id, at: Date.now(), event: 'done', source: 'gateway', ms: 660 },
+                    {
+                        id,
+                        at: Date.now(),
+                        event: 'usage',
+                        source: 'core',
+                        ms: 620,
+                        firstTextMs: 405,
+                        inputTokens: 10000,
+                        cachedTokens: 9910,
+                        outputTokens: 25,
+                        toolCalls: 2
+                    }
+                ]
+            }
+        });
+    });
+    await page.getByRole('button', { name: /Diagnostics Core and Companion/ }).click();
+    await expect(page.getByText(/9910 cached/)).toBeVisible();
+    await page.getByRole('searchbox').fill('usage');
+    await page.getByRole('button', { name: 'Trace ' + id }).click();
+    await page.getByRole('button', { name: 'Rate 4 of 5' }).click();
+    await expect(page.getByText('Rating recorded.')).toBeVisible();
+    expect(rating).toBe(4);
 });
 
 test('web and phone navigation, revision-bound memory change, settings and device revocation', async ({

@@ -18,6 +18,7 @@ export const sections = {
     browser: 'Browser & computer',
     host: 'Host & devices',
     activity: 'Activity',
+    diagnostics: 'Diagnostics',
     actions: 'Ask or direct',
     commands: 'Go to',
     pair: 'Pair a device'

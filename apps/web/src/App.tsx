@@ -15,6 +15,7 @@ import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
 import { useSpeechTiming } from './speech-timing';
 import { Talk } from './Talk';
+import { Diagnostics } from './Diagnostics';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
@@ -55,7 +56,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
             trusted
         );
     }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
-    const timing = useSpeechTiming(chat.stage, privateMode);
+    const timing = useSpeechTiming(chat.stage, privateMode, chat.id);
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
         zone = settings.data?.zone || localZone;
@@ -272,6 +273,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         )}
                     </>
                 );
+            case 'diagnostics':
+                return privateMode ? null : <Diagnostics />;
             case 'activity':
                 return (
                     <>
@@ -300,6 +303,14 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         </div>
                         {!privateMode && (
                             <>
+                                <div className="cell">
+                                    <Row
+                                        icon="pulse"
+                                        title="Diagnostics"
+                                        detail="Core and Companion traces · This device"
+                                        onClick={() => open('diagnostics')}
+                                    />
+                                </div>
                                 {timing && (
                                     <>
                                         <div className="eyebrow label">
