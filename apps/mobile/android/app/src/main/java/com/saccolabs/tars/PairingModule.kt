@@ -133,8 +133,16 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
     @ReactMethod fun forget(promise: Promise) = run(promise, "Could not remove this pairing.") {
         identity = null
         pending = null
-        store.clear()
+        DeviceReminders.clearPairing(context)
         null
+    }
+
+    @ReactMethod fun reminderStatus(promise: Promise) = run(promise, "Cannot read reminder settings.") {
+        DeviceReminders.status(context)
+    }
+
+    @ReactMethod fun setReminders(enabled: Boolean, promise: Promise) = run(promise, "Could not change device reminders.") {
+        DeviceReminders.setEnabled(context, enabled)
     }
 
     @ReactMethod fun inspect(url: String, expected: String, promise: Promise) =

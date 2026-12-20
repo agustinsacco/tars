@@ -31,6 +31,7 @@ class CompanionActivity : Activity() {
     private val workers = Executors.newFixedThreadPool(4)
     private val store by lazy { SessionStore(this) }
     private var transport: CompanionTransport? = null
+    private var pairedSession: Session? = null
     private var browser: WebView? = null
     private var microphone: PermissionRequest? = null
     private var resumed = false
@@ -61,11 +62,18 @@ class CompanionActivity : Activity() {
         workers.execute {
             try {
                 val session = checkNotNull(store.load())
-                val channel = CompanionTransport(session)
-                check(channel.host.hello() == session.identity)
+                val channel = CompanionTransport(session) { bytes ->
+                    runCatching { DeviceReminders.onCalendar(this, session, bytes) }
+                }
+                try { check(channel.host.hello() == session.identity) } catch (error: Exception) {
+                    channel.close()
+                    throw error
+                }
+                runCatching { DeviceReminders.onOpen(this, session) }
                 runOnUiThread {
                     if (generation == attempt && !isFinishing) {
                         transport = channel
+                        pairedSession = session
                         showCompanion(channel)
                     } else channel.close()
                 }
@@ -142,6 +150,7 @@ class CompanionActivity : Activity() {
             "fetch" -> {
                 val id = message.optLong("id")
                 val failure = JSONObject().put("id", id).put("error", true)
+                val session = pairedSession ?: return reply.postMessage(failure.toString())
                 if (!channel.reserve(id)) return reply.postMessage(failure.toString())
                 workers.execute {
                     val response = try { channel.request(message) } catch (_: Exception) {
@@ -149,11 +158,17 @@ class CompanionActivity : Activity() {
                     } finally {
                         channel.abort(id)
                     }
-                    val result = response.toString()
+                    val revoked = response.optInt("status") == 401
+                    val status = if (revoked) {
+                        channel.close()
+                        clearPairing(session, "Pairing expired or revoked. Pair again to continue.")
+                    } else null
                     runOnUiThread {
                         if (transport !== channel || isFinishing) return@runOnUiThread
-                        if (response.optInt("status") == 401) forget("Pairing expired or revoked. Pair again to continue.")
-                        else reply.postMessage(result)
+                        if (revoked) {
+                            interrupt()
+                            exit(status)
+                        } else reply.postMessage(response.toString())
                     }
                 }
             }
@@ -217,9 +232,12 @@ class CompanionActivity : Activity() {
     private fun forget(reason: String?) {
         transport?.close()
         interrupt()
-        val status = runCatching { store.clear(); reason }.getOrElse { "Could not clear pairing. Forget this phone before reconnecting." }
-        exit(status)
+        exit(clearPairing(pairedSession, reason))
     }
+
+    private fun clearPairing(session: Session?, reason: String?): String? =
+        runCatching { DeviceReminders.clearPairing(this, session); reason }
+            .getOrElse { "Could not clear pairing. Forget this phone before reconnecting." }
 
     private fun exit(status: String?) {
         setResult(RESULT_OK, Intent().putExtra("status", status))
@@ -234,6 +252,7 @@ class CompanionActivity : Activity() {
         microphone = null
         transport?.close()
         transport = null
+        pairedSession = null
         browser?.let { view ->
             browser = null
             (view.parent as? ViewGroup)?.removeView(view)

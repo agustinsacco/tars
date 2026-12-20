@@ -5,13 +5,21 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import okhttp3.Call
+import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
-internal class CompanionTransport(private val session: Session) {
+internal class PairingRevoked : Exception()
+internal enum class ReminderRead(val path: String) { INBOX("/v2/inbox"), SETTINGS("/v2/settings") }
+
+internal class CompanionTransport(
+    private val session: Session,
+    private val calendar: (ByteArray) -> Unit = {}
+) {
     val host = PrivateHost(session.identity.origin, session.identity.pin)
     private val calls = ConcurrentHashMap<Long, Call>()
     private val active = ConcurrentHashMap.newKeySet<Long>()
@@ -71,8 +79,7 @@ internal class CompanionTransport(private val session: Session) {
         require(mime == "application/json" || (mime == "audio/wav" && url.encodedPath == "/v2/voice/transcribe"))
         val body = if (method == "GET" || (method == "DELETE" && data.isEmpty())) null
                    else data.toRequestBody(mime.toMediaType())
-        val request = Request.Builder().url(url).method(method, body)
-            .header("Authorization", "Bearer ${session.token}").build()
+        val request = authenticated(url).method(method, body).build()
         val call = host.client.newCall(request)
         require(calls.putIfAbsent(id, call) == null)
         try {
@@ -80,6 +87,7 @@ internal class CompanionTransport(private val session: Session) {
             return call.execute().use { response ->
                 require(response.code !in 300..399)
                 val bytes = checkNotNull(response.body).readLimited(8L * 1024 * 1024)
+                if (response.code == 200 && method == "GET" && url.encodedPath == "/v2/calendar") calendar(bytes)
                 JSONObject().put("id", id).put("status", response.code)
                     .put("contentType", response.header("Content-Type") ?: "application/json")
                     .put("body", Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -88,4 +96,18 @@ internal class CompanionTransport(private val session: Session) {
             calls.remove(id, call)
         }
     }
+
+    fun readReminder(resource: ReminderRead): JSONObject {
+        val call = host.client.newCall(authenticated(host.api(resource.path)).build())
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        check(!closed)
+        return call.execute().use { response ->
+            if (response.code == 401) throw PairingRevoked()
+            check(response.code == 200)
+            JSONObject(checkNotNull(response.body).readLimited(8L * 1024 * 1024).toString(Charsets.UTF_8))
+        }
+    }
+
+    private fun authenticated(url: HttpUrl) = Request.Builder().url(url)
+        .header("Authorization", "Bearer ${session.token}")
 }

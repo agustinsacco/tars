@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
     Alert,
+    AppState,
     Image,
+    Linking,
     NativeModules,
+    PermissionsAndroid,
+    Platform,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -12,6 +16,7 @@ import {
 } from 'react-native';
 
 type Identity = { origin: string; fingerprint: string };
+type ReminderStatus = 'off' | 'on' | 'blocked';
 type Pairing = {
     saved(): Promise<string | null>;
     inspect(url: string, expected: string): Promise<Identity>;
@@ -20,6 +25,8 @@ type Pairing = {
     open(): Promise<string | null>;
     scan(): Promise<string | null>;
     forget(): Promise<void>;
+    reminderStatus(): Promise<ReminderStatus>;
+    setReminders(enabled: boolean): Promise<ReminderStatus>;
 };
 const pairing: Pairing = NativeModules.TarsPairing;
 
@@ -58,6 +65,7 @@ export default function App() {
     const [identity, setIdentity] = useState<Identity>();
     const [pending, setPending] = useState('');
     const [saved, setSaved] = useState<string | null>(null);
+    const [reminders, setReminders] = useState<ReminderStatus>('off');
     const [busy, setBusy] = useState(true);
     const [claiming, setClaiming] = useState(false);
     const [error, setError] = useState('');
@@ -77,8 +85,16 @@ export default function App() {
     async function open() {
         const status = await pairing.open();
         setSaved(await pairing.saved());
+        setReminders(await pairing.reminderStatus());
         if (status) setError(status);
     }
+
+    useEffect(() => {
+        const subscription = AppState.addEventListener('change', (state) => {
+            if (state === 'active') void pairing.reminderStatus().then(setReminders, () => {});
+        });
+        return () => subscription.remove();
+    }, []);
 
     useEffect(() => {
         void run(async () => {
@@ -143,10 +159,28 @@ export default function App() {
         }
     }
 
+    async function changeReminders(enabled: boolean) {
+        if (enabled && Number(Platform.Version) >= 33) {
+            const permission = await PermissionsAndroid.request(
+                PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS
+            );
+            if (permission !== PermissionsAndroid.RESULTS.GRANTED)
+                throw Error(
+                    'Android blocked notifications. Check this app’s notification settings and try again.'
+                );
+        }
+        const status = await pairing.setReminders(enabled);
+        if (enabled && status === 'blocked')
+            throw Error(
+                'Android blocked reminders. Check this app’s notification settings and try again.'
+            );
+        setReminders(status);
+    }
+
     function forget() {
         Alert.alert(
             'Forget this phone?',
-            'This deletes the local key. Revoke this device on your host too.',
+            'This deletes the local key and cancels phone reminders. Revoke this device on your host too.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
@@ -156,6 +190,7 @@ export default function App() {
                         run(async () => {
                             await pairing.forget();
                             setSaved(null);
+                            setReminders('off');
                             setUrl('');
                             setExpected('');
                             setCode('');
@@ -194,6 +229,39 @@ export default function App() {
                             disabled={busy}
                             onPress={() => run(open)}
                         />
+                        {saved !== 'Locked pairing' && (
+                            <>
+                                <Text accessibilityRole="header" style={styles.kicker}>
+                                    PHONE REMINDER NOTIFICATIONS
+                                </Text>
+                                <Text accessibilityLiveRegion="polite" style={styles.copy}>
+                                    {reminders === 'on'
+                                        ? 'On for this phone. '
+                                        : reminders === 'blocked'
+                                          ? 'Paused: Android notifications are blocked. '
+                                          : 'Off for this phone. '}
+                                    Alerts show no reminder details. The phone must reach your
+                                    private Tars host; Android can delay checks. Inbox still works
+                                    without phone alerts.
+                                </Text>
+                                <Action
+                                    label={
+                                        reminders === 'off'
+                                            ? 'Enable on this phone'
+                                            : 'Disable on this phone'
+                                    }
+                                    secondary
+                                    disabled={busy}
+                                    onPress={() => run(() => changeReminders(reminders === 'off'))}
+                                />
+                                <Action
+                                    label="Android app settings"
+                                    secondary
+                                    disabled={busy}
+                                    onPress={() => run(Linking.openSettings)}
+                                />
+                            </>
+                        )}
                         <Action
                             label="Forget this phone"
                             secondary

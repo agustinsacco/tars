@@ -64,6 +64,41 @@ test('injects before application code and passes JSON mutations without forwardi
     assert.deepEqual(await (await response).json(), JSON.parse(body));
 });
 
+test('preserves Gateway Inbox and Calendar projections for the mobile web client', async () => {
+    const { window, messages, reply } = page();
+    const at = '2026-09-23T21:00:00.000Z';
+    const calendar = {
+        tasks: [{ id: 'r', kind: 'reminder', mode: 'notify', enabled: true, nextRun: at }],
+        events: [],
+        sources: []
+    };
+    const inbox = {
+        items: [
+            { id: 'memory-proposal', kind: 'approval', state: 'pending' },
+            { id: `task:${'a'.repeat(64)}`, kind: 'notice', state: 'delivered', reminder: true, at }
+        ]
+    };
+    const reads = [window.fetch('/v2/calendar'), window.fetch('/v2/inbox')];
+    await tick();
+    for (const [path, projection] of [
+        ['/v2/calendar', calendar],
+        ['/v2/inbox', inbox]
+    ]) {
+        const { id, type, method, body } = messages.find((message) => message.path === path);
+        assert.deepEqual({ type, method, body }, { type: 'fetch', method: 'GET', body: '' });
+        reply({
+            id,
+            status: 200,
+            contentType: 'application/json; charset=utf-8',
+            body: Buffer.from(JSON.stringify(projection)).toString('base64')
+        });
+    }
+    assert.deepEqual(await Promise.all(reads.map(async (read) => (await read).json())), [
+        calendar,
+        inbox
+    ]);
+});
+
 test('round trips non-UTF8 voice bytes and routes out-of-order replies by id', async () => {
     const { window, messages, reply } = page();
     const wav = Buffer.alloc(100000, 0xff);
