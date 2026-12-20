@@ -1,4 +1,5 @@
 import { type Client, native } from './api';
+import { playSpeechStream } from './stream';
 import { maxSeconds, speechChunks, SpeechDetector, wav } from './wav';
 
 export interface AudioPrefs {
@@ -33,6 +34,7 @@ export class Voice {
     private inputMeter?: AnalyserNode;
     private clip?: AudioBufferSourceNode;
     private abort = new AbortController();
+    private streaming = false;
     private timer?: number;
     private frames: Float32Array[] = [];
     private stage?: Stage;
@@ -133,6 +135,17 @@ export class Voice {
             if (id !== this.epoch) return;
             if (!(await this.openMic(id)) || id !== this.epoch) return;
             this.listen();
+            // Probe alongside capture, never holding up an answer on an older host.
+            this.streaming = false;
+            if (mode === 'dialogue') {
+                const signal = AbortSignal.any([this.abort.signal, AbortSignal.timeout(3000)]);
+                void this.api
+                    .request<{ streaming: boolean }>('studio/status', 'GET', undefined, signal)
+                    .then((status) => {
+                        if (!signal.aborted) this.streaming = status?.streaming === true;
+                    })
+                    .catch(() => {});
+            }
         } catch (error) {
             if (id === this.epoch) this.fail(error);
         }
@@ -222,43 +235,67 @@ export class Voice {
         if (!chunks.length) return this.end();
         void this.speak(text, chunks, 0);
     }
+    private async listenForBargeIn(id: number) {
+        if (!this.prefs.barge || !(await this.openMic(id)) || id !== this.epoch) return;
+        const audio = this.audio!,
+            node = this.node!;
+        const recent: Float32Array[] = [],
+            vad = new SpeechDetector();
+        node.port.onmessage = ({ data }: { data: Float32Array }) => {
+            recent.push(data);
+            if (recent.length > 15) recent.shift();
+            vad.push(data, audio.sampleRate);
+            if (vad.speaking) this.listen(recent);
+        };
+    }
     private async speak(reply: string, chunks: string[], index: number) {
         const text = chunks[index];
         this.show('preparing', text);
         const id = this.epoch,
             signal = this.abort.signal;
+        const ended = () => {
+            if (id !== this.epoch || signal.aborted) return;
+            this.release();
+            if (index + 1 < chunks.length) void this.speak(reply, chunks, index + 1);
+            else {
+                this.reset();
+                this.show('reply', reply);
+            }
+        };
         try {
+            if (this.streaming) {
+                const meter = this.meter();
+                let started = false;
+                try {
+                    await playSpeechStream(this.api, text, signal, this.audio!, {
+                        meter,
+                        speed: parseFloat(this.prefs.speed),
+                        ready: async () => {
+                            started = true;
+                            await this.listenForBargeIn(id);
+                            signal.throwIfAborted();
+                            this.focus(true);
+                            this.show('speaking', text, meter);
+                        }
+                    });
+                    return ended();
+                } catch (error) {
+                    // Piper may replace a failed start, never replay a partially spoken phrase.
+                    if (started || signal.aborted) throw error;
+                    this.streaming = false;
+                }
+            }
             const bytes = await this.api.request<ArrayBuffer>(
                 'voice/speak',
                 'POST',
                 { text },
                 signal
             );
-            if (id !== this.epoch) return;
+            if (signal.aborted) return;
             const buffer = await this.audio!.decodeAudioData(bytes);
-            if (id !== this.epoch) return;
-            if (this.prefs.barge) {
-                if (!(await this.openMic(id)) || id !== this.epoch) return;
-                const audio = this.audio!,
-                    node = this.node!;
-                const recent: Float32Array[] = [],
-                    vad = new SpeechDetector();
-                node.port.onmessage = ({ data }: { data: Float32Array }) => {
-                    recent.push(data);
-                    if (recent.length > 15) recent.shift();
-                    vad.push(data, audio.sampleRate);
-                    if (vad.speaking) this.listen(recent);
-                };
-            }
-            this.play(buffer, text, () => {
-                if (id !== this.epoch || signal.aborted) return;
-                this.release();
-                if (index + 1 < chunks.length) void this.speak(reply, chunks, index + 1);
-                else {
-                    this.reset();
-                    this.show('reply', reply);
-                }
-            });
+            if (signal.aborted) return;
+            await this.listenForBargeIn(id);
+            if (!signal.aborted) this.play(buffer, text, ended);
         } catch (error) {
             if (id === this.epoch && !signal.aborted)
                 this.fail(

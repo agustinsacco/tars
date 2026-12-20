@@ -99,6 +99,7 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
         if (path === 'pair/claim') return json(claims++ ? session : { pending: true });
         if (mode === 'mobile' ? !!auth : auth !== `Bearer ${session.token}`)
             errors.push(`Wrong auth: ${path}`);
+        if (path === 'studio/status') return route.fulfill({ status: 404, json: {} });
         if (path === 'voice/transcribe') {
             const bytes = request.postDataBuffer()!;
             if (
@@ -323,6 +324,65 @@ async function syntheticMic(page: Page) {
                 return output.stream;
             }
         });
+    });
+}
+
+for (const scenario of ['failed start', 'complete', 'partial', 'barge-in']) {
+    test(`studio dialogue: ${scenario} uses Piper only before streamed playback`, async ({
+        page
+    }) => {
+        await syntheticMic(page);
+        const mobile = scenario === 'barge-in';
+        if (!mobile)
+            await page.addInitScript(() => localStorage.setItem('tars.audio', '{"barge":false}'));
+        const { errors, speech } = await boot(page, mobile ? 'mobile' : 'web');
+        speech.samples = 4000;
+        const requests: string[] = [];
+        const id = 'voice-stream';
+        let release!: () => void;
+        const blocked = new Promise<void>((resolve) => (release = resolve));
+        await page.route('**/v2/studio/**', async (route) => {
+            const request = route.request();
+            const op = request.url().split('/').at(-1)!;
+            requests.push(op);
+            expect(request.headers().authorization).toBe(
+                mobile ? undefined : `Bearer ${session.token}`
+            );
+            if (op === 'status') return route.fulfill({ json: { streaming: true } });
+            expect(request.method()).toBe('POST');
+            expect(request.postDataJSON()).toEqual(
+                op === 'stream' ? { text: speech.reply } : { id }
+            );
+            if (op === 'stream' && scenario !== 'failed start')
+                return route.fulfill({
+                    json: { id, pcm: Buffer.alloc(12000).toString('base64'), done: false }
+                });
+            if (op === 'cancel' || scenario === 'complete')
+                return route.fulfill({ json: { id, pcm: '', done: true } });
+            if (op === 'next' && mobile) await blocked;
+            return route.fulfill({ status: 503, json: { error: 'Speech unavailable' } });
+        });
+        await button(page, 'Start voice conversation').click();
+        await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+        await page.waitForTimeout(500);
+        await button(page, 'Finish speaking').last().click();
+        if (scenario === 'failed start' || scenario === 'complete') {
+            await expect(page.getByText('Mic off · Reply')).toBeVisible();
+            const fallback = scenario === 'failed start';
+            expect(requests).toEqual(
+                fallback ? ['status', 'stream'] : ['status', 'stream', 'next']
+            );
+            expect(speech.chunks).toEqual(fallback ? [speech.reply] : []);
+        } else {
+            await expect.poll(() => requests).toEqual(['status', 'stream', 'next', 'cancel']);
+            release();
+            await expect(
+                page.getByText(mobile ? 'Mic on · Listening' : 'Mic off · Voice unavailable')
+            ).toBeVisible();
+            expect(speech.chunks).toEqual([]);
+        }
+        await button(page, 'End voice').click();
+        expect(errors).toEqual([]);
     });
 }
 
