@@ -808,7 +808,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // 6. Initialize Background Services
     const initiative = new InitiativeService(config, channelManager);
     const heartbeat = new HeartbeatService(supervisor, config, sessionManager, initiative);
-    const pulse = new PulseService(supervisor, config, channelManager);
+    const pulse = new PulseService(supervisor, config);
     const cron = new CronService(supervisor, config, channelManager);
     const dashboard = new DashboardService(config);
 

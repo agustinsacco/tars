@@ -7,6 +7,8 @@ export interface Task {
     title: string;
     prompt: string;
     schedule: string; // Cron or ISO date
+    kind?: 'reminder' | 'agent'; // Absent on legacy agent tasks
+    zone?: string; // Absent on schedules using the legacy host-local time zone
     nextRun: string; // ISO date
     lastRun?: string; // ISO date
     enabled: boolean;
@@ -14,11 +16,7 @@ export interface Task {
     source: 'user' | 'system';
     failedCount: number;
     lastOutcomeFingerprint?: string;
-    /**
-     * Optional pre-LLM change gate: a shell command run before the agent.
-     * When its output hash matches the previous run, the scheduled agent turn
-     * is skipped entirely (a silent no-change run that costs no tokens).
-     */
+    /** Preserved for inventory; schedules carrying an arbitrary script are blocked. */
     monitorScript?: string;
     lastMonitorHash?: string;
     createdAt: string; // ISO date

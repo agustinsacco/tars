@@ -12,6 +12,8 @@ const TaskSchema: z.ZodType<Task> = z.object({
     title: z.string().min(1),
     prompt: z.string().min(1),
     schedule: z.string().min(1),
+    kind: z.enum(['reminder', 'agent']).optional(),
+    zone: z.string().min(1).optional(),
     nextRun: z.string().datetime(),
     lastRun: z.string().datetime().optional(),
     enabled: z.boolean(),
@@ -101,17 +103,35 @@ export class TaskFileStore {
 
     public async updateTask(
         id: string,
-        update: (task: Task) => void | Promise<void>
+        update: (task: Task) => void | boolean | Promise<void | boolean>
     ): Promise<Task | null> {
+        return this.mutate(async (tasks) => {
+            const task = tasks.find((candidate) => candidate.id === id);
+            if (!task || (await update(task)) === false) return null;
+            await this.saveTasks(TasksSchema.parse(tasks));
+            return task;
+        });
+    }
+
+    public async addTask(task: Task): Promise<void> {
+        await this.mutate(async (tasks) => {
+            await this.saveTasks(TasksSchema.parse([...tasks, task]));
+        });
+    }
+
+    public async deleteTask(id: string): Promise<boolean> {
+        return this.mutate(async (tasks) => {
+            const remaining = tasks.filter((task) => task.id !== id);
+            if (remaining.length === tasks.length) return false;
+            await this.saveTasks(remaining);
+            return true;
+        });
+    }
+
+    private async mutate<T>(operation: (tasks: Task[]) => T | Promise<T>): Promise<T> {
         const lock = await this.acquireLock();
         try {
-            const tasks = await this.loadTasks();
-            const task = tasks.find((candidate) => candidate.id === id);
-            if (!task) return null;
-            await update(task);
-            TasksSchema.parse(tasks);
-            await this.saveTasks(tasks);
-            return task;
+            return await operation(await this.loadTasks());
         } finally {
             await this.releaseLock(lock);
         }
@@ -174,11 +194,20 @@ export class TaskFileStore {
     private async saveTasks(tasks: readonly Task[]): Promise<void> {
         const tempPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
         try {
-            await fs.writeFile(tempPath, JSON.stringify(tasks, null, 2), {
-                encoding: 'utf-8',
-                mode: 0o600
-            });
+            const file = await fs.open(tempPath, 'wx', 0o600);
+            try {
+                await file.writeFile(JSON.stringify(tasks, null, 2), 'utf-8');
+                await file.sync();
+            } finally {
+                await file.close();
+            }
             await fs.rename(tempPath, this.filePath);
+            const directory = await fs.open(path.dirname(this.filePath), 'r');
+            try {
+                await directory.sync();
+            } finally {
+                await directory.close();
+            }
         } catch (error: unknown) {
             await fs.unlink(tempPath).catch(() => undefined);
             throw error;

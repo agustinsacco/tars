@@ -1,10 +1,13 @@
-import fs from 'node:fs';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Config } from '../../config/config.js';
+import { withAttentionStore } from '../../attention/attention-store.js';
+import { recordDreamEvidence } from '../../attention/dream-evidence.js';
+import type { Config } from '../../config/config.js';
+import { ExecutionBusyError } from '../../supervisor/execution-busy-error.js';
 import {
     digestPulseReply,
     extractPulseMarker,
@@ -12,45 +15,38 @@ import {
     localDay,
     PulseService
 } from '../../supervisor/pulse-service.js';
-import { type Supervisor } from '../../supervisor/supervisor.js';
+import type { Supervisor } from '../../supervisor/supervisor.js';
 
-const temporaryDirectories: string[] = [];
+const clock = new Date('2026-09-08T12:00:00');
+const since = (minutes: number): Date => new Date(clock.getTime() + minutes * 60_000);
+const notify = (message: string): string => JSON.stringify({ status: 'notify', message });
+let home: string;
+let config: Config;
+const executeWorkerEvent = vi.fn();
+const executeTask = vi.fn();
+const isBusy = vi.fn();
 
-interface Harness {
-    service: PulseService;
-    executeTask: ReturnType<typeof vi.fn>;
-    notify: ReturnType<typeof vi.fn>;
-    homeDir: string;
-    statePath: string;
+function newService(): PulseService {
+    return new PulseService(
+        { executeWorkerEvent, executeTask, isBusy } as unknown as Supervisor,
+        config
+    );
 }
 
-function createHarness(options: {
-    heartbeat?: string;
-    memory?: string;
-    busy?: boolean;
-    pulse?: Partial<Config['pulse']>;
-    reply?: string | Error;
-}): Harness {
-    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-pulse-'));
-    temporaryDirectories.push(homeDir);
-    if (options.heartbeat !== undefined) {
-        fs.mkdirSync(path.join(homeDir, 'workspace'), { recursive: true });
-        fs.writeFileSync(path.join(homeDir, 'workspace', 'HEARTBEAT.md'), options.heartbeat);
-    }
-    if (options.memory !== undefined) {
-        fs.mkdirSync(path.join(homeDir, 'workspace'), { recursive: true });
-        fs.writeFileSync(path.join(homeDir, 'workspace', 'MEMORY.md'), options.memory);
-    }
-    const executeTask =
-        options.reply instanceof Error
-            ? vi.fn().mockRejectedValue(options.reply)
-            : vi.fn().mockResolvedValue(options.reply ?? 'Did some work. Details follow.');
-    const supervisor = {
-        executeTask,
-        isBusy: vi.fn().mockReturnValue(options.busy ?? false)
-    } as unknown as Supervisor;
-    const config = {
-        homeDir,
+function savedState(): unknown {
+    return withAttentionStore(home, (store) => store.getState('pulse'));
+}
+
+async function writeHeartbeat(directives: string): Promise<void> {
+    await fs.mkdir(path.join(home, 'workspace'), { recursive: true });
+    await fs.writeFile(path.join(home, 'workspace', 'HEARTBEAT.md'), directives);
+}
+
+beforeEach(async () => {
+    vi.resetAllMocks();
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'tars-pulse-'));
+    config = {
+        homeDir: home,
         pulse: {
             enabled: true,
             floorSec: 60,
@@ -58,364 +54,238 @@ function createHarness(options: {
             activeHoursStart: 0,
             activeHoursEnd: 0,
             maxWakesPerDay: 60,
-            // Dream is off by default in the harness so wake tests stay focused.
             dreamEnabled: false,
-            dreamHour: 3,
-            ...options.pulse
+            dreamHour: 3
         }
     } as Config;
-    const notify = vi.fn().mockResolvedValue(undefined);
-    return {
-        service: new PulseService(supervisor, config, { notify }),
-        executeTask,
-        notify,
-        homeDir,
-        statePath: path.join(homeDir, 'data', 'pulse.json')
-    };
-}
-
-afterEach(() => {
-    vi.restoreAllMocks();
-    for (const directory of temporaryDirectories.splice(0)) {
-        fs.rmSync(directory, { force: true, recursive: true });
-    }
+    executeWorkerEvent.mockResolvedValue('[SILENT]');
 });
 
-describe('PulseService.runOnce', () => {
-    it('does nothing when pulse is disabled', async () => {
-        // ARRANGE
-        const { service, executeTask } = createHarness({
-            heartbeat: '- Check the task list.',
-            pulse: { enabled: false }
-        });
+afterEach(async () => {
+    await fs.rm(home, { recursive: true, force: true });
+});
 
-        // ACT / ASSERT
-        expect(await service.runOnce()).toBe('disabled');
-        await service.start();
+describe('PulseService', () => {
+    it('commits one changed decision to Inbox before delivery and never gives the agent a send path', async () => {
+        await writeHeartbeat('## Review\n- The supplier watch is awaiting credentials.');
+        config.primaryChannel = 'discord';
+        Object.assign(config, { channels: { discord: { enabled: true } } });
+        executeWorkerEvent
+            .mockResolvedValueOnce(notify('Supplier watch is blocked.'))
+            .mockResolvedValueOnce('[SILENT]')
+            .mockResolvedValue(notify('Supplier watch is blocked.'));
+        const service = newService();
+        expect(await service.runOnce(clock)).toBe('ran-changed');
+        expect(withAttentionStore(home, (store) => store.dueDeliveries(clock))).toHaveLength(1);
+        expect(await service.runOnce(since(1))).toBe('ran-silent');
+        expect(await newService().runOnce(since(2))).toBe('ran-unchanged');
+        expect(withAttentionStore(home, (store) => store.listInbox(since(2)))).toMatchObject([
+            { title: 'Pulse', detail: 'Supplier watch is blocked.', state: 'delivered' }
+        ]);
         expect(executeTask).not.toHaveBeenCalled();
-        service.stop();
+        expect(savedState()).toMatchObject({ tickCount: 3, currentDelayMs: 240_000 });
     });
 
-    it('skips without any API call when HEARTBEAT.md has no directives', async () => {
-        // ARRANGE: template-style file with only comments
-        const { service, executeTask } = createHarness({
-            heartbeat: '# My checklist\n# - example directive\n'
-        });
-
-        // ACT / ASSERT
-        expect(await service.runOnce()).toBe('skipped-empty');
-        expect(executeTask).not.toHaveBeenCalled();
+    it('records local notices even with no Discord, while meaningful numbers are preserved', async () => {
+        await writeHeartbeat('- Review appointment changes.');
+        executeWorkerEvent
+            .mockResolvedValueOnce(notify('Appointment moved to 10:00.'))
+            .mockResolvedValueOnce(notify('Appointment moved to 11:00.'));
+        const service = newService();
+        expect(await service.runOnce(clock)).toBe('ran-changed');
+        expect(await service.runOnce(since(1))).toBe('ran-changed');
+        expect(withAttentionStore(home, (store) => store.listInbox(since(1)))).toHaveLength(2);
+        expect(withAttentionStore(home, (store) => store.dueDeliveries(since(1)))).toHaveLength(0);
     });
 
-    it('skips when the supervisor is busy so the owner always wins', async () => {
-        // ARRANGE
-        const { service, executeTask } = createHarness({
-            heartbeat: '- Check the task list.',
-            busy: true
-        });
-
-        // ACT / ASSERT
-        expect(await service.runOnce()).toBe('skipped-busy');
-        expect(executeTask).not.toHaveBeenCalled();
+    it('does not call inference on an empty checklist or during quiet hours, busy work or exhausted budget', async () => {
+        const service = newService();
+        expect(await service.runOnce(clock)).toBe('skipped-empty');
+        await writeHeartbeat('- Review.');
+        Object.assign(config.pulse, { activeHoursStart: 22, activeHoursEnd: 7 });
+        expect(await service.runOnce(clock)).toBe('skipped-quiet-hours');
+        Object.assign(config.pulse, { activeHoursStart: 0, activeHoursEnd: 0, maxWakesPerDay: 1 });
+        isBusy.mockReturnValueOnce(true);
+        expect(await service.runOnce(clock)).toBe('skipped-busy');
+        executeWorkerEvent.mockRejectedValueOnce(new ExecutionBusyError());
+        expect(await service.runOnce(clock)).toBe('skipped-busy');
+        expect(await service.runOnce(clock)).toBe('ran-silent');
+        expect(await service.runOnce(clock)).toBe('skipped-budget');
+        expect(savedState()).toMatchObject({ wakesToday: 1 });
     });
 
-    it('skips outside active hours', async () => {
-        // ARRANGE: active only during an impossible one-hour window
-        const now = new Date();
-        const inactiveStart = (now.getHours() + 2) % 24;
-        const inactiveEnd = (now.getHours() + 3) % 24;
-        const { service, executeTask } = createHarness({
-            heartbeat: '- Check the task list.',
-            pulse: { activeHoursStart: inactiveStart, activeHoursEnd: inactiveEnd }
-        });
-
-        // ACT / ASSERT
-        expect(await service.runOnce(now)).toBe('skipped-quiet-hours');
-        expect(executeTask).not.toHaveBeenCalled();
+    it('parks after malformed replies and stores exactly one durable review notice', async () => {
+        await writeHeartbeat('- Review.');
+        executeWorkerEvent.mockResolvedValue('not a structured decision');
+        const service = newService();
+        for (let i = 0; i < 5; i++) expect(await service.runOnce(since(i))).toBe('error');
+        expect(await newService().runOnce(since(6))).toBe('skipped-parked');
+        expect(withAttentionStore(home, (store) => store.listInbox(since(6)))).toMatchObject([
+            { title: 'Pulse paused', detail: expect.stringContaining('5 consecutive wake errors') }
+        ]);
+        executeWorkerEvent.mockResolvedValue('[SILENT]');
+        expect(await service.runOnce(since(24 * 60))).toBe('ran-silent');
     });
 
-    it('runs the checklist with the wake contract and previous-wake marker', async () => {
-        // ARRANGE
-        const { service, executeTask } = createHarness({
-            heartbeat: '- Review scheduled tasks.\n- Summarize failures.',
-            reply: 'Reviewed tasks; nothing failing. All good.'
-        });
-
-        // ACT
-        const first = await service.runOnce();
-        const second = await service.runOnce();
-
-        // ASSERT
-        expect(first).toBe('ran-changed');
-        expect(second).toBe('ran-unchanged');
-        const prompt = executeTask.mock.calls[0][0] as string;
-        expect(prompt).toContain('- Review scheduled tasks.');
-        expect(prompt).toContain('- Summarize failures.');
-        expect(prompt).toContain('[SILENT]');
-        expect(prompt).toContain('This is the first wake.');
-        expect(executeTask.mock.calls[0][1]).toEqual({ allowNotifications: true });
-        const secondPrompt = executeTask.mock.calls[1][0] as string;
-        expect(secondPrompt).toContain('Previous wake');
-        expect(secondPrompt).toContain('Reviewed tasks; nothing failing.');
-    });
-
-    it('backs off exponentially while replies are unchanged and resets on change', async () => {
-        // ARRANGE
-        const { service, executeTask, statePath } = createHarness({
-            heartbeat: '- Watch the build.',
-            reply: 'Build is green as of 14:02:33.'
-        });
-
-        // ACT: same answer (modulo clock tokens) three times, then a change
-        await service.runOnce();
-        executeTask.mockResolvedValue('Build is green as of 15:47:01.');
-        await service.runOnce();
-        await service.runOnce();
-        const stateAfterUnchanged = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        executeTask.mockResolvedValue('Build FAILED: 3 tests broken.');
-        const changed = await service.runOnce();
-        const stateAfterChange = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-
-        // ASSERT: 60s floor doubled twice → 240s, change snaps back to floor
-        expect(stateAfterUnchanged.currentDelayMs).toBe(240_000);
-        expect(changed).toBe('ran-changed');
-        expect(stateAfterChange.currentDelayMs).toBe(60_000);
-        expect(stateAfterChange.lastMarker).toBe('Build FAILED: 3 tests broken.');
-    });
-
-    it('treats [SILENT] replies as quiet and never stores their text as marker', async () => {
-        // ARRANGE
-        const { service, statePath } = createHarness({
-            heartbeat: '- Watch the build.',
-            reply: '[SILENT]\nNothing changed since the last wake.'
-        });
-
-        // ACT
-        const result = await service.runOnce();
-
-        // ASSERT
-        expect(result).toBe('ran-silent');
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        expect(state.lastMarker).toBe('Nothing to report.');
-    });
-
-    it('caps backoff at the ceiling', async () => {
-        // ARRANGE
-        const { service, statePath } = createHarness({
-            heartbeat: '- Watch.',
-            reply: '[SILENT]',
-            pulse: { floorSec: 60, ceilingSec: 100 }
-        });
-
-        // ACT
-        await service.runOnce();
-        await service.runOnce();
-        await service.runOnce();
-
-        // ASSERT
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        expect(state.currentDelayMs).toBe(100_000);
-    });
-
-    it('survives wake failures and busy races without throwing', async () => {
-        // ARRANGE
-        const failing = createHarness({
-            heartbeat: '- Work.',
-            reply: new Error('provider exploded')
-        });
-        const busyRace = createHarness({
-            heartbeat: '- Work.',
-            reply: new Error('Supervisor is busy')
-        });
-
-        // ACT / ASSERT
-        expect(await failing.service.runOnce()).toBe('error');
-        expect(await busyRace.service.runOnce()).toBe('skipped-busy');
-    });
-
-    it('stops waking after the daily budget is spent and resets on day rollover', async () => {
-        // ARRANGE
-        const { service, executeTask } = createHarness({
-            heartbeat: '- Work.',
-            reply: '[SILENT]',
-            pulse: { maxWakesPerDay: 2 }
-        });
-        const today = new Date('2026-09-08T12:00:00');
-        const tomorrow = new Date('2026-09-09T12:00:00');
-
-        // ACT / ASSERT
-        expect(await service.runOnce(today)).toBe('ran-silent');
-        expect(await service.runOnce(today)).toBe('ran-silent');
-        expect(await service.runOnce(today)).toBe('skipped-budget');
-        expect(executeTask).toHaveBeenCalledTimes(2);
-        expect(await service.runOnce(tomorrow)).toBe('ran-silent');
-    });
-
-    it('does not charge the budget for busy races', async () => {
-        // ARRANGE
-        const { service, statePath } = createHarness({
-            heartbeat: '- Work.',
-            reply: new Error('Supervisor is busy')
-        });
-
-        // ACT
-        await service.runOnce();
-        await service.runOnce(); // second call persists state via day bookkeeping
-
-        // ASSERT: state file may not exist yet; in-memory counters stayed at zero
-        if (fs.existsSync(statePath)) {
-            const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-            expect(state.wakesToday ?? 0).toBe(0);
-        }
-    });
-
-    it('parks after 5 consecutive errors, notifies once, and un-parks next day', async () => {
-        // ARRANGE
-        const { service, executeTask, notify } = createHarness({
-            heartbeat: '- Work.',
-            reply: new Error('provider exploded')
-        });
-        const today = new Date('2026-09-08T12:00:00');
-        const tomorrow = new Date('2026-09-09T12:00:00');
-
-        // ACT: five failing wakes, then two parked ticks
-        for (let index = 0; index < 5; index += 1) {
-            expect(await service.runOnce(today)).toBe('error');
-        }
-        const parked = await service.runOnce(today);
-        const parkedAgain = await service.runOnce(today);
-        executeTask.mockResolvedValue('[SILENT]');
-        const nextDay = await service.runOnce(tomorrow);
-
-        // ASSERT
-        expect(parked).toBe('skipped-parked');
-        expect(parkedAgain).toBe('skipped-parked');
-        expect(executeTask).toHaveBeenCalledTimes(6); // 5 failures + next-day wake
-        expect(notify).toHaveBeenCalledTimes(1);
-        expect(String(notify.mock.calls[0][0])).toContain('Pulse parked');
-        expect(nextDay).toBe('ran-silent');
-    });
-
-    it('resets the error streak on a successful wake', async () => {
-        // ARRANGE
-        const { service, executeTask, statePath } = createHarness({
-            heartbeat: '- Work.',
-            reply: new Error('provider exploded')
-        });
-
-        // ACT: four errors, then a success
-        for (let index = 0; index < 4; index += 1) await service.runOnce();
-        executeTask.mockResolvedValue('[SILENT]');
-        await service.runOnce();
-
-        // ASSERT
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        expect(state.errorStreak).toBe(0);
-        expect(state.parkedReason).toBeUndefined();
+    it('does not issue a decision if prior state cannot be read', async () => {
+        await writeHeartbeat('- Review.');
+        await fs.mkdir(path.join(home, 'data'), { recursive: true });
+        await fs.writeFile(path.join(home, 'data', 'pulse.json'), 'invalid');
+        expect(await newService().runOnce(clock)).toBe('error');
+        expect(executeWorkerEvent).not.toHaveBeenCalled();
     });
 });
 
-describe('PulseService dream consolidation', () => {
-    function writeChat(homeDir: string, sessionId: string): void {
-        fs.mkdirSync(path.join(homeDir, 'chats'), { recursive: true });
-        fs.writeFileSync(
-            path.join(homeDir, 'chats', `${sessionId}.json`),
-            JSON.stringify([
-                { role: 'user', content: 'My favorite editor is Helix.' },
-                { role: 'assistant', content: [{ type: 'text', text: 'Noted, saving that.' }] },
-                { role: 'toolResult', content: 'should not appear' }
-            ])
-        );
+describe('PulseService Dream evidence', () => {
+    async function writeLegacy(name: string, messages: unknown[]): Promise<void> {
+        const file = path.join(home, 'chats', name);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify(messages));
+        await fs.utimes(file, new Date(0), new Date(0));
     }
 
-    it('runs once per day with memory writes enabled, even with an empty checklist', async () => {
-        // ARRANGE: no HEARTBEAT directives, dream due at hour 0
-        const { service, executeTask, homeDir, statePath } = createHarness({
-            heartbeat: '# comments only\n',
-            memory: 'Owner prefers concise replies.\n',
-            reply: '[SILENT]',
-            pulse: { dreamEnabled: true, dreamHour: 0 }
+    it('uses the actual chronology and attribution, excluding snapshots, tools, private and future records', async () => {
+        Object.assign(config.pulse, { dreamEnabled: true });
+        await writeLegacy('z-early.json', [
+            { role: 'user', content: 'Unattributed user line', timestamp: since(-30).getTime() },
+            {
+                role: 'user',
+                content: '<state_snapshot>synthetic summary fixture</state_snapshot>',
+                timestamp: since(-25).getTime()
+            },
+            { role: 'user', content: 'stale line', timestamp: since(-1_500).getTime() },
+            { role: 'toolResult', content: 'tool noise', timestamp: since(-20).getTime() },
+            { role: 'user', content: 'unattributed without time' }
+        ]);
+        await writeLegacy('a-late.json', [
+            {
+                role: 'assistant',
+                content: [{ type: 'text', text: 'Agent context' }],
+                timestamp: since(-10).getTime()
+            },
+            { role: 'user', content: 'future line', timestamp: since(1).getTime() }
+        ]);
+        recordDreamEvidence(home, {
+            id: 'owner-1',
+            source: 'v2-owner',
+            principal: 'owner',
+            at: since(-20).toISOString(),
+            text: 'Verified owner correction'
         });
-        writeChat(homeDir, 'session-a');
-        const now = new Date('2026-09-08T04:00:00');
-
-        // ACT
-        const first = await service.runOnce(now);
-        const second = await service.runOnce(now);
-
-        // ASSERT: dream ran exactly once, wake itself still skipped
-        expect(first).toBe('skipped-empty');
-        expect(second).toBe('skipped-empty');
-        expect(executeTask).toHaveBeenCalledTimes(1);
-        const [prompt, options] = executeTask.mock.calls[0];
-        expect(prompt).toContain('Nightly dream');
-        expect(prompt).toContain('Owner prefers concise replies.');
-        expect(prompt).toContain('OWNER: My favorite editor is Helix.');
-        expect(prompt).toContain('ASSISTANT: Noted, saving that.');
-        expect(prompt).not.toContain('should not appear');
-        expect(options).toEqual({ allowMemoryWrites: true, allowNotifications: false });
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        expect(state.lastDreamDay).toBe(localDay(now));
-    });
-
-    it('waits for the dream hour and skips when disabled', async () => {
-        // ARRANGE
-        const early = createHarness({
-            heartbeat: '# none\n',
-            memory: 'A fact.\n',
-            pulse: { dreamEnabled: true, dreamHour: 3 }
+        recordDreamEvidence(home, {
+            id: 'private-1',
+            source: 'v2-owner',
+            principal: 'owner',
+            at: since(-19).toISOString(),
+            text: 'private content',
+            private: true
         });
-        const disabled = createHarness({
-            heartbeat: '# none\n',
-            memory: 'A fact.\n',
-            pulse: { dreamEnabled: false }
+        recordDreamEvidence(home, {
+            id: 'relay-1',
+            source: 'relay',
+            principal: 'relay',
+            at: since(-5).toISOString(),
+            text: 'Relay observation'
         });
+        executeWorkerEvent.mockResolvedValue(
+            JSON.stringify({
+                candidates: [
+                    {
+                        kind: 'fact',
+                        title: 'Correction',
+                        detail: 'Review the correction.',
+                        evidenceIds: ['owner-1']
+                    }
+                ]
+            })
+        );
 
-        // ACT / ASSERT
-        await early.service.runOnce(new Date('2026-09-08T01:00:00'));
-        expect(early.executeTask).not.toHaveBeenCalled();
-        await early.service.runOnce(new Date('2026-09-08T03:30:00'));
-        expect(early.executeTask).toHaveBeenCalledTimes(1);
-        await disabled.service.runOnce(new Date('2026-09-08T12:00:00'));
-        expect(disabled.executeTask).not.toHaveBeenCalled();
-    });
-
-    it('marks the day without an agent turn when there is nothing to consolidate', async () => {
-        // ARRANGE: no memory, no chats
-        const { service, executeTask, statePath } = createHarness({
-            heartbeat: '# none\n',
-            pulse: { dreamEnabled: true, dreamHour: 0 }
-        });
-        const now = new Date('2026-09-08T12:00:00');
-
-        // ACT
-        await service.runOnce(now);
-
-        // ASSERT
+        expect(await newService().runOnce(clock)).toBe('skipped-empty');
+        const [prompt] = executeWorkerEvent.mock.calls[0];
+        expect(prompt).toContain('"principal":"unknown","text":"Unattributed user line"');
+        expect(prompt).toContain('"principal":"owner","text":"Verified owner correction"');
+        expect(prompt).toContain('"principal":"relay","text":"Relay observation"');
+        expect(prompt.indexOf('Unattributed user line')).toBeLessThan(
+            prompt.indexOf('Verified owner correction')
+        );
+        expect(prompt.indexOf('Verified owner correction')).toBeLessThan(
+            prompt.indexOf('Agent context')
+        );
+        expect(prompt).not.toMatch(
+            /synthetic summary fixture|stale line|tool noise|without time|private content|future line/u
+        );
+        expect(withAttentionStore(home, (store) => store.listInbox(clock))).toMatchObject([
+            {
+                title: 'Dream fact: Correction',
+                state: 'needs-approval',
+                detail: expect.stringContaining('owner · v2-owner · owner-1')
+            }
+        ]);
+        expect(withAttentionStore(home, (store) => store.pendingDreamEvidence(clock))).toHaveLength(
+            0
+        );
+        expect(savedState()).toMatchObject({ lastDreamDay: localDay(clock) });
         expect(executeTask).not.toHaveBeenCalled();
-        const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        expect(state.lastDreamDay).toBe(localDay(now));
+    });
+
+    it('retries a failed batch without advancing the checkpoint or inventing a candidate', async () => {
+        Object.assign(config.pulse, { dreamEnabled: true });
+        recordDreamEvidence(home, {
+            id: 'real-1',
+            source: 'v2-owner',
+            principal: 'owner',
+            at: clock.toISOString(),
+            text: 'A preference'
+        });
+        executeWorkerEvent
+            .mockResolvedValueOnce(
+                JSON.stringify({
+                    candidates: [
+                        {
+                            kind: 'fact',
+                            title: 'Bad',
+                            detail: 'Speculation',
+                            evidenceIds: ['invented']
+                        }
+                    ]
+                })
+            )
+            .mockResolvedValueOnce('{"candidates":[]}');
+        expect(await newService().runOnce(clock)).toBe('skipped-empty');
+        expect(withAttentionStore(home, (store) => store.pendingDreamEvidence(clock))).toHaveLength(
+            1
+        );
+        expect(await newService().runOnce(since(4))).toBe('skipped-empty');
+        expect(executeWorkerEvent).toHaveBeenCalledOnce();
+        expect(await newService().runOnce(since(16))).toBe('skipped-empty');
+        expect(executeWorkerEvent).toHaveBeenCalledTimes(2);
+        expect(withAttentionStore(home, (store) => store.pendingDreamEvidence(clock))).toHaveLength(
+            0
+        );
+        expect(withAttentionStore(home, (store) => store.listInbox(clock))).toHaveLength(0);
+    });
+
+    it('does not spend a model call on Dream without new evidence', async () => {
+        Object.assign(config.pulse, { dreamEnabled: true });
+        await fs.mkdir(path.join(home, 'workspace'), { recursive: true });
+        await fs.writeFile(path.join(home, 'workspace', 'MEMORY.md'), 'Unchanged memory.');
+        expect(await newService().runOnce(clock)).toBe('skipped-empty');
+        expect(savedState()).toMatchObject({ lastDreamDay: localDay(clock) });
+        expect(executeWorkerEvent).not.toHaveBeenCalled();
     });
 });
 
-describe('pulse helpers', () => {
-    it('digest ignores clock, date, and duration tokens', () => {
-        expect(digestPulseReply('Checked at 14:02:33 on 2026-09-08, took 12s. All green.')).toBe(
-            digestPulseReply('Checked at 09:15 on 2026-09-09, took 340ms. All green.')
-        );
-        expect(digestPulseReply('All green.')).not.toBe(digestPulseReply('Build failed.'));
-    });
-
-    it('accepts bracketed silent replies but not prose mentions', () => {
+describe('Pulse helpers', () => {
+    it('requires an exact silent signal and hashes meaningful numeric changes', () => {
         expect(isSilentPulseReply('[SILENT]')).toBe(true);
-        expect(isSilentPulseReply('Nothing new.\n[SILENT]')).toBe(true);
-        expect(isSilentPulseReply('I will reply [SILENT] when idle, but today: news!')).toBe(false);
-    });
-
-    it('extracts a bounded first sentence as the marker', () => {
-        expect(extractPulseMarker('Reviewed 3 tasks. Then I did more.\nSecond line.')).toBe(
-            'Reviewed 3 tasks.'
+        expect(isSilentPulseReply('')).toBe(false);
+        expect(isSilentPulseReply('Something failed.\n[SILENT]')).toBe(false);
+        expect(digestPulseReply('Appointment at 10:00')).not.toBe(
+            digestPulseReply('Appointment at 11:00')
         );
-        expect(extractPulseMarker('x'.repeat(500)).length).toBeLessThanOrEqual(200);
+        expect(digestPulseReply(' Appointment  confirmed.')).toBe(
+            digestPulseReply('appointment confirmed.')
+        );
+        expect(extractPulseMarker('Reviewed 3 tasks. Next line.')).toBe('Reviewed 3 tasks.');
     });
 });
