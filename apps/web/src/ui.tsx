@@ -60,7 +60,13 @@ export function IconButton({
     ...rest
 }: ButtonHTMLAttributes<HTMLButtonElement> & { name: SymbolName; label: string }) {
     return (
-        <button type="button" className={`icon ${className}`} aria-label={label} title={label} {...rest}>
+        <button
+            type="button"
+            className={`icon ${className}`}
+            aria-label={label}
+            title={label}
+            {...rest}
+        >
             <Icon name={name} />
         </button>
     );
@@ -117,7 +123,15 @@ export function Row({
         </button>
     );
 }
-export function Sheet({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
+export function Sheet({
+    title,
+    children,
+    close
+}: {
+    title: string;
+    children: ReactNode;
+    close: () => void;
+}) {
     const ref = useRef<HTMLDialogElement>(null);
     useEffect(() => {
         const el = ref.current!;

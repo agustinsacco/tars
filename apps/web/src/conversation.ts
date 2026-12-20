@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, mobile, resource, useConnection, useSnapshot, type Message, type Turn } from './api';
+import {
+    ApiError,
+    mobile,
+    resource,
+    useConnection,
+    useSnapshot,
+    type Message,
+    type Turn
+} from './api';
 import { Voice, type AudioPrefs, type Stage } from './voice';
 
 function pendingId() {
@@ -34,7 +42,13 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
     const submission = useRef(''),
         busy = useRef(!!id);
     const [voice] = useState(
-        () => new Voice(api, setStage, (text, dictate) => handleTranscript.current(text, dictate), prefs)
+        () =>
+            new Voice(
+                api,
+                setStage,
+                (text, dictate) => handleTranscript.current(text, dictate),
+                prefs
+            )
     );
     voice.prefs = prefs;
     const history = useSnapshot('history', 15000, !privateMode);
@@ -46,14 +60,18 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
               ...recent.filter(
                   (m) =>
                       !saved.some(
-                          (s) => !previousIds.current.has(s.id) && s.role === m.role && s.text === m.text
+                          (s) =>
+                              !previousIds.current.has(s.id) &&
+                              s.role === m.role &&
+                              s.text === m.text
                       )
               )
           ];
     const status = useQuery({
         queryKey: ['turns', id],
         enabled: !!id && online && !sending,
-        queryFn: ({ signal }) => api.request<Turn>(resource('turns', id!), 'GET', undefined, signal),
+        queryFn: ({ signal }) =>
+            api.request<Turn>(resource('turns', id!), 'GET', undefined, signal),
         refetchInterval: (q) => (q.state.error ? false : 900),
         gcTime: 0
     });
@@ -120,9 +138,22 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
             else stopMedia();
         } else {
             stopMedia();
-            setError(Error(turn.state === 'cancelled' ? 'Turn cancelled.' : turn.text || 'Turn failed.'));
+            setError(
+                Error(turn.state === 'cancelled' ? 'Turn cancelled.' : turn.text || 'Turn failed.')
+            );
         }
-    }, [status.data, status.error, privateMode, sending, id, online, cache, voice, clear, stopMedia]);
+    }, [
+        status.data,
+        status.error,
+        privateMode,
+        sending,
+        id,
+        online,
+        cache,
+        voice,
+        clear,
+        stopMedia
+    ]);
     async function send(text: string, spoken = false) {
         text = text.trim();
         if (!text || busy.current) return;

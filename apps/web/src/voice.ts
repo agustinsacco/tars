@@ -100,7 +100,10 @@ export class Voice {
     }
     private fail(error: unknown) {
         this.reset();
-        this.show('error', error instanceof Error ? error.message : 'Voice unavailable. You can still type.');
+        this.show(
+            'error',
+            error instanceof Error ? error.message : 'Voice unavailable. You can still type.'
+        );
     }
     private meter() {
         const meter = this.audio!.createAnalyser();
@@ -173,7 +176,10 @@ export class Voice {
             const silence = vad.push(data, this.audio!.sampleRate);
             if (silence && this.stage?.mode === 'dialogue') void this.finish();
         };
-        this.timer = window.setTimeout(() => (test ? this.end() : void this.finish()), maxSeconds * 1000);
+        this.timer = window.setTimeout(
+            () => (test ? this.end() : void this.finish()),
+            maxSeconds * 1000
+        );
     }
     interrupt() {
         if (this.input) this.listen();
@@ -222,7 +228,12 @@ export class Voice {
         const id = this.epoch,
             signal = this.abort.signal;
         try {
-            const bytes = await this.api.request<ArrayBuffer>('voice/speak', 'POST', { text }, signal);
+            const bytes = await this.api.request<ArrayBuffer>(
+                'voice/speak',
+                'POST',
+                { text },
+                signal
+            );
             if (id !== this.epoch) return;
             const buffer = await this.audio!.decodeAudioData(bytes);
             if (id !== this.epoch) return;
@@ -251,7 +262,9 @@ export class Voice {
         } catch (error) {
             if (id === this.epoch && !signal.aborted)
                 this.fail(
-                    Error(`${error instanceof Error ? error.message : 'Speech unavailable'} · ${reply}`)
+                    Error(
+                        `${error instanceof Error ? error.message : 'Speech unavailable'} · ${reply}`
+                    )
                 );
         }
     }

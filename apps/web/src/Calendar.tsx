@@ -103,8 +103,12 @@ function Editor({
                     · {zone}
                     <input
                         required
-                        type={repeat === 'Daily' || repeat === 'Weekdays' ? 'time' : 'datetime-local'}
-                        value={repeat === 'Daily' || repeat === 'Weekdays' ? local.slice(11) : local}
+                        type={
+                            repeat === 'Daily' || repeat === 'Weekdays' ? 'time' : 'datetime-local'
+                        }
+                        value={
+                            repeat === 'Daily' || repeat === 'Weekdays' ? local.slice(11) : local
+                        }
                         onChange={(e) =>
                             setLocal(
                                 e.target.type === 'time'
@@ -115,7 +119,9 @@ function Editor({
                     />
                 </label>
             )}
-            {kind === 'agent' && <Select label="Delivery" options={modes} value={mode} onChange={setMode} />}
+            {kind === 'agent' && (
+                <Select label="Delivery" options={modes} value={mode} onChange={setMode} />
+            )}
             <div className="card tint">
                 <span className="eyebrow">Preview · {delivery}</span>
                 <div className="mono">
@@ -164,11 +170,15 @@ function Sources({ data, zone, day }: { data: CalendarSnapshot; zone: string; da
                 </div>
             )}
             {!!calendars.length && range && (day < range.first || day > range.last) && (
-                <div className="notice">Outside the connected calendar window · Local tasks only.</div>
+                <div className="notice">
+                    Outside the connected calendar window · Local tasks only.
+                </div>
             )}
             <details className="sub">
                 <summary>
-                    {calendars.length ? 'Connected calendars · Read only' : 'No calendars connected'}
+                    {calendars.length
+                        ? 'Connected calendars · Read only'
+                        : 'No calendars connected'}
                 </summary>
                 {range && (
                     <p>
@@ -266,7 +276,12 @@ export function Calendar({
         <div className="scroll stack">
             <div className="between">
                 <h1>{dateLabel(day, { month: 'long', year: 'numeric' })}</h1>
-                <IconButton name="plus" label="Add event" className="primary" onClick={() => setEdit(true)} />
+                <IconButton
+                    name="plus"
+                    label="Add event"
+                    className="primary"
+                    onClick={() => setEdit(true)}
+                />
             </div>
             <div className="between">
                 <IconButton name="back" label="Previous period" onClick={() => move(-1)} />
@@ -289,13 +304,18 @@ export function Calendar({
                     >
                         {i < 7 && <small>{dateLabel(d, { weekday: 'narrow' })}</small>}
                         <b>{Number(d.slice(-2))}</b>
-                        {(tasks.some((t) => t.at.startsWith(d)) || events.some((e) => e.covers(d))) && <i />}
+                        {(tasks.some((t) => t.at.startsWith(d)) ||
+                            events.some((e) => e.covers(d))) && <i />}
                     </button>
                 ))}
             </div>
             <div className="seg">
                 {['Agenda', 'Reminder', 'Agent', 'All tasks'].map((f) => (
-                    <button key={f} onClick={() => setFilter(f)} className={f === filter ? 'sel' : ''}>
+                    <button
+                        key={f}
+                        onClick={() => setFilter(f)}
+                        className={f === filter ? 'sel' : ''}
+                    >
                         {f}
                     </button>
                 ))}
@@ -309,7 +329,9 @@ export function Calendar({
                 </button>
             </div>
             <Loading query={calendar} />
-            {calendar.data && filter === 'Agenda' && <Sources data={calendar.data} zone={zone} day={day} />}
+            {calendar.data && filter === 'Agenda' && (
+                <Sources data={calendar.data} zone={zone} day={day} />
+            )}
             <div>
                 {visible.map((entry) => {
                     if ('event' in entry) {
@@ -317,11 +339,17 @@ export function Calendar({
                         return (
                             <button key={key} className="event" onClick={() => setEventKey(key)}>
                                 <time className="time">
-                                    {event.allDay ? 'All day' : firstDay < day ? 'Ongoing' : start.slice(11)}
+                                    {event.allDay
+                                        ? 'All day'
+                                        : firstDay < day
+                                          ? 'Ongoing'
+                                          : start.slice(11)}
                                 </time>
                                 <span className="grow ext">
                                     <h3>{event.title}</h3>
-                                    <span className="sub">{source?.name || event.provider} · Read only</span>
+                                    <span className="sub">
+                                        {source?.name || event.provider} · Read only
+                                    </span>
                                 </span>
                                 <Icon name="go" />
                             </button>
@@ -376,7 +404,9 @@ export function Calendar({
                             {detail.event.allDay && 'All day · '}
                             {detail.event.start.length === 10 ? 'Calendar dates' : zone}
                         </span>
-                        {detail.event.sourceTimeZone && <p>Source zone · {detail.event.sourceTimeZone}</p>}
+                        {detail.event.sourceTimeZone && (
+                            <p>Source zone · {detail.event.sourceTimeZone}</p>
+                        )}
                         {detail.source?.accountLabel && <p>{detail.source.accountLabel}</p>}
                     </div>
                     <p>Make changes on the original calendar.</p>
@@ -384,11 +414,19 @@ export function Calendar({
             )}
             {(selected || edit) && (
                 <Sheet
-                    title={edit ? (selected ? 'Edit schedule' : 'Add to calendar') : selected!.title}
+                    title={
+                        edit ? (selected ? 'Edit schedule' : 'Add to calendar') : selected!.title
+                    }
                     close={close}
                 >
                     {edit ? (
-                        <Editor task={selected} day={day} zone={zone} select={setDay} close={close} />
+                        <Editor
+                            task={selected}
+                            day={day}
+                            zone={zone}
+                            select={setDay}
+                            close={close}
+                        />
                     ) : (
                         selected && (
                             <>
@@ -398,7 +436,8 @@ export function Calendar({
                                     </span>
                                     <h2>
                                         {selected.enabled
-                                            ? taskTime(selected, zone).replace('T', ' · ') || 'No next run'
+                                            ? taskTime(selected, zone).replace('T', ' · ') ||
+                                              'No next run'
                                             : 'Paused'}
                                     </h2>
                                     <span className="mono">

@@ -56,7 +56,10 @@ function Pair({ host, api, paired }: { host: Host; api: Client; paired: (s: Sess
             </div>
             {pending ? (
                 <>
-                    <p>Check this request on {host.host}. Approve it there only if both identifiers match.</p>
+                    <p>
+                        Check this request on {host.host}. Approve it there only if both identifiers
+                        match.
+                    </p>
                     <pre className="tui">
                         {name} · {pending.id}
                     </pre>
@@ -79,9 +82,9 @@ function Pair({ host, api, paired }: { host: Host; api: Client; paired: (s: Sess
                     }}
                 >
                     <p className="sub">
-                        Run <b className="mono signal">tars pair</b> on your host. Check the fingerprint
-                        before entering the 8-character code. It expires after two minutes. This session lasts
-                        for this tab.
+                        Run <b className="mono signal">tars pair</b> on your host. Check the
+                        fingerprint before entering the 8-character code. It expires after two
+                        minutes. This session lasts for this tab.
                     </p>
                     <label className="field">
                         Device name
@@ -152,7 +155,9 @@ function Root() {
                 if (value.version !== 2 || !value.host || !value.fingerprint)
                     throw Error('This host does not support Tars v2.');
                 if (session && session.fingerprint !== value.fingerprint)
-                    throw Error('The host fingerprint changed. Verify it on your host before pairing again.');
+                    throw Error(
+                        'The host fingerprint changed. Verify it on your host before pairing again.'
+                    );
                 setOffline(false);
                 return value;
             },

@@ -12,9 +12,11 @@ export function InstallProvider({ children }: { children: ReactNode }) {
         if (mobile || !window.isSecureContext) return;
         if (import.meta.env.PROD && 'serviceWorker' in navigator) {
             // Let updates activate normally, never reload a live conversation.
-            void navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {
-                console.warn('Tars offline launch is unavailable.');
-            });
+            void navigator.serviceWorker
+                .register('/sw.js', { updateViaCache: 'none' })
+                .catch(() => {
+                    console.warn('Tars offline launch is unavailable.');
+                });
         }
         function offer(event: Event) {
             event.preventDefault();

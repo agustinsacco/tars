@@ -47,5 +47,10 @@ export function eventTimes(event: { start: string; end: string; allDay: boolean 
     const end = wallTime(new Date(event.end), zone);
     // An exclusive midnight end must not place the event on an extra day.
     const last = Math.max(Date.parse(event.start), Date.parse(event.end) - 1);
-    return { start, end, firstDay: start.slice(0, 10), lastDay: wallTime(new Date(last), zone).slice(0, 10) };
+    return {
+        start,
+        end,
+        firstDay: start.slice(0, 10),
+        lastDay: wallTime(new Date(last), zone).slice(0, 10)
+    };
 }

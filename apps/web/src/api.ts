@@ -8,7 +8,9 @@ declare global {
     }
 }
 export const mobile = window.__TARS_MOBILE__ === true;
-export function native(message: { type: 'haptic' | 'logout' } | { type: 'audio'; active: boolean }) {
+export function native(
+    message: { type: 'haptic' | 'logout' } | { type: 'audio'; active: boolean }
+) {
     if (mobile) window.ReactNativeWebView?.postMessage(JSON.stringify(message));
 }
 export interface Host {
@@ -136,7 +138,12 @@ export class Client {
         private offline: () => void,
         private expired: () => void
     ) {}
-    async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+    async request<T>(
+        path: string,
+        method = 'GET',
+        body?: unknown,
+        signal?: AbortSignal
+    ): Promise<T> {
         const headers = new Headers();
         const auth = path !== 'hello' && !path.startsWith('pair/');
         if (auth && !mobile) {
@@ -144,7 +151,8 @@ export class Client {
             headers.set('Authorization', `Bearer ${this.session.token}`);
         }
         const audio = body instanceof Blob;
-        if (body !== undefined) headers.set('Content-Type', audio ? 'audio/wav' : 'application/json');
+        if (body !== undefined)
+            headers.set('Content-Type', audio ? 'audio/wav' : 'application/json');
         const timeout = AbortSignal.timeout(path.startsWith('voice/') ? 90000 : 15000);
         let response: Response;
         try {
@@ -166,7 +174,9 @@ export class Client {
             if (auth && response.status === 401) this.expired();
             const issue = await response.json().catch(() => null);
             throw new ApiError(
-                typeof issue?.error === 'string' ? issue.error : `Host returned ${response.status}.`,
+                typeof issue?.error === 'string'
+                    ? issue.error
+                    : `Host returned ${response.status}.`,
                 response.status
             );
         }

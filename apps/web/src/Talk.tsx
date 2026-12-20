@@ -38,7 +38,8 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
         else if (phase === 'listening') void voice.finish();
         else if (phase === 'checking') cancel.mutate();
         else if (phase === 'speaking' || phase === 'preparing') voice.interrupt();
-        else if (phase === 'reply' || phase === 'muted' || phase === 'error') void voice.begin(mode);
+        else if (phase === 'reply' || phase === 'muted' || phase === 'error')
+            void voice.begin(mode);
         else voice.end();
     }
     const input = phase === 'listening' || (phase === 'speaking' && voice.prefs.barge && !test);
@@ -92,7 +93,12 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
                     className="fill"
                     onClick={() => voice.mute()}
                 />
-                <IconButton name="x" label="End voice" className="danger" onClick={() => voice.end()} />
+                <IconButton
+                    name="x"
+                    label="End voice"
+                    className="danger"
+                    onClick={() => voice.end()}
+                />
                 <IconButton
                     name="settings"
                     label="Audio and haptics"
@@ -153,7 +159,9 @@ export function Talk({
         <>
             {showChat ? (
                 <div className="scroll stack" ref={list}>
-                    <div className="eyebrow">{privateMode ? 'Private' : 'Personal'} / Conversation</div>
+                    <div className="eyebrow">
+                        {privateMode ? 'Private' : 'Personal'} / Conversation
+                    </div>
                     {!privateMode && <Loading query={chat.history} />}
                     {!messages.length && !id && <div className="ghost">No messages here yet.</div>}
                     {messages.map((m) => (
@@ -168,7 +176,12 @@ export function Talk({
                 </div>
             ) : (
                 <section className="hero">
-                    <Mark tap={start} hold={hold} label="Start voice conversation" offline={!online} />
+                    <Mark
+                        tap={start}
+                        hold={hold}
+                        label="Start voice conversation"
+                        offline={!online}
+                    />
                     <div className="eyebrow">
                         {online ? (id ? 'Turn in progress' : 'Tap to talk') : 'Voice unavailable'}
                     </div>

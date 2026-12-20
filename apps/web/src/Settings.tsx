@@ -21,7 +21,13 @@ export const sections = {
 };
 export type Section = keyof typeof sections;
 
-export function SettingsView({ open, privateMode }: { open: (s: Section) => void; privateMode: boolean }) {
+export function SettingsView({
+    open,
+    privateMode
+}: {
+    open: (s: Section) => void;
+    privateMode: boolean;
+}) {
     const { host, online } = useConnection(),
         query = useSnapshot('settings'),
         settings = query.data;
@@ -37,12 +43,18 @@ export function SettingsView({ open, privateMode }: { open: (s: Section) => void
                     signal
                     onClick={() => open('persona')}
                 />
-                <Row icon="mic" title={sections.sound} detail="Tap to talk" onClick={() => open('sound')} />
+                <Row
+                    icon="mic"
+                    title={sections.sound}
+                    detail="Tap to talk"
+                    onClick={() => open('sound')}
+                />
                 <Row
                     icon="pulse"
                     title={sections.pulse}
                     detail={
-                        settings && `${settings.quiet ? 'Quiet mode' : 'Quiet mode off'} · ${settings.zone}`
+                        settings &&
+                        `${settings.quiet ? 'Quiet mode' : 'Quiet mode off'} · ${settings.zone}`
                     }
                     onClick={() => open('pulse')}
                 />
@@ -121,9 +133,16 @@ export function Preferences({
         return (
             <>
                 <div className="cell">
-                    <Row icon="star" title="Conversation model" detail={settings.model || 'Not reported'} />
+                    <Row
+                        icon="star"
+                        title="Conversation model"
+                        detail={settings.model || 'Not reported'}
+                    />
                 </div>
-                <p>The model and provider are managed on the host. Check your plan there before switching.</p>
+                <p>
+                    The model and provider are managed on the host. Check your plan there before
+                    switching.
+                </p>
             </>
         );
     if (section === 'accounts')
@@ -163,7 +182,9 @@ export function Preferences({
                             onChange={(e) => setName(e.target.value)}
                         />
                         {!validName && (
-                            <small>Use letters, numbers, spaces, periods, apostrophes or hyphens.</small>
+                            <small>
+                                Use letters, numbers, spaces, periods, apostrophes or hyphens.
+                            </small>
                         )}
                     </label>
                     <Select
@@ -278,8 +299,8 @@ export function Sound({
                 }}
             />
             <p>
-                Voice and dictation send audio to your host. Leaving this screen ends capture. Wake detection
-                is off.
+                Voice and dictation send audio to your host. Leaving this screen ends capture. Wake
+                detection is off.
             </p>
         </>
     );
@@ -297,7 +318,8 @@ export function Devices({ pair }: { pair: () => void }) {
         return (
             <>
                 <p>
-                    Remove access from this session? The device will remain in the host’s list until revoked.
+                    Remove access from this session? The device will remain in the host’s list until
+                    revoked.
                 </p>
                 <button className="danger" onClick={logout}>
                     Forget this session
@@ -342,7 +364,12 @@ export function Devices({ pair }: { pair: () => void }) {
             </div>
             <Loading query={devices} />
             <div className="cell">
-                <Row icon="plus" title="Pair a device" detail="Approve on your host" onClick={pair} />
+                <Row
+                    icon="plus"
+                    title="Pair a device"
+                    detail="Approve on your host"
+                    onClick={pair}
+                />
                 {devices.data?.devices.map((d) => (
                     <Row
                         key={d.id}
@@ -382,8 +409,8 @@ export function Browser() {
                         <span className="mono">{browser.data.url}</span>
                     </div>
                     <p>
-                        Use a dedicated host browser. Sign in directly on the host while paused, never through
-                        chat.
+                        Use a dedicated host browser. Sign in directly on the host while paused,
+                        never through chat.
                     </p>
                     {stopped ? (
                         <form

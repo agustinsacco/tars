@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
 import { mobile, useConnection, useSnapshot, type Item } from './api';
 import { Brand, Icon, IconButton, Loading, Row, Sheet, Tile } from './ui';
-import { Browser, Devices, Preferences, SettingsView, Sound, sections, type Section } from './Settings';
+import {
+    Browser,
+    Devices,
+    Preferences,
+    SettingsView,
+    Sound,
+    sections,
+    type Section
+} from './Settings';
 import { Calendar } from './Calendar';
 import { localZone, wallTime } from './dates';
 import { Inbox, Memories, Review, isOpen } from './Review';
@@ -105,7 +113,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 >
                     <Icon name={t} />
                     {tabs[t]}
-                    {t === 'inbox' && !!items?.length && <span className="badge">{items.length}</span>}
+                    {t === 'inbox' && !!items?.length && (
+                        <span className="badge">{items.length}</span>
+                    )}
                 </button>
             ))}
         </nav>
@@ -177,17 +187,24 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         {(Object.keys(tabs) as Tab[]).map((t) => (
                             <Row key={t} icon={t} title={tabs[t]} onClick={() => go(t)} />
                         ))}
-                        {(['memory', 'host', 'browser', 'privacy', 'sound', 'models'] as const).map((k) => (
-                            <Row key={k} icon="go" title={sections[k]} onClick={() => open(k)} />
-                        ))}
+                        {(['memory', 'host', 'browser', 'privacy', 'sound', 'models'] as const).map(
+                            (k) => (
+                                <Row
+                                    key={k}
+                                    icon="go"
+                                    title={sections[k]}
+                                    onClick={() => open(k)}
+                                />
+                            )
+                        )}
                     </div>
                 );
             case 'pair':
                 return (
                     <>
                         <p>
-                            Open the private address on your new device. Use a fresh single-use invite from
-                            your host.
+                            Open the private address on your new device. Use a fresh single-use
+                            invite from your host.
                         </p>
                         <div className="tui">$ tars pair</div>
                         <div className="card tint stack">
@@ -195,7 +212,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
                             <span className="mono">{location.host}</span>
                             <span className="mono">{host.fingerprint}</span>
                         </div>
-                        <p>Compare the fingerprint and approve only the matching request in the terminal.</p>
+                        <p>
+                            Compare the fingerprint and approve only the matching request in the
+                            terminal.
+                        </p>
                         <button className="solid" onClick={() => open('host')}>
                             Review paired devices
                         </button>
@@ -228,10 +248,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
                             />
                         </div>
                         <p>
-                            Switching clears this draft and any private messages on this device. Provider
-                            retention policies are separate.
+                            Switching clears this draft and any private messages on this device.
+                            Provider retention policies are separate.
                         </p>
-                        {chat.id && <p>Wait for this turn to finish or cancel it before switching.</p>}
+                        {chat.id && (
+                            <p>Wait for this turn to finish or cancel it before switching.</p>
+                        )}
                     </>
                 );
             case 'activity':
@@ -239,7 +261,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     <>
                         <div className="eyebrow">Current turn</div>
                         <pre className="tui">
-                            {chat.id ? `${chat.id}\n${chat.state}` : 'No active turn on this device.'}
+                            {chat.id
+                                ? `${chat.id}\n${chat.state}`
+                                : 'No active turn on this device.'}
                         </pre>
                         <div className="cell">
                             <Row
@@ -289,8 +313,18 @@ export function App({ reconnect }: { reconnect: () => void }) {
             <aside className="sidebar">
                 <Brand />
                 {navigation}
-                <Row icon="memory" title="Memory" detail="Review & edit" onClick={() => open('memory')} />
-                <Row icon="browser" title="Browser" detail="Owner handoff" onClick={() => open('browser')} />
+                <Row
+                    icon="memory"
+                    title="Memory"
+                    detail="Review & edit"
+                    onClick={() => open('memory')}
+                />
+                <Row
+                    icon="browser"
+                    title="Browser"
+                    detail="Owner handoff"
+                    onClick={() => open('browser')}
+                />
                 <Row
                     icon="terminal"
                     title="Activity"
@@ -305,7 +339,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
             <main className="screen">
                 <header className="between appbar">
                     {showChat && tab === 'talk' && !chat.stage ? (
-                        <IconButton name="back" label="Back to Talk" onClick={() => setShowChat(false)} />
+                        <IconButton
+                            name="back"
+                            label="Back to Talk"
+                            onClick={() => setShowChat(false)}
+                        />
                     ) : (
                         <>
                             <div className="phone">
@@ -351,7 +389,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 ) : tab === 'plan' ? (
                     <Calendar zone={zone} initialDay={day} pulse={() => open('pulse')} />
                 ) : tab === 'inbox' ? (
-                    <Inbox review={open} pulse={() => open('pulse')} activity={() => open('activity')} />
+                    <Inbox
+                        review={open}
+                        pulse={() => open('pulse')}
+                        activity={() => open('activity')}
+                    />
                 ) : (
                     <SettingsView open={open} privateMode={privateMode} />
                 )}
@@ -419,7 +461,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     close={close}
                     title={typeof panel === 'string' ? sections[panel] : panel.title}
                 >
-                    {typeof panel === 'string' ? content(panel) : <Review item={panel} close={close} />}
+                    {typeof panel === 'string' ? (
+                        content(panel)
+                    ) : (
+                        <Review item={panel} close={close} />
+                    )}
                 </Sheet>
             )}
         </div>

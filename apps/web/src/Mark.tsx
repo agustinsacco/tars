@@ -163,10 +163,13 @@ function draw(c: HTMLCanvasElement, stage: Stage | undefined, offline: boolean) 
                 const j = out ? i : l - i - 1,
                     ratio = i / l,
                     volume = history[Math.floor(j * 0.95)] || 0,
-                    a = live ? volume * (0.41 + 0.59 * Math.abs(Math.sin(i * 5.3 + f * 1.3 + high * 2))) : 0;
+                    a = live
+                        ? volume * (0.41 + 0.59 * Math.abs(Math.sin(i * 5.3 + f * 1.3 + high * 2)))
+                        : 0;
                 let length = live
                     ? 2 + (reduced ? 0 : a) * 50 * (1 - ratio * 0.6)
-                    : 2 + (q ? Math.sin(i * 0.36 - f * 6) * 3 + 3 : i === 0 ? 7 : i % 5 === 0 ? 3 : 0);
+                    : 2 +
+                      (q ? Math.sin(i * 0.36 - f * 6) * 3 + 3 : i === 0 ? 7 : i % 5 === 0 ? 3 : 0);
                 x.fillStyle = muted
                     ? '#555'
                     : live

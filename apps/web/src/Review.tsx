@@ -1,6 +1,14 @@
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { resource, useConnection, useSnapshot, useWrite, type Item, type Memory, type Version } from './api';
+import {
+    resource,
+    useConnection,
+    useSnapshot,
+    useWrite,
+    type Item,
+    type Memory,
+    type Version
+} from './api';
 import { IconButton, Loading, Problem, Row, Select } from './ui';
 
 export function isOpen(item: Item) {
@@ -98,12 +106,20 @@ export function Review({ item, close }: { item: Item; close: () => void }) {
             <Problem error={act.error} />
             {isOpen(item) &&
                 (item.kind !== 'approval' ? (
-                    <button className="soft" disabled={disabled} onClick={() => act.mutate('dismiss')}>
+                    <button
+                        className="soft"
+                        disabled={disabled}
+                        onClick={() => act.mutate('dismiss')}
+                    >
                         Dismiss
                     </button>
                 ) : !confirm ? (
                     <>
-                        <button className="solid" disabled={disabled} onClick={() => setConfirm(true)}>
+                        <button
+                            className="solid"
+                            disabled={disabled}
+                            onClick={() => setConfirm(true)}
+                        >
                             Review & approve once
                         </button>
                         <div className="flex">
@@ -119,13 +135,21 @@ export function Review({ item, close }: { item: Item; close: () => void }) {
                 ) : (
                     <>
                         <p>
-                            Approve only the action described above. The host will check whether it is still
-                            available.
+                            Approve only the action described above. The host will check whether it
+                            is still available.
                         </p>
-                        <button className="solid" disabled={disabled} onClick={() => act.mutate('approve')}>
+                        <button
+                            className="solid"
+                            disabled={disabled}
+                            onClick={() => act.mutate('approve')}
+                        >
                             Confirm approval
                         </button>
-                        <button className="soft" disabled={disabled} onClick={() => setConfirm(false)}>
+                        <button
+                            className="soft"
+                            disabled={disabled}
+                            onClick={() => setConfirm(false)}
+                        >
                             Go back
                         </button>
                     </>
@@ -143,7 +167,12 @@ function MemoryDetail({ item, back }: { item?: Memory; back: () => void }) {
         queryKey: ['memory', item?.id],
         enabled: !!item && online,
         queryFn: ({ signal }) =>
-            api.request<{ versions: Version[] }>(resource('memory', item!.id), 'GET', undefined, signal)
+            api.request<{ versions: Version[] }>(
+                resource('memory', item!.id),
+                'GET',
+                undefined,
+                signal
+            )
     });
     return (
         <form
@@ -193,7 +222,9 @@ function MemoryDetail({ item, back }: { item?: Memory; back: () => void }) {
             <button
                 className={forget ? 'danger' : 'solid'}
                 disabled={
-                    save.isPending || !online || (!forget && (!value.trim() || value.trim() === item?.value))
+                    save.isPending ||
+                    !online ||
+                    (!forget && (!value.trim() || value.trim() === item?.value))
                 }
             >
                 {forget ? 'Confirm forgetting' : item ? 'Save correction' : 'Save memory'}
@@ -212,7 +243,11 @@ function MemoryDetail({ item, back }: { item?: Memory; back: () => void }) {
                             </small>
                             <span className="pre">{v.value}</span>
                             {v.revision !== item.revision && (
-                                <button type="button" className="chip" onClick={() => setValue(v.value)}>
+                                <button
+                                    type="button"
+                                    className="chip"
+                                    onClick={() => setValue(v.value)}
+                                >
                                     Use this wording
                                 </button>
                             )}
@@ -249,7 +284,11 @@ export function Memories() {
             <div className="flex">
                 <label className="field grow">
                     Search memories
-                    <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+                    <input
+                        type="search"
+                        value={search}
+                        onChange={(e) => setSearch(e.target.value)}
+                    />
                 </label>
                 <IconButton
                     name="plus"

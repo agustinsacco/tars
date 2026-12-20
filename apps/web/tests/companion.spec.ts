@@ -29,7 +29,8 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
                         }
                     });
                 }
-            } else if (mode === 'web') sessionStorage.setItem('tars.session', JSON.stringify(session));
+            } else if (mode === 'web')
+                sessionStorage.setItem('tars.session', JSON.stringify(session));
         },
         { mode, session }
     );
@@ -58,7 +59,14 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
     const devices = { devices: [{ id: 'other', name: 'Office browser' }] };
     const memory = {
         memories: [
-            { id: 'one', revision: 7, source: 'Owner', kind: 'fact', value: 'Chocolate', scope: 'personal' }
+            {
+                id: 'one',
+                revision: 7,
+                source: 'Owner',
+                kind: 'fact',
+                value: 'Chocolate',
+                scope: 'personal'
+            }
         ]
     };
     const browser = { state: 'stopped', title: '', url: '' };
@@ -120,11 +128,25 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
             const body = request.postDataJSON();
             writes.push({ path, method, body });
             if (path === 'turns') {
-                turn = { id: body.id, text: speech.reply, state: body.text === 'wait' ? 'running' : 'done' };
+                turn = {
+                    id: body.id,
+                    text: speech.reply,
+                    state: body.text === 'wait' ? 'running' : 'done'
+                };
                 if (!body.private)
                     messages.push(
-                        { role: 'user', id: 'u' + body.id, text: body.text, at: new Date().toISOString() },
-                        { role: 'assistant', id: body.id, text: turn.text, at: new Date().toISOString() }
+                        {
+                            role: 'user',
+                            id: 'u' + body.id,
+                            text: body.text,
+                            at: new Date().toISOString()
+                        },
+                        {
+                            role: 'assistant',
+                            id: body.id,
+                            text: turn.text,
+                            at: new Date().toISOString()
+                        }
                     );
                 return json({ id: body.id, state: 'queued' });
             }
@@ -137,10 +159,12 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
             if (path === 'devices/other') devices.devices = [];
             if (path === 'browser') {
                 browser.state = (
-                    { start: 'running', pause: 'paused', resume: 'running', stop: 'stopped' } as Record<
-                        string,
-                        string
-                    >
+                    {
+                        start: 'running',
+                        pause: 'paused',
+                        resume: 'running',
+                        stop: 'stopped'
+                    } as Record<string, string>
                 )[body.action];
             }
             if (path === 'inbox/inbox-a') inbox.items[0].state = 'approved';
@@ -240,7 +264,12 @@ test('calendar reminder, pause, agent, stale review and browser handoff', async 
     await page.locator('input[type=datetime-local]').fill('2036-01-02T09:30');
     await button(page, 'Save schedule').click();
     await page.getByRole('main').getByText('Call', { exact: true }).click();
-    expect(writes[0].body).toMatchObject({ title: 'Call', kind: 'reminder', mode: 'notify', prompt: 'Call' });
+    expect(writes[0].body).toMatchObject({
+        title: 'Call',
+        kind: 'reminder',
+        mode: 'notify',
+        prompt: 'Call'
+    });
     await button(page, 'Pause').click();
     await expect(page.getByText(/Paused ·/)).toBeVisible();
     await button(page, 'Add event').click();
@@ -251,7 +280,11 @@ test('calendar reminder, pause, agent, stale review and browser handoff', async 
     await page.getByLabel('Delivery').selectOption('digest');
     await button(page, 'Save schedule').click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    expect(writes.at(-1)?.body).toMatchObject({ kind: 'agent', mode: 'digest', schedule: '30 9 * * *' });
+    expect(writes.at(-1)?.body).toMatchObject({
+        kind: 'agent',
+        mode: 'digest',
+        schedule: '30 9 * * *'
+    });
     await page.getByRole('navigation').getByText('Inbox').click();
     await page.getByRole('main').getByText('Review draft').click();
     await button(page, 'Review & approve once').click();
@@ -326,11 +359,13 @@ test('mobile native auth, real worklet capture, editable dictation, speech and b
         true,
         false
     ]);
-    expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(
-        0
-    );
     expect(
-        await page.evaluate(() => ((window as any).tracks as MediaStreamTrack[]).map((t) => t.readyState))
+        await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)
+    ).toBe(0);
+    expect(
+        await page.evaluate(() =>
+            ((window as any).tracks as MediaStreamTrack[]).map((t) => t.readyState)
+        )
     ).toEqual(['ended', 'ended', 'ended']);
     expect(errors).toEqual([]);
 });
@@ -343,7 +378,9 @@ test('notifications are dismiss-only and a 401 forgets this tab', async ({ page 
     await expect(button(page, 'Dismiss')).toBeVisible();
     await expect(button(page, 'Review & approve once')).toHaveCount(0);
     await button(page, 'Close').click();
-    await page.route('**/v2/devices', (r) => r.fulfill({ status: 401, json: { error: 'Revoked' } }));
+    await page.route('**/v2/devices', (r) =>
+        r.fulfill({ status: 401, json: { error: 'Revoked' } })
+    );
     await button(page, 'Stark').click();
     await expect(page.getByLabel('Pairing code')).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem('tars.session'))).toBeNull();
@@ -581,7 +618,9 @@ test('PWA manifest and prompt use local icons; updates, revocation and offline l
     await button(page, 'Install Tars').click();
     await expect(page).toHaveTitle('Install requested');
     await expect(button(page, 'Install Tars')).toHaveCount(0);
-    await page.route('**/v2/devices', (route) => route.fulfill({ status: 401, json: { error: 'Revoked' } }));
+    await page.route('**/v2/devices', (route) =>
+        route.fulfill({ status: 401, json: { error: 'Revoked' } })
+    );
     await button(page, 'Stark').click();
     await expect(page.getByLabel('Pairing code')).toBeVisible();
     expect(await page.evaluate(() => sessionStorage.getItem('tars.session'))).toBeNull();
