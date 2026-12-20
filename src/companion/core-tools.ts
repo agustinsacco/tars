@@ -198,13 +198,26 @@ export function coreTools(
                     tasks: { title: string; nextRun: string; enabled: boolean }[];
                 };
                 active.throwIfAborted();
-                const due = tasks.filter((t) => t.enabled && t.nextRun >= from && t.nextRun < to);
+                const display = new Intl.DateTimeFormat('en-US', {
+                    month: 'short',
+                    day: 'numeric',
+                    hour: 'numeric',
+                    minute: '2-digit',
+                    timeZoneName: 'short'
+                });
+                const due = tasks
+                    .filter((t) => t.enabled && t.nextRun >= from && t.nextRun < to)
+                    .sort((a, b) => a.nextRun.localeCompare(b.nextRun));
                 const result: Record<string, unknown> = {
                     from,
                     to,
                     reminders: due
                         .slice(0, MAX_REMINDERS)
-                        .map(({ title, nextRun }) => ({ title: line(title, 140), nextRun })),
+                        .map(({ title, nextRun }) => ({
+                            title: line(title, 140),
+                            nextRun,
+                            localTime: display.format(new Date(nextRun))
+                        })),
                     remindersTruncated: due.length > MAX_REMINDERS
                 };
                 if (CALENDAR_INTENT.test(request)) {
@@ -221,6 +234,7 @@ export function coreTools(
                             .map(({ title, start, end, allDay }) => ({
                                 title: line(title, 200),
                                 start,
+                                ...(!allDay && { localTime: display.format(new Date(start)) }),
                                 end,
                                 allDay
                             })),

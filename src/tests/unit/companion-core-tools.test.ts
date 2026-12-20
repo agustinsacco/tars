@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 
-import { coreTools } from '../../companion/core-tools.js';
+import { coreTools, initialCoreRead } from '../../companion/core-tools.js';
 import { ConnectorError } from '../../connectors/types.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
@@ -80,6 +80,21 @@ function mailAccount(status = 'ready', operations = ['mail']) {
 }
 
 describe('coreTools', () => {
+    it('selects only transcript-authorized first reads, with no duplicate prefetch for ordinary chat', () => {
+        expect(initialCoreRead('Hello.', true)).toBeUndefined();
+        expect(initialCoreRead('Do not check my meetings', true)).toBeUndefined();
+        expect(initialCoreRead('How do I send email to boss@example.com?', true)).toBeUndefined();
+        expect(initialCoreRead('Show me my emails from boss@example.com', true)).toEqual({
+            name: 'read_mail_headers',
+            args: { fromAddress: 'boss@example.com' }
+        });
+        expect(initialCoreRead('What reminders are due in the next 3 days?', true)).toEqual({
+            name: 'upcoming_calendar',
+            args: { days: 3 }
+        });
+        expect(initialCoreRead('Which workers are running?', true)?.name).toBe('list_workers');
+        expect(initialCoreRead('Which workers are running?', false)).toBeUndefined();
+    });
     it('keeps names, descriptions and schemas independent of the turn text and live channel', () => {
         const first = coreTools(home, new AbortController().signal, undefined, 'hello');
         const second = setup('show my emails from a@b.co and my calendar').tools;
@@ -131,7 +146,9 @@ describe('coreTools', () => {
         });
         const { call, update } = setup('what should I do today');
         const result = JSON.parse(await call('upcoming_calendar', { days: 2 }));
-        expect(result.reminders).toEqual([{ title: 'Stretch', nextRun: soon }]);
+        expect(result.reminders).toEqual([
+            { title: 'Stretch', nextRun: soon, localTime: expect.any(String) }
+        ]);
         expect(result.connected).toMatch(/^Not read/);
         expect(mocks.handleAttention).toHaveBeenCalledWith(home, 'GET', '/v2/calendar', undefined);
         expect(mocks.listConnectorCalendar).not.toHaveBeenCalled();
@@ -161,6 +178,7 @@ describe('coreTools', () => {
         expect(result.connected.events).toHaveLength(20);
         expect(result.connected.events[0]).toEqual({
             title: 'Meeting 0',
+            localTime: expect.any(String),
             start,
             end: start,
             allDay: false

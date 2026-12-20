@@ -108,6 +108,41 @@ describe('TarsEngine companion attachments', () => {
         );
     });
 
+    it('grounds a spoken lookup in a real read before generation and omits the tool trace on disk', async () => {
+        const { engine, stream, faux } = harness();
+        const execute = vi.fn(async () => ({
+            content: [fauxText('lookup-private-detail')],
+            details: {}
+        }));
+        faux.setResponses([fauxAssistantMessage('One reminder.')]);
+        const update = vi.fn();
+        await engine.run('What reminders are due?', update, session, undefined, undefined, {
+            coreContext: {
+                mode: 'voice',
+                memories: '[]',
+                read: { name: 'upcoming_calendar', args: { days: 1 } }
+            },
+            tools: [
+                {
+                    name: 'upcoming_calendar',
+                    label: 'Upcoming',
+                    description: 'Read',
+                    parameters: Type.Object({ days: Type.Number() }),
+                    execute
+                }
+            ]
+        });
+        expect(execute).toHaveBeenCalledExactlyOnceWith(expect.any(String), { days: 1 }, undefined);
+        expect(stream).toHaveBeenCalledTimes(1);
+        const messages = stream.mock.calls[0][1].messages;
+        expect(messages.map((m) => m.role)).toEqual(['user', 'assistant', 'toolResult']);
+        expect(JSON.stringify(messages[0])).toContain('voice');
+        expect(JSON.stringify(messages[2])).toContain('lookup-private-detail');
+        expect(fs.readFileSync(historyPath, 'utf8')).not.toMatch(
+            /upcoming_calendar|lookup-private-detail/
+        );
+    });
+
     it('adds Pi image and untrusted document blocks only to the current request, never tools or history', async () => {
         const { engine, faux, stream } = harness();
         const execute = vi.fn();
