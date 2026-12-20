@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.54.0](https://github.com/agustinsacco/tars/compare/v1.53.1...v1.54.0) (2026-12-20)
+
+
+### Features
+
+* ship the private TARS phone and web companion with local voice and durable memory ([#203](https://github.com/agustinsacco/tars/issues/203)) ([f6729a8](https://github.com/agustinsacco/tars/commit/f6729a8d4685ecd45db3e04c2f0af472037b9a56))
+
 ## [1.53.1](https://github.com/agustinsacco/tars/compare/v1.53.0...v1.53.1) (2026-12-15)
 
 
