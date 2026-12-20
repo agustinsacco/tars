@@ -369,6 +369,7 @@ export async function startCompanion(options: HostOptions) {
         log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
         run: companionTurn(options),
         handle: companionRoutes(options, { diagnostics, realtime }),
+        stream: realtime,
         onCommitted: (id, text, reply) => {
             const at = new Date().toISOString();
             recordDreamEvidence(home, {

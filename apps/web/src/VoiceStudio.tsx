@@ -224,15 +224,28 @@ function usePreview(online: boolean) {
     return { play, stop, playing, error };
 }
 
-export function VoiceStudio() {
+function useStudioStatus() {
     const { api, online } = useConnection();
-    const query = useQuery({
+    return useQuery({
         queryKey,
         queryFn: ({ signal }) =>
             api.request<StudioStatus>('studio/status', 'GET', undefined, signal),
         enabled: online,
         refetchInterval: (q) => (q.state.data?.runtime?.busy ? 2000 : 30000)
     });
+}
+
+export function useCoreVoice() {
+    const { data, error } = useStudioStatus();
+    const model = data?.catalog?.find((item) => item.id === data.profile.engine);
+    if (!data || !model || error) return undefined;
+    if (data.streaming) return voiceName(model, data.profile);
+    return model.id === 'piper' ? model.label : 'Piper fallback';
+}
+
+export function VoiceStudio() {
+    const { online } = useConnection();
+    const query = useStudioStatus();
     const status = query.data;
     const unavailable = query.error instanceof ApiError && query.error.status === 404;
     return (

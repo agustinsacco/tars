@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { Client } from './api';
 import { Problem, Row, Tile } from './ui';
 import './RealtimeProfile.css';
@@ -102,6 +103,7 @@ export function RealtimeProfile({
     api: Pick<Client, 'request'>;
     online: boolean;
 }) {
+    const cache = useQueryClient();
     const [profile, setProfile] = useState<RealtimeProfileView>();
     const [error, setError] = useState<Error | null>(null);
     const [pending, setPending] = useState<string>();
@@ -122,6 +124,7 @@ export function RealtimeProfile({
             signal
         );
         setProfile(view);
+        if (!view.upload) void cache.invalidateQueries({ queryKey: ['realtime/status'] });
         return view;
     }
     async function run(label: string, body: object) {
@@ -225,10 +228,14 @@ export function RealtimeProfile({
             <div className="flex">
                 <Tile name="wave" signal={!!profile?.reference} />
                 <div className="grow" role="status">
-                    <h3>Haru voice · Realtime Lab</h3>
+                    <h3>Haru · Realtime</h3>
                     <p className="sub">
                         {!profile
-                            ? 'Loading…'
+                            ? !online
+                                ? 'Reconnect to manage Haru.'
+                                : error
+                                  ? 'Profile unavailable'
+                                  : 'Loading…'
                             : profile.reference
                               ? `${profile.style} · ${profile.reference.seconds} s reference clip saved ${savedOn(profile.reference.savedAt)}`
                               : `${profile.style} · No reference clip`}
@@ -236,9 +243,9 @@ export function RealtimeProfile({
                 </div>
             </div>
             <p className="sub">
-                Changes apply the next time you open Realtime. Style is only a hint: Haru may not
-                follow it, especially the accent. A reference clip has more effect. You can also say
-                “Set your voice style to calm with a British accent.”
+                Changes apply the next time you start Realtime, not to Core replies. Style is only a
+                hint: Haru may not follow it, especially the accent. A reference clip has more
+                effect.
             </p>
             <div className="realtime-style">
                 <label className="field">

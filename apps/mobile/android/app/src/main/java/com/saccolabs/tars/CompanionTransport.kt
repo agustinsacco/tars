@@ -12,6 +12,8 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.json.JSONObject
 
 internal class PairingRevoked : Exception()
@@ -25,6 +27,11 @@ internal class CompanionTransport(
     private val calls = ConcurrentHashMap<Long, Call>()
     private val active = ConcurrentHashMap.newKeySet<Long>()
     @Volatile private var closed = false
+    // The upgrade keeps the pinned TLS identity and private DNS. Pings detect a silently dead route.
+    private val sockets by lazy {
+        host.client.newBuilder().callTimeout(0, TimeUnit.SECONDS).readTimeout(0, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS).pingInterval(10, TimeUnit.SECONDS).build()
+    }
 
     fun close() {
         if (closed) return
@@ -104,6 +111,13 @@ internal class CompanionTransport(
         } finally {
             calls.remove(id, call)
         }
+    }
+
+    // A single-use ticket from POST /v2/realtime/ticket authenticates the first message, not the bearer.
+    fun socket(listener: WebSocketListener): WebSocket {
+        check(!closed)
+        val request = Request.Builder().url(host.api("/v2/realtime/socket")).header("Origin", host.origin).build()
+        return sockets.newWebSocket(request, listener)
     }
 
     fun verifyPairing(current: () -> Boolean) {

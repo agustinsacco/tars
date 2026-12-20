@@ -43,6 +43,7 @@ export function Diagnostics() {
     const { api, deviceId } = useConnection();
     const [trace, setTrace] = useState('');
     const [filter, setFilter] = useState('');
+    const [report, setReport] = useState('');
     const [notice, setNotice] = useState('');
     const query = useQuery({
         queryKey: ['diagnostics', deviceId, trace],
@@ -67,9 +68,44 @@ export function Diagnostics() {
         .flatMap((row) => (row.event === 'frame' && row.ms != null ? [row.ms] : []))
         .sort((a, b) => a - b);
     function select(id: string) {
+        setReport('');
         setTrace(id);
         setFilter('');
         setNotice('');
+    }
+    function prepareReport() {
+        // Share aggregate timing, not IDs, timestamps, device identity, or user content.
+        const summary: Record<string, object> = {};
+        for (const stage of [
+            'capture',
+            'stream_ready',
+            'frame',
+            'roundtrip',
+            'jitter',
+            'playback',
+            'transcription',
+            'reply',
+            'speech',
+            'usage',
+            'overrun',
+            'drop',
+            'disconnect',
+            'failure',
+            'timeout'
+        ]) {
+            const group = rows.filter((r) => r.event === stage);
+            if (!group.length) continue;
+            const ms = group.flatMap((r) => (r.ms != null ? [r.ms] : [])).sort((a, b) => a - b);
+            summary[stage] = {
+                events: group.length,
+                medianMs: ms[Math.floor(ms.length / 2)],
+                p95Ms: ms[Math.ceil(ms.length * 0.95) - 1],
+                maxMs: ms.at(-1)
+            };
+        }
+        setReport(
+            JSON.stringify({ format: 'TARS timing v1', sample: rows.length, summary }, null, 2)
+        );
     }
     async function rate(rating: number) {
         try {
@@ -94,19 +130,43 @@ export function Diagnostics() {
                 >
                     {query.isFetching ? 'Refreshing…' : 'Refresh'}
                 </button>
+                <button className="soft" disabled={!rows.length} onClick={prepareReport}>
+                    Create timing report
+                </button>
                 {trace && (
                     <button className="soft" onClick={() => select('')}>
                         All traces
                     </button>
                 )}
             </div>
+            {report && (
+                <div className="stack">
+                    <p className="sub">
+                        Timing summary of the selected rows at creation. No audio, text, account or
+                        trace identifiers. Select to copy.
+                    </p>
+                    <textarea
+                        aria-label="Timing report"
+                        readOnly
+                        rows={8}
+                        value={report}
+                        onFocus={(e) => e.target.select()}
+                    />
+                    <button className="soft" onClick={() => setReport('')}>
+                        Close report
+                    </button>
+                </div>
+            )}
             {trace && <code>{trace}</code>}
             <input
                 type="search"
                 aria-label="Filter diagnostic events"
                 placeholder="Filter by ID, stage or tool"
                 value={filter}
-                onChange={(e) => setFilter(e.target.value)}
+                onChange={(e) => {
+                    setFilter(e.target.value);
+                    setReport('');
+                }}
             />
             {query.isError ? (
                 <p role="alert">Could not load diagnostics.</p>

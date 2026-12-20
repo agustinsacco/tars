@@ -125,7 +125,8 @@ async function openProfile(page: Page, start: Partial<RealtimeProfileView> = {})
     });
     await page.goto('/');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByText('Haru voice', { exact: true }).click();
+    await page.getByText('Voice & touch').click();
+    await page.getByText('Realtime voice', { exact: true }).click();
     const region = page.getByRole('region', { name: 'Haru voice' });
     await expect(region.getByRole('status')).toContainText(/Natural tone|natural|tone/);
     return {
@@ -139,7 +140,7 @@ async function openProfile(page: Page, start: Partial<RealtimeProfileView> = {})
 test('Haru style saves only closed choices and states that accent is a hint', async ({ page }) => {
     const { region, writes } = await openProfile(page);
     await expect(region).toContainText('Style is only a hint');
-    await expect(region).toContainText('next time you open Realtime');
+    await expect(region).toContainText('next time you start Realtime');
     const save = region.getByRole('button', { name: 'Style saved' });
     await expect(save).toBeDisabled();
     await region.getByRole('combobox', { name: 'Tone' }).selectOption('calm');

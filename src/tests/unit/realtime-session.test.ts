@@ -203,6 +203,7 @@ describe('RealtimeSessions', () => {
         await expect(call('GET', 'status')).resolves.toEqual({
             available: false,
             reason: 'offline',
+            stream: 1,
             profile: { style: 'calm and dry', reference: false }
         });
         info = { ...readyInfo, ready: false };
@@ -241,6 +242,7 @@ describe('RealtimeSessions', () => {
         });
         await expect(call('GET', 'status')).resolves.toEqual({
             available: true,
+            stream: 1,
             profile: { style: 'warm im_end British', reference: true }
         });
         profile.realtimeProfile.mockResolvedValue({ style: 'x', reference: Buffer.alloc(1000) });
@@ -251,6 +253,7 @@ describe('RealtimeSessions', () => {
         await expect(call('GET', 'status')).resolves.toEqual({
             available: false,
             reason: 'profile',
+            stream: 1,
             profile: { style: '', reference: false }
         });
     });
@@ -563,6 +566,152 @@ describe('RealtimeSessions', () => {
         );
     });
 
+    it('issues a single-use, expiring stream ticket only to the device that owns the session', async () => {
+        const { id } = await start();
+        for (const body of [undefined, {}, { id: 'nope' }, { id, extra: true }])
+            await expect(call('POST', 'ticket', body)).rejects.toMatchObject({ status: 400 });
+        await expect(call('GET', 'ticket')).rejects.toMatchObject({ status: 405 });
+        await expect(call('POST', 'ticket', { id }, { deviceId: 'laptop' })).rejects.toMatchObject({
+            status: 404
+        });
+        await expect(
+            call('POST', 'ticket', { id: '7d3f5f0e-6c1c-4a55-9d53-0c2f1f6f1e11' })
+        ).rejects.toMatchObject({ status: 404 });
+
+        const { ticket: replaced } = (await call('POST', 'ticket', { id })) as { ticket: string };
+        const { ticket } = (await call('POST', 'ticket', { id })) as { ticket: string };
+        expect(ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+        expect(Buffer.from(ticket, 'base64url')).toHaveLength(32);
+        expect(ticket).not.toBe(replaced);
+
+        const other = new RealtimeSessions('/other', vi.fn());
+        expect(other.openStream({ id, ticket })).toBeUndefined();
+        for (const hello of [
+            undefined,
+            'text',
+            { id },
+            { ticket },
+            { id, ticket: replaced },
+            { id, ticket: ticket.slice(1) + 'A' },
+            { id, ticket: ticket + '=' },
+            { id: '7d3f5f0e-6c1c-4a55-9d53-0c2f1f6f1e11', ticket },
+            { id, ticket, deviceId: 'phone' }
+        ])
+            expect(sessions.openStream(hello)).toBeUndefined();
+        // Wrong guesses neither burn the ticket nor end the session.
+        const lane = sessions.openStream({ id, ticket });
+        expect(lane).toMatchObject({ deviceId: 'phone' });
+        expect(lane!.signal.aborted).toBe(false);
+        expect(sessions.openStream({ id, ticket })).toBeUndefined();
+        await expect(call('POST', 'ticket', { id })).rejects.toMatchObject({
+            status: 409,
+            message: 'Realtime stream already open'
+        });
+        expect(JSON.stringify(trace.mock.calls)).not.toContain(ticket);
+
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const { id: next } = await start();
+        expect(lane!.signal.aborted).toBe(true);
+        expect(lane!.signal.reason).toBe('stop');
+        const { ticket: late } = (await call('POST', 'ticket', { id: next })) as { ticket: string };
+        const { ticket: fresh } = (await call('POST', 'ticket', { id: next })) as {
+            ticket: string;
+        };
+        expect(sessions.openStream({ id: next, ticket: late })).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(9_999);
+        expect(sessions.openStream({ id: next, ticket: fresh })).toBeDefined();
+
+        const { id: third } = await start();
+        await frame(third, 0);
+        const { ticket: expiring } = (await call('POST', 'ticket', { id: third })) as {
+            ticket: string;
+        };
+        await vi.advanceTimersByTimeAsync(5_000);
+        await frame(third, 1);
+        await vi.advanceTimersByTimeAsync(4_999);
+        await frame(third, 2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sessions.openStream({ id: third, ticket: expiring })).toBeUndefined();
+        await expect(frame(third, 3)).resolves.toMatchObject({ seq: 3 });
+    });
+
+    it('streams frames on a redeemed lane with the HTTP reply shape and the same fences', async () => {
+        const open = async () => {
+            const { id } = await start();
+            const { ticket } = (await call('POST', 'ticket', { id })) as { ticket: string };
+            return { id, lane: sessions.openStream({ id, ticket })! };
+        };
+        const live = new AbortController().signal;
+        const message = (seq: number, pcm = pcmFrame(seq)) => ({
+            seq,
+            pcm: pcm.toString('base64')
+        });
+
+        let { id, lane } = await open();
+        FakeSocket.onStep = (_seq, pcm) => ({ pcm, text: 'hi\u0000' });
+        const input = pcmFrame(5);
+        const reply = await lane.frame(message(0, input), live);
+        expect(reply).toEqual({
+            seq: 0,
+            pcm: input.toString('base64'),
+            caption: 'hi ',
+            ms: expect.any(Number)
+        });
+        const overHttp = await frame(id, 1, input);
+        expect(reply).toEqual({ ...overHttp, seq: 0, ms: expect.any(Number) });
+        expect(Object.keys(reply as object)).toEqual(Object.keys(overHttp));
+        expect(trace).toHaveBeenCalledWith('frame', id, expect.any(Number), 0);
+
+        // An out-of-order frame ends the session, and the lane with it.
+        await expect(lane.frame(message(5), live)).rejects.toMatchObject({ status: 409 });
+        expect(lane.signal.aborted).toBe(true);
+        expect(lane.signal.reason).toBe('protocol');
+        expect(socket().closed).toBe(true);
+
+        for (const bad of [
+            undefined,
+            { seq: 0 },
+            { seq: 0, pcm: 'AAAA' },
+            { seq: '0', pcm: message(0).pcm },
+            { seq: -1, pcm: message(0).pcm },
+            { seq: 0.5, pcm: message(0).pcm },
+            { ...message(0), id: 'x' },
+            { ...message(0), pcm: message(0).pcm.slice(0, -4) + '!!!!' }
+        ]) {
+            ({ id, lane } = await open());
+            await expect(lane.frame(bad, live)).rejects.toMatchObject({ status: 400 });
+            expect(lane.signal.reason).toBe('protocol');
+            expect(trace).toHaveBeenLastCalledWith('failure', id, expect.any(Number), undefined);
+        }
+
+        // The socket going away mid-step fences the frame like a dropped HTTP request.
+        ({ id, lane } = await open());
+        FakeSocket.onStep = () => 'none';
+        const gone = new AbortController();
+        const pending = lane.frame(message(0), gone.signal);
+        await Promise.resolve();
+        gone.abort();
+        await expect(pending).rejects.toMatchObject({ status: 409 });
+        expect(lane.signal.reason).toBe('stop');
+
+        ({ id, lane } = await open());
+        lane.stop();
+        lane.stop();
+        expect(lane.signal.reason).toBe('stop');
+        await expect(lane.frame(message(0), live)).rejects.toMatchObject({ status: 409 });
+        expect(trace).toHaveBeenLastCalledWith('stop', id, expect.any(Number), undefined);
+
+        // An engine failure is reported apart from a client violation.
+        ({ id, lane } = await open());
+        socket().text({ type: 'error', code: 'internal', message: 'boom', fatal: true });
+        expect(lane.signal.reason).toBe('failure');
+
+        ({ id, lane } = await open());
+        sessions.stop('phone');
+        expect(lane.signal.aborted).toBe(true);
+        await expect(call('GET', 'status')).resolves.toMatchObject({ available: true, stream: 1 });
+    });
+
     it('bounds readiness, step deadline, idle gaps and absolute lifetime', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         FakeSocket.onStart = () => {};
@@ -597,7 +746,7 @@ describe('RealtimeSessions', () => {
 
         ({ id } = await start());
         let seq = 0;
-        for (let elapsed = 0; elapsed < 25 * 60_000; elapsed += 9_000) {
+        for (let elapsed = 0; elapsed < 65 * 60_000; elapsed += 9_000) {
             await frame(id, seq++);
             await vi.advanceTimersByTimeAsync(9_000);
         }

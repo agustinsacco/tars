@@ -2,6 +2,7 @@ package com.saccolabs.tars
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -26,6 +27,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -37,6 +39,7 @@ class CompanionActivity : Activity() {
     companion object {
         internal const val ALLOW_SCREENSHOTS = "allowScreenshots"
         private const val MIC_REQUEST = 1
+        private const val DUPLEX_MIC_REQUEST = 3
         private const val REVOKED = "Pairing expired or revoked. Pair again to continue."
     }
 
@@ -72,6 +75,11 @@ class CompanionActivity : Activity() {
     private var micPermissionPending = false
     private var picker: CompanionPicker? = null
     private val audio by lazy { checkNotNull(getSystemService(AudioManager::class.java)) }
+    private val duplex by lazy { CompanionDuplex(audio, ::duplexEvent) }
+    private var duplexReply: JavaScriptReplyProxy? = null
+    private var duplexMic: Long? = null
+    private var duplexMicPending = false
+    private var screenshotPrompt: AlertDialog? = null
     private var focused = false
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -186,8 +194,8 @@ class CompanionActivity : Activity() {
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowFileChooser(web: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                if (!page.visible || isFinishing || browser !== web || transport !== channel ||
-                    micPermissionPending || microphone != null || picker?.pending == true || !host.sameOrigin(web.url.orEmpty())) return false
+                if (!page.visible || isFinishing || browser !== web || transport !== channel || micPermissionPending ||
+                    duplexMicPending || microphone != null || picker?.pending == true || !host.sameOrigin(web.url.orEmpty())) return false
                 val request = CompanionPicker.create(this@CompanionActivity, workers, params, callback) ?: return false
                 picker?.cancel()
                 picker = request
@@ -203,8 +211,10 @@ class CompanionActivity : Activity() {
 
             override fun onPermissionRequest(request: PermissionRequest) {
                 if (browser !== view) return
+                // Native realtime capture and WebView capture never share the microphone.
                 if (!page.visible || isFinishing || picker?.pending == true || microphone != null ||
-                    micPermissionPending || !host.sameOrigin(request.origin.toString()) ||
+                    micPermissionPending || duplexMicPending || duplexMic != null || duplex.capturing ||
+                    !host.sameOrigin(request.origin.toString()) ||
                     !request.resources.contentEquals(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))) {
                     runCatching { request.deny() }
                     return
@@ -303,6 +313,8 @@ class CompanionActivity : Activity() {
                     android.widget.Toast.makeText(this, "Open a browser to connect your account.", android.widget.Toast.LENGTH_LONG).show()
                 }
             }
+            "duplex" -> if (transport === channel) duplexCommand(message, channel, reply)
+            "screenshots" -> if (transport === channel) confirmScreenshots()
             "logout" -> forget(null)
             "haptic" -> if (page.visible) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             "audio" -> if (message.optBoolean("active") && page.visible && picker?.pending != true) {
@@ -310,11 +322,99 @@ class CompanionActivity : Activity() {
                     audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
                 }.getOrDefault(false)
                 if (focused) mutePlayback(false) else interrupt()
-            } else releaseFocus()
+            } else if (!duplex.capturing) releaseFocus()
         }
     }
 
+    private fun duplexCommand(message: JSONObject, channel: CompanionTransport, reply: JavaScriptReplyProxy) {
+        duplexReply = reply
+        val socket = message.optLong("socket")
+        val capture = message.optLong("capture")
+        when (message.optString("op")) {
+            "open" -> if (page.visible && picker?.pending != true) duplex.open(channel, socket) else duplex.refuseSocket(socket)
+            "send" -> (message.opt("text") as? String)?.let { duplex.send(socket, it) }
+            "close" -> duplex.close(socket)
+            "startAudio" -> startDuplexAudio(capture)
+            "play" -> (message.opt("pcm") as? String)?.let { duplex.play(capture, it) }
+            "flush" -> duplex.flush(capture)
+            "stopAudio" -> {
+                if (duplexMic == capture) duplexMic = null
+                if (duplex.capturing) {
+                    duplex.stopAudio(capture)
+                    if (!duplex.capturing) releaseFocus()
+                }
+            }
+        }
+    }
+
+    private fun duplexEvent(event: JSONObject) {
+        if (event.optString("duplex") == "audioError" && !duplex.capturing && event.optString("text") == "unavailable") {
+            releaseFocus()
+        }
+        val reply = duplexReply ?: return
+        if (browser == null || !page.verified || isFinishing) return
+        runCatching { reply.postMessage(event.toString()) }
+    }
+
+    // Called from the page's Talk action. Android shows its own prompt when RECORD_AUDIO is missing.
+    private fun startDuplexAudio(id: Long) {
+        if (!page.visible || isFinishing || picker?.pending == true || microphone != null || micPermissionPending ||
+            duplexMicPending) return duplex.refuseAudio(id, "busy")
+        duplexMic = id
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) return beginDuplexAudio()
+        duplexMicPending = true
+        runCatching { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), DUPLEX_MIC_REQUEST) }.onFailure {
+            duplexMicPending = false
+            duplexMic = null
+            duplex.refuseAudio(id, "permission")
+        }
+    }
+
+    // Starts only the capture requested by the page before a permission prompt; never on a later resume.
+    private fun beginDuplexAudio() {
+        val id = duplexMic ?: return
+        if (!page.visible || duplexMicPending || isFinishing) return
+        duplexMic = null
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return duplex.refuseAudio(id, "permission")
+        }
+        if (picker?.pending == true || microphone != null || browser == null) return duplex.refuseAudio(id, "busy")
+        if (!focused) focused = runCatching {
+            audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }.getOrDefault(false)
+        if (!focused) return duplex.refuseAudio(id, "busy")
+        try {
+            duplex.startAudio(id)
+            // Verified Core readback uses Web Audio, which is muted on pause or focus loss.
+            mutePlayback(false)
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL
+        } catch (_: Exception) {
+            releaseFocus()
+            duplex.refuseAudio(id, "unavailable")
+        }
+    }
+
+    private fun confirmScreenshots() {
+        if (!page.visible || !page.secure || isFinishing || picker?.pending == true || screenshotPrompt != null) return
+        val attempt = page.generation
+        val prompt = AlertDialog.Builder(this).setTitle("Allow screenshots this time?")
+            .setMessage("Screenshots, screen recording and screen sharing can expose private conversations, drafts " +
+                "and account details. Captures may be saved or backed up outside Tars. This lasts until you leave " +
+                "the connected view with Android Back. Pairing stays protected.")
+            .setNegativeButton("Keep protected", null)
+            .setPositiveButton("Allow") { _, _ ->
+                if (page.generation == attempt && !isFinishing && page.allowScreenshots()) {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    Toast.makeText(this, "Screenshots allowed until you leave with Back.", Toast.LENGTH_SHORT).show()
+                }
+            }.create()
+        screenshotPrompt = prompt
+        prompt.setOnDismissListener { if (screenshotPrompt === prompt) screenshotPrompt = null }
+        prompt.show()
+    }
+
     private fun releaseFocus() {
+        volumeControlStream = AudioManager.STREAM_MUSIC
         if (focused) runCatching { audio.abandonAudioFocusRequest(focus) }
         focused = false
     }
@@ -327,6 +427,8 @@ class CompanionActivity : Activity() {
     }
 
     private fun interrupt(after: ValueCallback<String>? = null) {
+        duplexMic = null
+        duplex.stop()
         mutePlayback(true)
         releaseFocus()
         val web = browser ?: return
@@ -355,6 +457,16 @@ class CompanionActivity : Activity() {
             micPermissionPending = false
             if (permissions.singleOrNull() == Manifest.permission.RECORD_AUDIO &&
                 results.singleOrNull() == PackageManager.PERMISSION_GRANTED) answerMic() else denyMic()
+        }
+        if (requestCode == DUPLEX_MIC_REQUEST && duplexMicPending) {
+            duplexMicPending = false
+            val id = duplexMic
+            if (permissions.singleOrNull() == Manifest.permission.RECORD_AUDIO &&
+                results.singleOrNull() == PackageManager.PERMISSION_GRANTED) beginDuplexAudio()
+            else if (id != null) {
+                duplexMic = null
+                duplex.refuseAudio(id, "permission")
+            }
         }
         if (requestCode == CompanionPicker.REQUEST) {
             picker?.permissionResult(permissions.singleOrNull() == Manifest.permission.CAMERA &&
@@ -386,14 +498,16 @@ class CompanionActivity : Activity() {
         if (retained) web.evaluateJavascript("window.dispatchEvent(new Event('tars:resume'))", null)
         reveal(web)
         answerMic()
+        beginDuplexAudio()
         picker?.resume()
     }
 
     override fun onPause() {
         val id = page.pause()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        screenshotPrompt?.dismiss()
         if (picker?.pending == true && picker?.external != true) picker?.cancel()
-        if (microphone == null) {
+        if (microphone == null && !duplexMicPending) {
             interrupt { stopped -> if (stopped == "true") page.confirmInterrupt(id) }
             browser?.onPause()
         } else {
@@ -422,7 +536,7 @@ class CompanionActivity : Activity() {
     }
 
     override fun onStop() {
-        val retain = page.stop(picker?.external == true, microphone != null || micPermissionPending)
+        val retain = page.stop(picker?.external == true, microphone != null || micPermissionPending || duplexMicPending)
         releaseFocus()
         if (!isFinishing && retain) {
             browser?.visibility = View.INVISIBLE
@@ -436,6 +550,10 @@ class CompanionActivity : Activity() {
         val view = browser
         browser = null
         if (rendererGone) microphone = null else denyMic()
+        duplex.stop()
+        duplexMic = null
+        duplexReply = null
+        screenshotPrompt?.dismiss()
         picker?.cancel(rendererGone)
         picker = null
         releaseFocus()

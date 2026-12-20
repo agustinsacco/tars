@@ -28,6 +28,27 @@ class CompanionLifecycleTest {
         assertTrue(page.secure)
     }
 
+    @Test fun connectedPageOptInRequiresAVisibleVerifiedDocumentAndSurvivesWarmReturn() {
+        val page = CompanionLifecycle()
+        assertFalse(page.allowScreenshots())
+        page.resume()
+        page.verify(page.generation)
+        assertFalse(page.allowScreenshots())
+        assertTrue(page.secure)
+        page.rendered()
+        assertTrue(page.allowScreenshots())
+        assertFalse(page.secure)
+        page.confirmInterrupt(page.pause())
+        assertTrue(page.secure)
+        assertTrue(page.stop(externalPicker = false, micPending = false))
+        page.resume()
+        assertTrue(page.secure)
+        assertTrue(page.verify(page.generation))
+        assertFalse(page.secure)
+        page.discard()
+        assertTrue(page.secure)
+    }
+
     @Test fun warmReturnRequiresFreshVerificationEvenForAnInterruptedPicker() {
         for (picker in listOf(true, false)) {
             val page = connected(allowScreenshots = true)

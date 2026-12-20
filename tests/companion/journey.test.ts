@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { exerciseDuplex, simulatedHaru } from './duplex.js';
 import type { LiveTurn } from '../../src/gateway/gateway-types.js';
 import { chromium, expect, type Browser, type Page } from 'playwright/test';
 
@@ -230,13 +231,20 @@ test('two paired browsers share durable companion state but not private turns', 
         }
     };
     const options = { home, supervisor, model: 'Local' };
+    const { Diagnostics } = await import('../../src/gateway/diagnostics.js');
+    const { RealtimeSessions } = await import('../../src/realtime/session.js');
+    const diagnostics = new Diagnostics(home);
+    const realtime = new RealtimeSessions(home, () => () => {});
+    const engine = await simulatedHaru(home);
     const gateway = new GatewayServer({
         home,
+        diagnostics,
         webRoot,
         hostName: 'Basecamp',
         port: 0,
         run: companionTurn(options),
-        handle: companionRoutes(options)
+        stream: realtime,
+        handle: companionRoutes(options, { realtime, diagnostics })
     });
     let browser: Browser | undefined;
     try {
@@ -255,6 +263,8 @@ test('two paired browsers share durable companion state but not private turns', 
             page.on('pageerror', (error) => errors.push(error.message));
         }
         await pair(phone, origin, home, 'Trail phone');
+        await exerciseDuplex(phone, engine);
+        expect(calls).toHaveLength(0);
         await exerciseTurns(phone, origin, calls);
         await composer(phone).evaluate((field) => {
             const data = new DataTransfer();
@@ -296,7 +306,10 @@ test('two paired browsers share durable companion state but not private turns', 
     } finally {
         finishFile();
         await browser?.close();
+        realtime.stop();
         await gateway.stop();
+        engine.close();
+        diagnostics.close();
         closeMemoryLedgers();
     }
 });

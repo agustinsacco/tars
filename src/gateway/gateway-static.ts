@@ -27,22 +27,27 @@ const CONTENT_TYPES: Record<string, string> = {
 
 /**
  * The app shell may only talk to its own origin. Inline styles are allowed because bundlers emit
- * them; inline scripts are not.
+ * them; inline scripts are not. `streamSource` is the same-origin WebSocket source for the realtime
+ * socket, named explicitly because older engines do not match `'self'` against `ws:` or `wss:`.
  */
-export const WEB_CONTENT_SECURITY_POLICY = [
-    "default-src 'self'",
-    "script-src 'self'",
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob:",
-    "media-src 'self' blob:",
-    "font-src 'self' data:",
-    "connect-src 'self'",
-    "worker-src 'self'",
-    "object-src 'none'",
-    "base-uri 'none'",
-    "form-action 'self'",
-    "frame-ancestors 'none'"
-].join('; ');
+export function webContentSecurityPolicy(streamSource?: string): string {
+    return [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "media-src 'self' blob:",
+        "font-src 'self' data:",
+        streamSource ? `connect-src 'self' ${streamSource}` : "connect-src 'self'",
+        "worker-src 'self'",
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+        "frame-ancestors 'none'"
+    ].join('; ');
+}
+
+export const WEB_CONTENT_SECURITY_POLICY = webContentSecurityPolicy();
 
 const UNAVAILABLE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tars</title></head><body style="background:#050505;color:#e5e5e5;font-family:monospace;padding:2rem"><h1>Tars web app is not installed</h1><p>This host is running, but its web bundle was not found. Rebuild or reinstall Tars to serve the app.</p></body></html>`;
 
@@ -110,18 +115,15 @@ export function resolveStaticTarget(root: string, pathname: string): StaticTarge
     return { kind: 'not_found' };
 }
 
-function staticHeaders(response: ServerResponse): void {
-    response.setHeader('Content-Security-Policy', WEB_CONTENT_SECURITY_POLICY);
-}
-
 /** Serves a GET or HEAD for the web app shell. */
 export function serveStatic(
     root: string | null,
     pathname: string,
     method: 'GET' | 'HEAD',
-    response: ServerResponse
+    response: ServerResponse,
+    streamSource?: string
 ): void {
-    staticHeaders(response);
+    response.setHeader('Content-Security-Policy', webContentSecurityPolicy(streamSource));
     if (!root) {
         response.writeHead(503, {
             'Content-Type': 'text/html; charset=utf-8',

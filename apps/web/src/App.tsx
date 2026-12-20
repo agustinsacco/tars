@@ -7,6 +7,7 @@ import {
     Preferences,
     SettingsView,
     Sound,
+    Speech,
     sections,
     type Section
 } from './Settings';
@@ -16,7 +17,8 @@ import { Inbox, Memories, Review, isOpen } from './Review';
 import { useSpeechTiming } from './speech-timing';
 import { Talk } from './Talk';
 import { Diagnostics } from './Diagnostics';
-import { RealtimeLab } from './RealtimeLab';
+import { useRealtimeCore } from './RealtimeLab';
+import { VoiceStudio } from './VoiceStudio';
 import { RealtimeProfile } from './RealtimeProfile';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
@@ -25,13 +27,18 @@ import type { AudioPrefs, Mode } from './voice';
 const tabs = { talk: 'Talk', plan: 'Calendar', inbox: 'Inbox', settings: 'Settings' };
 type Tab = keyof typeof tabs;
 function preferences(): AudioPrefs {
-    if (mobile) return { speed: '1.0×', haptic: true, barge: true };
     try {
-        const data = JSON.parse(localStorage.getItem('tars.audio') || '{}');
+        const data = mobile
+            ? (window.__TARS_WORKSPACE__?.audio ?? {})
+            : JSON.parse(localStorage.getItem('tars.audio') || '{}');
         return {
             speed: ['0.9×', '1.0×', '1.15×'].includes(data.speed) ? data.speed : '1.0×',
             haptic: data.haptic !== false,
-            barge: data.barge !== false
+            barge: data.barge !== false,
+            sensitivity:
+                data.sensitivity === 'Quick' || data.sensitivity === 'Gentle'
+                    ? data.sensitivity
+                    : 'Balanced'
         };
     } catch {
         return { speed: '1.0×', haptic: true, barge: true };
@@ -49,15 +56,29 @@ export function App({ reconnect }: { reconnect: () => void }) {
     const [privateMode, setPrivate] = useState(false),
         [showChat, setShowChat] = useState(workspace.chat || !!workspace.pending),
         [panel, setPanel] = useState<Section | Item>();
+    const [classic, setClassic] = useState(false);
+    const core = useRealtimeCore(!privateMode);
     const chat = useConversation(privateMode, prefs, () => setShowChat(true), workspace);
     useEffect(() => {
         if (privateMode) return;
         writeWorkspace(
-            { draft: chat.draft, chat: showChat, pending: chat.id ?? undefined },
+            {
+                draft: chat.draft,
+                chat: showChat,
+                pending: chat.id ?? undefined,
+                audio:
+                    mobile &&
+                    (!prefs.haptic ||
+                        !prefs.barge ||
+                        prefs.speed !== '1.0×' ||
+                        (prefs.sensitivity && prefs.sensitivity !== 'Balanced'))
+                        ? prefs
+                        : undefined
+            },
             deviceId,
             trusted
         );
-    }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode]);
+    }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode, prefs]);
     const timing = useSpeechTiming(chat.stage, privateMode, chat.id);
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
@@ -238,7 +259,20 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     </>
                 );
             case 'sound':
-                return <Sound prefs={prefs} change={changePrefs} begin={begin} busy={!!chat.id} />;
+                return (
+                    <Sound
+                        prefs={prefs}
+                        change={changePrefs}
+                        begin={begin}
+                        busy={!!chat.id}
+                        open={open}
+                        privateMode={privateMode}
+                    />
+                );
+            case 'speech':
+                return <Speech />;
+            case 'studio':
+                return <VoiceStudio />;
             case 'memory':
                 return <Memories />;
             case 'browser':
@@ -257,6 +291,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                                 disabled={!!chat.id}
                                 onClick={() => {
                                     chat.switchScope();
+                                    if (!core.pending) core.clear();
                                     setPrivate(!privateMode);
                                     setShowChat(
                                         privateMode && readWorkspace(deviceId, trusted).chat
@@ -277,8 +312,6 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 );
             case 'haru':
                 return privateMode ? null : <RealtimeProfile api={api} online={online} />;
-            case 'realtime':
-                return privateMode ? null : <RealtimeLab api={api} />;
             case 'diagnostics':
                 return privateMode ? null : <Diagnostics />;
             case 'activity':
@@ -288,7 +321,12 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         <pre className="tui">
                             {chat.id
                                 ? chat.status.data?.activity || chat.state
-                                : 'No active turn on this device.'}
+                                : !privateMode && core.pending
+                                  ? core.turn.data?.activity ||
+                                    (core.turn.error
+                                        ? 'Core status unknown'
+                                        : 'Checking realtime request')
+                                  : 'No active turn on this device.'}
                         </pre>
                         <div className="cell">
                             <Row
@@ -484,7 +522,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 )}
                 {tab === 'talk' ? (
                     <Talk
+                        key={privateMode ? 'private' : 'personal'}
                         chat={chat}
+                        core={core}
+                        panelOpen={!!panel}
+                        classic={classic}
+                        setClassic={setClassic}
+                        openHome={() => setShowChat(false)}
                         openChat={() => setShowChat(true)}
                         showChat={showChat}
                         name={name}
@@ -569,6 +613,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     close={close}
                     title={typeof panel === 'string' ? sections[panel] : panel.title}
                 >
+                    {(panel === 'studio' || panel === 'speech' || panel === 'haru') && (
+                        <button className="chip" onClick={() => open('sound')}>
+                            <Icon name="back" /> Voice &amp; touch
+                        </button>
+                    )}
                     {typeof panel === 'string' ? (
                         content(panel)
                     ) : (

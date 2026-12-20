@@ -5,6 +5,7 @@ import { maxSeconds, speechChunks, SpeechDetector, wav } from './wav';
 export interface AudioPrefs {
     haptic: boolean;
     barge: boolean;
+    sensitivity?: 'Gentle' | 'Balanced' | 'Quick';
     speed: string;
 }
 export type Mode = 'dialogue' | 'dictation' | 'mic test' | 'local clip';

@@ -18,7 +18,12 @@ const clientEvent = z.strictObject({
         'delegate',
         'overrun',
         'reply',
-        'speech'
+        'speech',
+        'roundtrip',
+        'jitter',
+        'stream_ready',
+        'disconnect',
+        'drop'
     ]),
     ms: z.number().int().min(0).max(3600000).optional(),
     count: z.number().int().min(0).max(10000000).optional(),

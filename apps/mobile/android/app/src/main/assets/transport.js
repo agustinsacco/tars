@@ -1,4 +1,4 @@
-/* global window, btoa, atob, Response, Request, URL, location, DOMException, navigator, document */
+/* global window, btoa, atob, Response, Request, URL, location, DOMException, navigator, document, CustomEvent */
 // Installed at document start only for the pinned HTTPS origin. No credentials enter JS.
 (() => {
     'use strict';
@@ -17,6 +17,7 @@
     };
     bridge.onmessage = (event) => {
         const response = JSON.parse(event.data);
+        if (typeof response.duplex === 'string') return duplexEvent(response);
         const entry = pending.get(response.id);
         if (!entry) return;
         pending.delete(response.id);
@@ -78,6 +79,81 @@
             }
         });
     };
+    // Native realtime socket and audio. Numbers fence every event, so nothing arrives after
+    // close(), stopAudio(), a replacement or an interrupt. Raw audio and socket text are never logged.
+    let socket = 0;
+    let socketState = 'closed';
+    let capture = 0;
+    let captureState = 'idle';
+    const command = (message) => bridge.postMessage(JSON.stringify({ type: 'duplex', ...message }));
+    const dispatch = (type, text) =>
+        window.dispatchEvent(
+            new CustomEvent('tars:duplex', {
+                detail: text === undefined ? { type } : { type, text }
+            })
+        );
+    function duplexEvent({ duplex: type, socket: id, capture: audio, text }) {
+        if (text !== undefined && typeof text !== 'string') return;
+        if (type === 'open' || type === 'message' || type === 'close') {
+            if (id !== socket || socketState === 'closed') return;
+            if (type === 'open' && socketState !== 'connecting') return;
+            if (type === 'message' && (socketState !== 'open' || text === undefined)) return;
+            socketState = type === 'close' ? 'closed' : 'open';
+            dispatch(type, type === 'message' ? text : undefined);
+        } else if (type === 'audioReady' || type === 'audioError' || type === 'pcm') {
+            if (audio !== capture || captureState === 'idle') return;
+            if (type === 'audioReady' && captureState !== 'starting') return;
+            if (type === 'pcm' && (captureState !== 'ready' || text === undefined)) return;
+            captureState = type === 'audioError' ? 'idle' : 'ready';
+            dispatch(type, text);
+        }
+    }
+    function closeDuplex() {
+        if (socketState === 'closed') return false;
+        socketState = 'closed';
+        command({ op: 'close', socket });
+        return true;
+    }
+    function stopAudio() {
+        if (captureState === 'idle') return false;
+        captureState = 'idle';
+        command({ op: 'stopAudio', capture });
+        return true;
+    }
+    Object.defineProperty(window, '__tarsDuplex', {
+        value: Object.freeze({
+            open() {
+                closeDuplex();
+                socket++;
+                socketState = 'connecting';
+                command({ op: 'open', socket });
+            },
+            send(text) {
+                if (socketState === 'open' && typeof text === 'string')
+                    command({ op: 'send', socket, text });
+            },
+            close() {
+                closeDuplex();
+            },
+            // Call from the user's Talk action. Native asks for the microphone if needed.
+            startAudio() {
+                if (captureState !== 'idle') return;
+                capture++;
+                captureState = 'starting';
+                command({ op: 'startAudio', capture });
+            },
+            play(pcm) {
+                if (captureState === 'ready' && typeof pcm === 'string')
+                    command({ op: 'play', capture, pcm });
+            },
+            flush() {
+                if (captureState === 'ready') command({ op: 'flush', capture });
+            },
+            stopAudio() {
+                stopAudio();
+            }
+        })
+    });
     const media = navigator.mediaDevices;
     let generation = 0;
     if (media?.getUserMedia) {
@@ -100,6 +176,9 @@
     }
     function interrupt() {
         generation++;
+        // Release native capture and the socket, tell the page once, and never resume capture.
+        if (closeDuplex()) dispatch('close');
+        if (stopAudio()) dispatch('audioError', 'interrupted');
         for (const stream of streams) stream.getTracks().forEach((track) => track.stop());
         streams.clear();
         document.querySelectorAll('audio,video').forEach((player) => player.pause());
