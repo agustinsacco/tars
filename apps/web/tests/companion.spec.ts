@@ -6,6 +6,7 @@ const button = (p: Page, name: string) => p.getByRole('button', { name, exact: t
 const host = { version: 2, host: 'Stark', fingerprint: 'ABCD-4567' };
 const session = { deviceId: 'phone', token: 'ephemeral.test', fingerprint: host.fingerprint };
 async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
+    const measurements: { id: string; event: string; ms: number }[] = [];
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.addInitScript(
@@ -125,6 +126,11 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
                 body: Buffer.from(await wav(samples, 16000).arrayBuffer())
             });
         }
+        if (path === 'diagnostics' && method === 'POST') {
+            const sample = request.postDataJSON();
+            measurements.push(sample);
+            return json({ ok: true });
+        }
         if (method !== 'GET') {
             const body = request.postDataJSON();
             writes.push({ path, method, body });
@@ -189,7 +195,7 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
         );
     });
     await page.goto('/');
-    return { inbox, writes, errors, calendar, day, speech };
+    return { inbox, writes, errors, calendar, day, speech, measurements };
 }
 
 test('host approval, tab-only bearer, message, cancellation and private transcript isolation', async ({
@@ -786,7 +792,7 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
 }) => {
     await syntheticMic(page, 0);
     await page.addInitScript(() => localStorage.setItem('tars.audio', '{"barge":false}'));
-    const { speech, writes, errors } = await boot(page);
+    const { speech, writes, errors, measurements } = await boot(page);
     speech.samples = 16000;
     const recordings: Buffer[] = [];
     await page.route('**/v2/voice/transcribe', async (route) => {
@@ -814,6 +820,19 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
     await button(page, 'End voice').click();
     expect(await tracks(page)).toEqual(['ended']);
     expect(writes).toHaveLength(2);
+    await expect.poll(() => measurements.length).toBe(6);
+    for (const { body } of writes) {
+        const samples = measurements.filter((sample) => sample.id === body.id);
+        expect(samples.map((sample) => sample.event).sort()).toEqual([
+            'reply',
+            'speech',
+            'transcription'
+        ]);
+        for (const sample of samples) {
+            expect(Object.keys(sample).sort()).toEqual(['event', 'id', 'ms']);
+            expect(sample.ms).toBeGreaterThanOrEqual(0);
+        }
+    }
     await button(page, 'Settings').click();
     await page.getByRole('button', { name: 'Activity Conversation and inbox records' }).click();
     await expect(page.getByText(/s from sending audio to playback/)).toBeVisible();
