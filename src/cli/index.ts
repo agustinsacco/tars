@@ -40,6 +40,15 @@ program
 program.command('stop').description('Stop the assistant supervisor').action(stop);
 
 program
+    .command('voice [args...]')
+    .description('Manage local speech: status, setup [--yes], start, stop, restart, test')
+    .allowUnknownOption()
+    .action(async (args: string[]) => {
+        const { runVoiceCli } = await import('../voice/management.js');
+        process.exitCode = await runVoiceCli(getTarsHome(), args);
+    });
+
+program
     .command('connect [args...]')
     .description('Manage read-only Google and Microsoft connections')
     .action(async (args: string[]) => {

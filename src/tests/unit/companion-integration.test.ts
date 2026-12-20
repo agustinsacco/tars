@@ -99,6 +99,48 @@ describe('companion over a paired HTTP session', () => {
         revokeGatewayDevice(home, deviceId);
         await api('history', undefined, 'GET', 401);
     });
+    it('manages settings and existing reminders by voice without granting model authority', async () => {
+        const { api, turn, runCompanion } = await paired();
+        await turn('Keep your answers brief.');
+        await turn('Set your humor to playful.');
+        await turn('Turn on quiet mode.');
+        expect(await api('settings')).toMatchObject({
+            detail: 'Short',
+            tone: 'Playful',
+            quiet: true
+        });
+        await turn('Remind me in ten minutes to check the mail.');
+        await turn('Pause my reminder to check the mail.');
+        expect((await api('calendar')).tasks[0].enabled).toBe(false);
+        await turn('Resume reminder called check the mail');
+        expect((await api('calendar')).tasks[0].enabled).toBe(true);
+        expect(runCompanion).not.toHaveBeenCalled();
+        await turn('Pause reminder to check the mail', true);
+        expect((await api('calendar')).tasks[0].enabled).toBe(true);
+        expect(runCompanion).toHaveBeenCalledTimes(1);
+    });
+    it('requires Inbox approval for learned preferences and never learns from a private turn', async () => {
+        const { api, turn } = await paired();
+        await turn('I prefer early morning flights.', true);
+        expect((await api('inbox')).items).toHaveLength(0);
+        await turn('I prefer early morning flights.');
+        await turn('I prefer early morning flights.');
+        expect((await api('memory')).memories).toHaveLength(0);
+        const { items } = await api('inbox');
+        expect(items).toHaveLength(1);
+        expect(items[0].detail).toContain('early morning flights');
+        await api('inbox/' + items[0].id, { action: 'approve' });
+        expect((await api('memory')).memories).toMatchObject([
+            { value: 'I prefer early morning flights' }
+        ]);
+    });
+    it('serves management only behind pairing and requires explicit consent', async () => {
+        const { api } = await paired();
+        expect((await api('accounts/status')).accounts).toHaveLength(2);
+        await api('speech/setup', {}, 'POST', 400);
+        await api('speech/setup', { consent: true, path: '/tmp' }, 'POST', 400);
+        await api('accounts/start', { provider: 'other' }, 'POST', 400);
+    });
     it('keeps private requests out of history, automation, evidence and retrieval', async () => {
         const { api, turn, runCompanion, committed } = await paired();
         await turn('Remember that my favorite stone is jasper.');

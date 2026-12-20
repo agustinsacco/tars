@@ -32,6 +32,9 @@ import {
 import { type Supervisor } from '../supervisor/supervisor.js';
 import { handleVoice, VOICE_INPUT_WAV_MAX_BYTES } from '../voice/voice-service.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { handleVoiceManagement } from '../voice/management.js';
+import { finishOAuthReturn, handleAccountManagement } from '../connectors/management.js';
+import { ownerAction } from './owner-actions.js';
 import { directReminder } from './reminders.js';
 import { listener, profile, updateProfile, conversationStyle } from './preferences.js';
 
@@ -122,7 +125,7 @@ async function requestedContext(home: string, text: string, signal: AbortSignal)
     return DLPService.scrub(JSON.stringify(context)).slice(0, 12_000);
 }
 
-export function companionTurn({ home, supervisor }: HostOptions): GatewayRun {
+export function companionTurn({ home, model, supervisor }: HostOptions): GatewayRun {
     return async (text, signal, isPrivate, effect) => {
         signal.throwIfAborted();
         if (isPrivate)
@@ -133,6 +136,8 @@ export function companionTurn({ home, supervisor }: HostOptions): GatewayRun {
                 'Private conversation. Answer directly. Do not claim to use tools or remember anything.',
                 []
             );
+        const action = await ownerAction(home, model, text, signal, effect);
+        if (action) return action;
         const reminder = await directReminder(
             text,
             {
@@ -220,6 +225,10 @@ export function companionRoutes({ home, model }: HostOptions): GatewayHandle {
                     connections
                 };
             }
+            if (path.startsWith('/v2/speech/'))
+                return await handleVoiceManagement(home, method, path, body);
+            if (path.startsWith('/v2/accounts/'))
+                return await handleAccountManagement(home, method, path, body);
             if (path.startsWith('/v2/voice/')) return await handleVoice(home, method, path, body);
             if (path === '/v2/browser') return await handleBrowser(home, method, path, body);
             if (/^\/v2\/memory(?:\/|$)/.test(path))
@@ -262,7 +271,7 @@ export function companionRoutes({ home, model }: HostOptions): GatewayHandle {
                     ]
                 };
             }
-            const proposal = /^\/v2\/inbox\/memory-([a-z0-9-]+)$/i.exec(path);
+            const proposal = /^\/v2\/inbox\/memory-(cand_[a-f0-9-]{36})$/.exec(path);
             if (proposal && method === 'POST') {
                 const { action } = z
                     .strictObject({ action: z.enum(['approve', 'decline']) })
@@ -299,6 +308,7 @@ export async function startCompanion(options: HostOptions) {
         home,
         port: network.port,
         allowedHosts: [new URL(network.origin).hostname],
+        oauthReturn: { origin: network.origin, finish: (url) => finishOAuthReturn(home, url) },
         maxAudioBytes: VOICE_INPUT_WAV_MAX_BYTES,
         log: (message) => logger.info(DLPService.scrub(message).split(' failed:')[0]),
         run: companionTurn(options),

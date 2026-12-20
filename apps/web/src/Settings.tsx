@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { useConnection, useSnapshot, useWrite, type Device, type Settings } from './api';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
+import { VoiceManager } from './VoiceManager';
+import { AccountManager } from './AccountManager';
 import type { AudioPrefs, Mode } from './voice';
 
 export const sections = {
@@ -145,21 +147,7 @@ export function Preferences({
                 </p>
             </>
         );
-    if (section === 'accounts')
-        return (
-            <>
-                <p>Connect and authorize providers on the host. Never paste credentials in chat.</p>
-                {settings.connections.length ? (
-                    <div className="cell">
-                        {settings.connections.map((c, index) => (
-                            <Row key={index} icon="link" title={c.name} detail={c.status} />
-                        ))}
-                    </div>
-                ) : (
-                    <div className="ghost">No connections reported.</div>
-                )}
-            </>
-        );
+    if (section === 'accounts') return <AccountManager />;
     const validName = name.trim().length <= 48 && /^[\p{L}\p{M}\p{N} .’'-]+$/u.test(name.trim());
     const patch = section === 'persona' ? { name: name.trim(), tone, detail } : { quiet };
     return (
@@ -240,6 +228,7 @@ export function Sound({
         file = useRef<HTMLInputElement>(null);
     return (
         <>
+            <VoiceManager />
             <div className="eyebrow">This device</div>
             <div className="cell">
                 <Row
@@ -306,7 +295,7 @@ export function Sound({
     );
 }
 export function Devices({ pair }: { pair: () => void }) {
-    const { online, host, logout, deviceId } = useConnection(),
+    const { online, host, logout, deviceId, trusted } = useConnection(),
         devices = useSnapshot('devices');
     const [selected, setSelected] = useState<Device>(),
         [forget, setForget] = useState(false);
@@ -318,8 +307,11 @@ export function Devices({ pair }: { pair: () => void }) {
         return (
             <>
                 <p>
-                    Remove access from this session? The device will remain in the host’s list until
-                    revoked.
+                    {trusted
+                        ? online
+                            ? 'Sign out and revoke this trusted browser on the host?'
+                            : 'Forget this browser locally? You must also revoke it on the host because you are offline.'
+                        : 'Remove access from this session? The device will remain in the host’s list until revoked.'}
                 </p>
                 <button className="danger" onClick={logout}>
                     Forget this session

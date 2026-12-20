@@ -128,6 +128,7 @@ export function useConversation(privateMode: boolean, prefs: AudioPrefs, openCha
             void cache.invalidateQueries({ queryKey: ['history'] });
             void cache.invalidateQueries({ queryKey: ['inbox'] });
             void cache.invalidateQueries({ queryKey: ['calendar'] });
+            void cache.invalidateQueries({ queryKey: ['settings'] });
         }
         if (turn.state === 'done') {
             (privateMode ? setEphemeral : setRecent)((prev) => [
