@@ -11,6 +11,12 @@ The React Native launcher pairs with **your** Tars host. No account, public rela
 
 The native launcher pins the leaf public key observed during authenticated HTTPS `/v2/hello` and verifies the protocol fingerprint on reconnect. It calls `/v2/pair/start` and `/v2/pair/claim` itself. Pair secrets stay in native memory; the bearer and pinned identity are encrypted with an Android Keystore AES-GCM key in app-private storage. Android backup, screenshots, WebView cookies, DOM storage and file/content access are disabled. Treat the paired host as trusted: its page can use authenticated APIs, although the bearer is never exposed to JavaScript.
 
+## Attachments
+
+Choose **Camera** for a new JPEG, **Photos** for the system image picker, or **Files** for documents. The updated APK uses an explicit system picker, not a host path or a general file bridge. Select up to four items, 16 MiB per source and 32 MiB total. Providers must report the file size. The app reads a bounded snapshot in memory and checks the pinned host again after an external picker. Capture is interrupted while the picker is open.
+
+The web companion resizes photos and extracts document text before sending. The prepared request can contain up to 4 MiB of file data, including at most 64 KiB of document text. The host sends the prepared content to your configured model. A shared reply may quote it. Do not rely on an external camera or document provider to forget its own copies.
+
 ## Reminder notifications on this phone
 
 After pairing, press Android Back to reach the launcher and choose **Enable on this phone**. Both that opt-in and Android's notification permission/settings are required. Separate phones opt in separately. The app only alerts for host-confirmed **Notify** reminders in Inbox; it never alerts for agent tasks, approvals or other Inbox notices. The notification is generic, hidden on the lock screen, and carries no title, reminder text or host address from the host. Open Tars to read the reminder in Inbox.

@@ -78,20 +78,20 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 ## Endpoints owned by the gateway
 
-| Endpoint                    | Auth   | Result                                                                                           |
-| --------------------------- | ------ | ------------------------------------------------------------------------------------------------ |
-| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                                               |
-| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                                     |
-| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                        |
-| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                 |
-| `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`        |
-| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?}`                                                         |
-| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                    |
-| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                |
-| `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. |
-| `GET /v2/activity`          | yes    | Reported worker names and states only. No prompts, commands or worker results.                   |
-| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                                         |
-| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                                             |
+| Endpoint                    | Auth   | Result                                                                                                                        |
+| --------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                                                                            |
+| `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                                                                  |
+| `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                                                     |
+| `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                                              |
+| `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`                                     |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?}`                                                                                      |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                                                 |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                                             |
+| `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. Query limit: 200 characters. |
+| `GET /v2/activity`          | yes    | Reported worker names and states only. No prompts, commands or worker results.                                                |
+| `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                                                                      |
+| `DELETE /v2/devices/:id`    | yes    | `{id, revoked:true}`                                                                                                          |
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.

@@ -77,7 +77,7 @@ const HistoryBody = z.strictObject({
         .string()
         .regex(/^[A-Za-z0-9_-]{8,128}\.(user|assistant)$/)
         .optional(),
-    query: z.string().optional()
+    query: z.string().max(200).optional()
 });
 const AttachmentBody = z.strictObject({ name: z.string(), mime: z.string(), data: z.string() });
 const TurnBody = z.object({

@@ -406,6 +406,7 @@ describe('GatewayServer', () => {
         expect((await send(port, '/v2/history', { method: 'POST', body: {} })).status).toBe(401);
         expect((await search({ before: 42 })).status).toBe(400);
         expect((await search({ query: [] })).status).toBe(400);
+        expect((await search({ query: 'a'.repeat(201) })).status).toBe(400);
         const query = 'résumé%_';
         const first = (await search({ query })).json();
         expect(first.more).toBe(true);
