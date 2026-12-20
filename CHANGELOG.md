@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.58.0](https://github.com/agustinsacco/tars/compare/v1.57.0...v1.58.0) (2026-12-20)
+
+
+### Features
+
+* add private Realtime Lab, voice profiles and Core diagnostics ([#212](https://github.com/agustinsacco/tars/issues/212)) ([0378697](https://github.com/agustinsacco/tars/commit/03786977f84183636460df585d1ef1be8d596123))
+
 ## [1.57.0](https://github.com/agustinsacco/tars/compare/v1.56.0...v1.57.0) (2026-12-20)
 
 
