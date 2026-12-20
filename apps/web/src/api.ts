@@ -1,0 +1,231 @@
+import { createContext, useContext } from 'react';
+import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
+
+declare global {
+    interface Window {
+        __TARS_MOBILE__?: boolean;
+        ReactNativeWebView?: { postMessage: (message: string) => void };
+    }
+}
+export const mobile = window.__TARS_MOBILE__ === true;
+export function native(
+    message: { type: 'haptic' | 'logout' } | { type: 'audio'; active: boolean }
+) {
+    if (mobile) window.ReactNativeWebView?.postMessage(JSON.stringify(message));
+}
+export interface Host {
+    version: 2;
+    host: string;
+    fingerprint: string;
+}
+export interface Session {
+    token: string;
+    deviceId: string;
+    fingerprint: string;
+}
+export interface Settings {
+    name: string;
+    tone: string;
+    detail: string;
+    quiet: boolean;
+    zone: string;
+    model: string;
+    models: string[];
+    connections: { name: string; status: string }[];
+}
+export interface Message {
+    id: string;
+    role: 'user' | 'assistant';
+    text: string;
+    at: string;
+}
+export interface Turn {
+    id: string;
+    state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+    text: string;
+}
+export interface Item {
+    id: string;
+    kind?: string;
+    title: string;
+    detail: string;
+    state: string;
+    at: string;
+}
+export interface Task {
+    id: string;
+    title: string;
+    prompt: string;
+    schedule: string;
+    nextRun: string;
+    kind?: 'agent' | 'reminder';
+    mode: string;
+    enabled: boolean;
+}
+export interface CalendarEvent {
+    accountId: string;
+    provider: 'google' | 'microsoft';
+    id: string;
+    title: string;
+    start: string;
+    end: string;
+    allDay: boolean;
+    sourceTimeZone?: string;
+}
+export interface CalendarSource {
+    provider: CalendarEvent['provider'];
+    name: string;
+    accountId?: string;
+    accountLabel?: string;
+    status: string;
+    operations: string[];
+    checkedAt?: string;
+    lastReadAt?: string;
+    detail?: string;
+    complete: boolean;
+}
+export interface CalendarSnapshot {
+    tasks: Task[];
+    events: CalendarEvent[];
+    sources: CalendarSource[];
+    from?: string;
+    to?: string;
+}
+export interface Version {
+    value: string;
+    revision: number;
+    source: string;
+}
+export interface Memory extends Version {
+    id: string;
+    kind: string;
+    scope: string;
+}
+export interface Device {
+    current?: boolean;
+    id: string;
+    name: string;
+}
+export interface BrowserState {
+    state: string;
+    url: string;
+    title: string;
+}
+interface Snapshot {
+    settings: Settings;
+    history: { messages: Message[] };
+    inbox: { items: Item[] };
+    calendar: CalendarSnapshot;
+    memory: { memories: Memory[] };
+    devices: { devices: Device[] };
+    browser: BrowserState;
+}
+export class ApiError extends Error {
+    constructor(
+        message: string,
+        readonly status: number
+    ) {
+        super(message);
+    }
+}
+export function resource(base: string, id: string) {
+    if (!id || id === '.' || id === '..') throw Error('Invalid identifier');
+    return `${base}/${encodeURIComponent(id)}`;
+}
+export class Client {
+    constructor(
+        private session: Session | null,
+        private offline: () => void,
+        private expired: () => void
+    ) {}
+    async request<T>(
+        path: string,
+        method = 'GET',
+        body?: unknown,
+        signal?: AbortSignal
+    ): Promise<T> {
+        const headers = new Headers();
+        const auth = path !== 'hello' && !path.startsWith('pair/');
+        if (auth && !mobile) {
+            if (!this.session) throw Error('Pair this device first.');
+            headers.set('Authorization', `Bearer ${this.session.token}`);
+        }
+        const audio = body instanceof Blob;
+        if (body !== undefined)
+            headers.set('Content-Type', audio ? 'audio/wav' : 'application/json');
+        const timeout = AbortSignal.timeout(path.startsWith('voice/') ? 90000 : 15000);
+        let response: Response;
+        try {
+            response = await fetch(`/v2/${path}`, {
+                method,
+                headers,
+                body: audio ? body : JSON.stringify(body),
+                cache: 'no-store',
+                redirect: 'error',
+                credentials: 'omit',
+                signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+            });
+        } catch (error) {
+            if (signal?.aborted) throw error;
+            this.offline();
+            throw new ApiError('Could not reach the host. Check your private connection.', 0);
+        }
+        if (!response.ok) {
+            if (auth && response.status === 401) this.expired();
+            const issue = await response.json().catch(() => null);
+            throw new ApiError(
+                typeof issue?.error === 'string'
+                    ? issue.error
+                    : `Host returned ${response.status}.`,
+                response.status
+            );
+        }
+        if (path === 'voice/speak') return (await response.arrayBuffer()) as T;
+        if (response.status === 204) return undefined as T;
+        return (await response.json()) as T;
+    }
+}
+export interface AppContext {
+    api: Client;
+    host: Host;
+    online: boolean;
+    logout: () => void;
+    deviceId?: string;
+}
+export const Connection = createContext<AppContext | null>(null);
+export function useConnection() {
+    return useContext(Connection)!;
+}
+export function useSnapshot<K extends keyof Snapshot>(
+    path: K,
+    interval: number | false = false,
+    active = true
+) {
+    const { api, online } = useConnection();
+    return useQuery({
+        queryKey: [path],
+        queryFn: ({ signal }) => api.request<Snapshot[K]>(path, 'GET', undefined, signal),
+        enabled: online && active,
+        refetchInterval: interval
+    });
+}
+export function useWrite(path: keyof Snapshot, onSuccess?: () => void) {
+    const { api, online } = useConnection(),
+        cache = useQueryClient();
+    return useMutation({
+        mutationFn: ({
+            method = 'POST',
+            id,
+            body
+        }: {
+            method?: 'PATCH' | 'DELETE' | 'POST';
+            id?: string;
+            body?: unknown;
+        }) => {
+            if (!online || !navigator.onLine) throw Error('Reconnect before making changes.');
+            return api.request(id ? resource(path, id) : path, method, body);
+        },
+        onSettled: () => cache.invalidateQueries({ queryKey: [path] }),
+        onSuccess
+    });
+}

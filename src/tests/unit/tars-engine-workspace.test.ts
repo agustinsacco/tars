@@ -8,6 +8,9 @@ import { type Agent, type AgentOptions } from '@earendil-works/pi-agent-core';
 import { type Api, type Model } from '@earendil-works/pi-ai';
 
 import { type Config as TarsConfig } from '../../config/config.js';
+import { configure } from '../../companion/preferences.js';
+import { cutoverLegacyMemory, MemoryBridge } from '../../memory/ledger-bridge.js';
+import { openMemoryLedger, closeMemoryLedgers } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
 import { type ModelSource } from '../../supervisor/model-manager.js';
 import { TarsEngine } from '../../supervisor/tars-engine.js';
@@ -94,12 +97,38 @@ async function runOnce(
 }
 
 afterEach(async () => {
+    closeMemoryLedgers();
     for (const directory of temporaryDirectories.splice(0)) {
         fs.rmSync(directory, { force: true, recursive: true });
     }
 });
 
 describe('TarsEngine workspace integration', () => {
+    it('does not resurrect a forgotten value via the frozen prompt or a legacy file on restart', async () => {
+        const harness = createHarness();
+        const home = harness.homeDir;
+        await harness.store.ensure();
+        await harness.store.applyOperations('memory', [
+            { action: 'add', text: 'Legacy destination: Naples.' }
+        ]);
+        configure(home, { enabled: true, origin: 'https://private.test', port: 7820 });
+        cutoverLegacyMemory(home, { dryRun: false });
+        harness.engine.setMemoryBridge(MemoryBridge.open(home));
+        const actor = { principal: 'owner' as const, label: 'owner' };
+        const ledger = openMemoryLedger(home);
+        const { memory } = ledger.remember(actor, {
+            kind: 'preference',
+            value: 'Favorite destination: Bruges.',
+            pinned: true
+        });
+        expect((await runOnce(harness)).initialState?.systemPrompt).toContain('Bruges');
+        ledger.forget(actor, memory.id, memory.revision);
+        expect((await runOnce(harness)).initialState?.systemPrompt).not.toMatch(/Bruges|Naples/);
+        closeMemoryLedgers();
+        harness.engine.setMemoryBridge(MemoryBridge.open(home));
+        expect((await runOnce(harness)).initialState?.systemPrompt).not.toMatch(/Bruges|Naples/);
+        expect(openMemoryLedger(home).recall(actor, 'Bruges').items).toHaveLength(0);
+    });
     it('injects the frozen workspace snapshot into the system prompt', async () => {
         // ARRANGE
         const harness = createHarness();
@@ -147,6 +176,7 @@ describe('TarsEngine workspace integration', () => {
             stream: (async () => {
                 async function* events() {
                     yield { type: 'text_delta', delta: 'Summary of older turns.' };
+                    yield { type: 'done', reason: 'stop' };
                 }
                 return events();
             }) as unknown as ModelSource['stream']

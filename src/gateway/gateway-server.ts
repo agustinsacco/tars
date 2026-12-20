@@ -1,0 +1,576 @@
+import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import os from 'node:os';
+import { z } from 'zod';
+import { isDeviceTokenShape } from './gateway-secrets.js';
+import { resolveWebRoot, serveStatic } from './gateway-static.js';
+import { GatewayStore, gatewayDatabasePath, type GatewayDevice } from './gateway-store.js';
+import { GatewayTurns } from './gateway-turns.js';
+import {
+    GatewayError,
+    type GatewayHandle,
+    type GatewayRequestContext,
+    type GatewayRun
+} from './gateway-types.js';
+
+export const DEFAULT_GATEWAY_PORT = 7820;
+export const GATEWAY_PROTOCOL_VERSION = 2;
+export const MAX_JSON_BYTES = 64 * 1024;
+/** Five minutes of 16 kHz mono 16-bit PCM plus header. */
+export const DEFAULT_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+export const HISTORY_LIMIT = 200;
+const LOOPBACK_BIND_ADDRESSES = new Set(['127.0.0.1', '::1']);
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+const AUDIO_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav']);
+const OWNED_PATHS = /^\/v2\/(hello|pair\/[^/]+|turns(\/.*)?|history|devices(\/.*)?)$/;
+const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const REVOCATION_POLL_MS = 1000;
+const MAX_FAILED_INVITE_CODES = 5;
+const STOP_GRACE_MS = 2000;
+
+export interface GatewayServerOptions {
+    /** Tars home; gateway state lives in `<home>/data/gateway/`. */
+    home: string;
+    run: GatewayRun;
+    onCommitted?: (id: string, text: string, reply: string) => void;
+    handle: GatewayHandle;
+    /** Loopback TCP port. 0 picks a free port. */
+    port?: number;
+    /** Only loopback addresses are accepted; remote access goes through a private HTTPS proxy. */
+    bindAddress?: '127.0.0.1' | '::1';
+    /**
+     * Host names the private HTTPS reverse proxy presents, for example the Tailscale Serve name.
+     * Requests whose Host header is neither loopback nor listed are refused (DNS rebinding guard).
+     */
+    allowedHosts?: string[];
+    /** Name reported by `GET /v2/hello`. Defaults to the OS host name. */
+    hostName?: string;
+    /** Web bundle directory; `null` serves an explicit "not installed" page. */
+    webRoot?: string | null;
+    turnTimeoutMs?: number;
+    maxAudioBytes?: number;
+    /** Operational log. Never receives tokens, secrets or private turn text. */
+    log?: (message: string) => void;
+    now?: () => number;
+}
+
+const PairStartBody = z.object({
+    code: z.string().max(32),
+    name: z.string().max(200)
+});
+const PairClaimBody = z.object({
+    id: z.string().max(64),
+    secret: z.string().max(128)
+});
+const TurnBody = z.object({
+    id: z.string().max(128),
+    text: z.string(),
+    private: z.boolean().optional()
+});
+
+class FixedWindowLimiter {
+    private windowStart = 0;
+    private used = 0;
+    constructor(
+        private readonly limit: number,
+        private readonly windowMs: number,
+        private readonly now: () => number
+    ) {}
+    take(): boolean {
+        const now = this.now();
+        if (now - this.windowStart >= this.windowMs) {
+            this.windowStart = now;
+            this.used = 0;
+        }
+        this.used += 1;
+        return this.used <= this.limit;
+    }
+}
+
+function cleanDeviceName(name: string): string {
+    const cleaned = Array.from(
+        name
+            .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
+            .trim()
+            .replace(/\s+/g, ' ')
+    )
+        .slice(0, 64)
+        .join('');
+    if (!cleaned) throw new GatewayError(400, 'Device name is required');
+    return cleaned;
+}
+
+function zodMessage(error: z.ZodError): string {
+    return error.issues
+        .slice(0, 3)
+        .map((issue) => `${issue.path.join('.') || 'body'}: ${issue.message}`)
+        .join('; ');
+}
+
+function parse<T>(schema: z.ZodType<T>, value: unknown): T {
+    const result = schema.safeParse(value);
+    if (!result.success)
+        throw new GatewayError(400, `Invalid request: ${zodMessage(result.error)}`);
+    return result.data;
+}
+
+function hostnameOf(hostHeader: string): string {
+    const host = hostHeader.trim().toLowerCase();
+    if (host.startsWith('[')) return host.slice(0, host.indexOf(']') + 1);
+    const colon = host.lastIndexOf(':');
+    return colon >= 0 ? host.slice(0, colon) : host;
+}
+
+function setCommonHeaders(response: ServerResponse, viaHttps: boolean): void {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    response.setHeader('Referrer-Policy', 'no-referrer');
+    response.setHeader('X-Frame-Options', 'DENY');
+    response.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    response.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    response.setHeader(
+        'Permissions-Policy',
+        'microphone=(self), camera=(), geolocation=(), payment=(), usb=()'
+    );
+    if (viaHttps) response.setHeader('Strict-Transport-Security', 'max-age=31536000');
+}
+
+function sendJson(response: ServerResponse, status: number, value: unknown): void {
+    if (response.headersSent || response.destroyed) return;
+    const body = JSON.stringify(value);
+    response.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': String(Buffer.byteLength(body)),
+        'Cache-Control': 'no-store'
+    });
+    response.end(body);
+}
+
+function sendError(response: ServerResponse, status: number, message: string): void {
+    if (status === 401) response.setHeader('WWW-Authenticate', 'Bearer');
+    if (status === 413) response.setHeader('Connection', 'close');
+    sendJson(response, status, { error: message });
+}
+
+/**
+ * Owner gateway for the web and mobile apps. Listens on loopback only; a private HTTPS reverse
+ * proxy (for example Tailscale Serve) provides remote reach and TLS. Owns enrollment, device
+ * authentication and revocation, turns, history and the static web bundle, and forwards every
+ * other authenticated `/v2` request to the injected `handle`.
+ */
+export class GatewayServer {
+    private readonly server: http.Server;
+    private readonly store: GatewayStore;
+    private readonly turns: GatewayTurns;
+    private readonly options: GatewayServerOptions;
+    private readonly now: () => number;
+    private readonly allowedHosts: Set<string>;
+    private readonly webRoot: string | null;
+    private readonly hostName: string;
+    private readonly requests = new Map<string, Set<AbortController>>();
+    private readonly fenced = new Set<string>();
+    private readonly pairStartLimiter: FixedWindowLimiter;
+    private readonly pairClaimLimiter: FixedWindowLimiter;
+    private failedInviteCodes = 0;
+    private lastDataVersion = -1;
+    private watcher: NodeJS.Timeout | undefined;
+    private boundPort = 0;
+    private stopping = false;
+
+    constructor(options: GatewayServerOptions) {
+        const bindAddress = options.bindAddress ?? '127.0.0.1';
+        if (!LOOPBACK_BIND_ADDRESSES.has(bindAddress))
+            throw new Error('Gateway may only bind a loopback address');
+        this.options = { ...options, bindAddress };
+        this.now = options.now ?? Date.now;
+        this.allowedHosts = new Set([
+            ...LOOPBACK_HOSTNAMES,
+            ...(options.allowedHosts ?? []).map((host) => host.trim().toLowerCase()).filter(Boolean)
+        ]);
+        this.webRoot = options.webRoot === undefined ? resolveWebRoot() : options.webRoot;
+        this.hostName = options.hostName ?? os.hostname();
+        this.pairStartLimiter = new FixedWindowLimiter(10, 60_000, this.now);
+        this.pairClaimLimiter = new FixedWindowLimiter(120, 60_000, this.now);
+        this.store = new GatewayStore(gatewayDatabasePath(options.home), { now: this.now });
+        this.turns = new GatewayTurns(this.store, options.run, {
+            timeoutMs: options.turnTimeoutMs,
+            onCommitted: options.onCommitted,
+            onError: (turnId, error, isPrivate) =>
+                this.log(
+                    isPrivate
+                        ? `Gateway private turn ${turnId} failed`
+                        : `Gateway turn ${turnId} failed: ${error instanceof Error ? error.message : String(error)}`
+                )
+        });
+        for (const id of this.store.revokedDeviceIds()) this.fenced.add(id);
+        this.server = http.createServer({ maxHeaderSize: 16 * 1024 }, (request, response) => {
+            void this.onRequest(request, response);
+        });
+        this.server.headersTimeout = 15_000;
+        this.server.requestTimeout = 120_000;
+        this.server.keepAliveTimeout = 5_000;
+    }
+
+    get port(): number {
+        return this.boundPort;
+    }
+
+    async start(): Promise<{ port: number }> {
+        await new Promise<void>((resolve, reject) => {
+            this.server.once('error', reject);
+            this.server.listen(
+                this.options.port ?? DEFAULT_GATEWAY_PORT,
+                this.options.bindAddress,
+                () => {
+                    this.server.off('error', reject);
+                    resolve();
+                }
+            );
+        });
+        const address = this.server.address();
+        this.boundPort = typeof address === 'object' && address ? address.port : 0;
+        this.lastDataVersion = this.store.dataVersion();
+        this.watcher = setInterval(() => this.pollRevocations(), REVOCATION_POLL_MS);
+        this.watcher.unref();
+        return { port: this.boundPort };
+    }
+
+    async stop(): Promise<void> {
+        if (this.stopping) return;
+        this.stopping = true;
+        clearInterval(this.watcher);
+        for (const controllers of this.requests.values())
+            for (const controller of controllers) controller.abort(new Error('Gateway stopping'));
+        const closed = this.server.listening
+            ? new Promise<void>((resolve) => this.server.close(() => resolve()))
+            : Promise.resolve();
+        this.server.closeIdleConnections();
+        const grace = setTimeout(() => this.server.closeAllConnections(), STOP_GRACE_MS);
+        await this.turns.stop();
+        await closed;
+        clearTimeout(grace);
+        this.store.close();
+    }
+
+    private log(message: string): void {
+        this.options.log?.(message);
+    }
+
+    /** Picks up revocations committed by the owner CLI in another process. */
+    private pollRevocations(): void {
+        try {
+            const version = this.store.dataVersion();
+            if (version === this.lastDataVersion) return;
+            this.lastDataVersion = version;
+            for (const id of this.store.revokedDeviceIds())
+                if (!this.fenced.has(id)) this.fence(id);
+        } catch (error) {
+            this.log(
+                `Gateway revocation check failed: ${error instanceof Error ? error.message : String(error)}`
+            );
+        }
+    }
+
+    private fence(deviceId: string): void {
+        this.fenced.add(deviceId);
+        this.turns.fenceDevice(deviceId);
+        for (const controller of this.requests.get(deviceId) ?? [])
+            controller.abort(new Error('Device revoked'));
+        this.log(`Gateway device ${deviceId} revoked; its work was stopped`);
+    }
+
+    private async onRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+        const viaHttps = request.headers['x-forwarded-proto'] === 'https';
+        setCommonHeaders(response, viaHttps);
+        try {
+            if (this.stopping) throw new GatewayError(503, 'Gateway is shutting down');
+            const hostHeader = request.headers.host;
+            if (!hostHeader || !this.allowedHosts.has(hostnameOf(hostHeader)))
+                throw new GatewayError(421, 'Unknown host');
+            const url = new URL(request.url ?? '/', 'http://gateway.invalid');
+            const pathname = url.pathname;
+            const method = (request.method ?? 'GET').toUpperCase();
+            if (pathname === '/v2' || pathname.startsWith('/v2/')) {
+                this.checkSameOrigin(request, hostHeader);
+                await this.api(request, response, method, pathname);
+                return;
+            }
+            if (method !== 'GET' && method !== 'HEAD')
+                throw new GatewayError(405, 'Method not allowed');
+            serveStatic(this.webRoot, pathname, method, response);
+        } catch (error) {
+            this.fail(response, error);
+        }
+    }
+
+    private fail(response: ServerResponse, error: unknown): void {
+        if (error instanceof GatewayError) {
+            sendError(response, error.status, error.message);
+            return;
+        }
+        this.log(
+            `Gateway request failed: ${error instanceof Error ? error.message : String(error)}`
+        );
+        sendError(response, 500, 'Internal error');
+    }
+
+    /**
+     * Browser requests to the API must come from the app's own origin. Native clients send no
+     * Origin header. Tokens travel only in the Authorization header, never cookies.
+     */
+    private checkSameOrigin(request: IncomingMessage, hostHeader: string): void {
+        if (request.headers['sec-fetch-site'] === 'cross-site')
+            throw new GatewayError(403, 'Cross-site request refused');
+        const origin = request.headers.origin;
+        if (origin === undefined) return;
+        let parsed: URL;
+        try {
+            parsed = new URL(origin);
+        } catch {
+            throw new GatewayError(403, 'Cross-origin request refused');
+        }
+        const loopback = LOOPBACK_HOSTNAMES.has(hostnameOf(hostHeader));
+        const schemeAllowed =
+            parsed.protocol === 'https:' || (loopback && parsed.protocol === 'http:');
+        if (!schemeAllowed || parsed.host.toLowerCase() !== hostHeader.trim().toLowerCase())
+            throw new GatewayError(403, 'Cross-origin request refused');
+    }
+
+    private async readBody(request: IncomingMessage, method: string): Promise<unknown> {
+        const length = request.headers['content-length'];
+        const chunked = request.headers['transfer-encoding'] !== undefined;
+        if (!chunked && (length === undefined || length === '0')) return undefined;
+        if (method === 'GET' || method === 'HEAD')
+            throw new GatewayError(400, 'GET requests cannot have a body');
+        const type = (request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+        const isAudio = AUDIO_TYPES.has(type);
+        if (type !== 'application/json' && !isAudio)
+            throw new GatewayError(415, 'Use application/json or audio/wav');
+        const limit = isAudio
+            ? (this.options.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES)
+            : MAX_JSON_BYTES;
+        if (length !== undefined && Number(length) > limit)
+            throw new GatewayError(413, 'Request body is too large');
+        const chunks: Buffer[] = [];
+        let size = 0;
+        for await (const chunk of request) {
+            const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string);
+            size += buffer.length;
+            if (size > limit) throw new GatewayError(413, 'Request body is too large');
+            chunks.push(buffer);
+        }
+        const body = Buffer.concat(chunks);
+        if (isAudio) return body;
+        try {
+            return JSON.parse(body.toString('utf8')) as unknown;
+        } catch {
+            throw new GatewayError(400, 'Request body is not valid JSON');
+        }
+    }
+
+    private authenticate(request: IncomingMessage): GatewayDevice {
+        const match = /^Bearer ([^\s]+)$/.exec(request.headers.authorization ?? '');
+        const token = match?.[1];
+        const device = token && isDeviceTokenShape(token) ? this.store.authenticate(token) : null;
+        if (!device) throw new GatewayError(401, 'Unauthorized');
+        return device;
+    }
+
+    private async api(
+        request: IncomingMessage,
+        response: ServerResponse,
+        method: string,
+        pathname: string
+    ): Promise<void> {
+        if (pathname === '/v2/hello') {
+            if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
+            sendJson(response, 200, {
+                version: GATEWAY_PROTOCOL_VERSION,
+                host: this.hostName,
+                fingerprint: this.store.fingerprint()
+            });
+            return;
+        }
+        if (pathname === '/v2/pair/start' || pathname === '/v2/pair/claim') {
+            if (method !== 'POST') throw new GatewayError(405, 'Method not allowed');
+            const body = await this.readBody(request, method);
+            sendJson(
+                response,
+                200,
+                pathname === '/v2/pair/start' ? this.pairStart(body) : this.pairClaim(body)
+            );
+            return;
+        }
+        // Authenticate before reading the body, so unauthenticated clients cannot upload.
+        const device = this.authenticate(request);
+        const body = await this.readBody(request, method);
+        if (OWNED_PATHS.test(pathname)) {
+            await this.owned(response, method, pathname, body, device);
+            return;
+        }
+        await this.delegate(response, method, pathname, body, device);
+    }
+
+    private pairStart(body: unknown): { id: string; secret: string } {
+        if (!this.pairStartLimiter.take())
+            throw new GatewayError(429, 'Too many pairing attempts; try again shortly');
+        const input = parse(PairStartBody, body);
+        const name = cleanDeviceName(input.name);
+        let started: { id: string; secret: string } | null;
+        try {
+            started = this.store.startPairing(input.code, name);
+        } catch (error) {
+            if (error instanceof Error && /Too many pairings/.test(error.message))
+                throw new GatewayError(429, error.message);
+            throw error;
+        }
+        if (!started) {
+            this.failedInviteCodes += 1;
+            if (this.failedInviteCodes >= MAX_FAILED_INVITE_CODES) {
+                this.failedInviteCodes = 0;
+                this.store.revokeInvites();
+                this.log('Gateway invite revoked after repeated wrong pairing codes');
+            }
+            throw new GatewayError(403, 'Pairing code is invalid or expired');
+        }
+        this.failedInviteCodes = 0;
+        this.log(`Gateway pairing ${started.id} is waiting for owner approval`);
+        return started;
+    }
+
+    private pairClaim(body: unknown): { pending: true } | { token: string; deviceId: string } {
+        if (!this.pairClaimLimiter.take())
+            throw new GatewayError(429, 'Too many pairing attempts; try again shortly');
+        const input = parse(PairClaimBody, body);
+        const result = this.store.claimPairing(input.id, input.secret);
+        switch (result.kind) {
+            case 'pending':
+                return { pending: true };
+            case 'issued':
+                this.log(`Gateway device ${result.deviceId} enrolled`);
+                return { token: result.token, deviceId: result.deviceId };
+            case 'declined':
+                throw new GatewayError(403, 'Pairing was declined');
+            case 'expired':
+                throw new GatewayError(410, 'Pairing expired; start again');
+            case 'claimed':
+                throw new GatewayError(409, 'Pairing was already claimed');
+            case 'not_found':
+                throw new GatewayError(404, 'Pairing not found');
+        }
+    }
+
+    private async owned(
+        response: ServerResponse,
+        method: string,
+        pathname: string,
+        body: unknown,
+        device: GatewayDevice
+    ): Promise<void> {
+        const segments = pathname.split('/').slice(2);
+        const [resource, id, action] = segments;
+        if (resource === 'history' && segments.length === 1) {
+            if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
+            sendJson(response, 200, { messages: this.store.listHistory(HISTORY_LIMIT) });
+            return;
+        }
+        if (resource === 'devices') {
+            if (segments.length === 1 && method === 'GET') {
+                sendJson(response, 200, {
+                    devices: this.store
+                        .listDevices()
+                        .map((entry) => ({ ...entry, current: entry.id === device.id }))
+                });
+                return;
+            }
+            if (segments.length === 2 && method === 'DELETE') {
+                if (!DEVICE_ID_PATTERN.test(id) || !this.store.revokeDevice(id))
+                    throw new GatewayError(404, 'Device not found');
+                this.fence(id);
+                sendJson(response, 200, { id, revoked: true });
+                return;
+            }
+            throw new GatewayError(segments.length <= 2 ? 405 : 404, 'Not found');
+        }
+        if (resource === 'turns') {
+            if (segments.length === 1 && method === 'POST') {
+                const input = parse(TurnBody, body);
+                const { view, created } = this.turns.submit(device.id, input);
+                sendJson(response, created ? 202 : 200, { id: view.id, state: view.state });
+                return;
+            }
+            if (segments.length === 2 && method === 'GET') {
+                sendJson(response, 200, this.turns.view(device.id, decodeTurnId(id)));
+                return;
+            }
+            if (segments.length === 3 && action === 'cancel' && method === 'POST') {
+                sendJson(response, 200, await this.turns.cancel(device.id, decodeTurnId(id)));
+                return;
+            }
+            if (segments.length <= 2 || (segments.length === 3 && action === 'cancel'))
+                throw new GatewayError(405, 'Method not allowed');
+        }
+        throw new GatewayError(404, 'Not found');
+    }
+
+    private interrupted(deviceId: string): GatewayError {
+        return this.store.isDeviceActive(deviceId)
+            ? new GatewayError(503, 'Request was interrupted')
+            : new GatewayError(401, 'Unauthorized');
+    }
+
+    private async delegate(
+        response: ServerResponse,
+        method: string,
+        pathname: string,
+        body: unknown,
+        device: GatewayDevice
+    ): Promise<void> {
+        const controller = new AbortController();
+        const onClose = () => {
+            if (!response.writableFinished) controller.abort(new Error('Client disconnected'));
+        };
+        response.on('close', onClose);
+        let controllers = this.requests.get(device.id);
+        if (!controllers) this.requests.set(device.id, (controllers = new Set()));
+        controllers.add(controller);
+        const context: GatewayRequestContext = { deviceId: device.id, signal: controller.signal };
+        try {
+            let result: unknown;
+            try {
+                result = await this.options.handle(method, pathname, body, context);
+            } catch (error) {
+                if (controller.signal.aborted) throw this.interrupted(device.id);
+                if (error instanceof GatewayError) throw error;
+                if (error instanceof Error)
+                    throw new GatewayError(400, error.message.slice(0, 300) || 'Invalid request');
+                throw error;
+            }
+            // Revocation fences in-flight work: a response computed for a revoked device is dropped.
+            if (controller.signal.aborted || !this.store.isDeviceActive(device.id))
+                throw this.interrupted(device.id);
+            if (result === undefined) throw new GatewayError(404, 'Not found');
+            if (Buffer.isBuffer(result)) {
+                if (response.headersSent || response.destroyed) return;
+                response.writeHead(200, {
+                    'Content-Type': 'audio/wav',
+                    'Content-Length': String(result.length),
+                    'Cache-Control': 'no-store'
+                });
+                response.end(result);
+                return;
+            }
+            sendJson(response, 200, result);
+        } finally {
+            response.off('close', onClose);
+            controllers.delete(controller);
+            if (controllers.size === 0) this.requests.delete(device.id);
+        }
+    }
+}
+
+function decodeTurnId(raw: string): string {
+    try {
+        return decodeURIComponent(raw);
+    } catch {
+        throw new GatewayError(400, 'Invalid turn id');
+    }
+}

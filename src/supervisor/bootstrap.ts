@@ -17,6 +17,7 @@ import { initializeMemoryFiles } from '../utils/memory-initializer.js';
 import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
+import { MemoryBridge } from '../memory/ledger-bridge.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
 import { createLaneRelayChannel } from '../relay/relay-channel.js';
 import { pkg } from '../utils/version.js';
@@ -221,6 +222,8 @@ export interface BootstrapResult {
     cron: CronService;
     dashboard: DashboardService;
     workers: WorkerRuntime;
+    /** The one durable memory writer for this process (legacy files or the ledger). */
+    memory: MemoryBridge;
 }
 
 function normalizeLegacyBundledPrompt(content: string): string {
@@ -758,6 +761,12 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // Seed the curated memory workspace (SOUL/MEMORY/USER/HEARTBEAT/BOOTSTRAP)
     await new WorkspaceStore(config.homeDir).ensure();
 
+    // Select the durable memory writer once per process: legacy until an owner-approved cutover.
+    const memory = MemoryBridge.open(config.homeDir);
+    if (memory.mode.kind === 'blocked')
+        logger.error(`❌ Memory unavailable: ${memory.mode.reason}`);
+    else logger.info(`🧠 Memory writer: ${memory.mode.kind}`);
+
     logger.info('🚀 Tars Starting...');
 
     const auditor = new BrainAuditor(config.homeDir);
@@ -803,12 +812,13 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // 5. Inject Interface into Engine
     tarsEngine.setChannelManager(channelManager);
     tarsEngine.setSessionManager(sessionManager);
+    tarsEngine.setMemoryBridge(memory);
     await tarsEngine.initialize();
 
     // 6. Initialize Background Services
     const initiative = new InitiativeService(config, channelManager);
     const heartbeat = new HeartbeatService(supervisor, config, sessionManager, initiative);
-    const pulse = new PulseService(supervisor, config, channelManager);
+    const pulse = new PulseService(supervisor, config);
     const cron = new CronService(supervisor, config, channelManager);
     const dashboard = new DashboardService(config);
 
@@ -822,7 +832,8 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
         pulse,
         cron,
         dashboard,
-        workers
+        workers,
+        memory
     };
 }
 
@@ -848,7 +859,8 @@ export function wireMessageRouting(
         // live status message and never carries the context footer.
         const isLaneRelay = Boolean(message.metadata?.relay);
 
-        if (!isLaneRelay && rawPrompt.startsWith('/')) {
+        const isolated = isLaneRelay || message.metadata?.guild === true;
+        if (!isolated && rawPrompt.startsWith('/')) {
             const parts = rawPrompt.split(' ');
             const command = parts[0].toLowerCase();
 
@@ -1029,7 +1041,8 @@ export function wireMessageRouting(
                 },
                 undefined,
                 message.attachments,
-                statusEnabled && !isLaneRelay ? updateStatus : undefined
+                statusEnabled && !isolated ? updateStatus : undefined,
+                { isolated }
             );
         } catch (error: unknown) {
             const errorMsg = error instanceof Error ? error.message : String(error);

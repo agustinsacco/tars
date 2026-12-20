@@ -1,441 +1,241 @@
-import { createHash } from 'crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { CronService, probeMonitorScript } from '../../supervisor/cron-service.js';
-import { type Supervisor } from '../../supervisor/supervisor.js';
-import { type Config } from '../../config/config.js';
-import { readFile } from 'fs/promises';
-import { type DiscordChannel } from '../../channels/discord/discord-channel.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { handleAttention } from '../../attention/attention-service.js';
+import { withAttentionStore } from '../../attention/attention-store.js';
+import { occurrenceId } from '../../attention/task-schedule.js';
+import type { Config } from '../../config/config.js';
+import { CronService, parseTaskOutcome } from '../../supervisor/cron-service.js';
+import { ExecutionBusyError } from '../../supervisor/execution-busy-error.js';
+import type { Supervisor } from '../../supervisor/supervisor.js';
+import { TaskFileStore } from '../../supervisor/task-file-store.js';
 import type { Task } from '../../types/index.js';
 
-function createTask(overrides: Partial<Task> = {}): Task {
-    const now = new Date().toISOString();
+const ok = JSON.stringify({
+    status: 'ok',
+    changed: true,
+    requiresAttention: false,
+    summary: 'Finished.'
+});
+let home: string;
+let at: Date;
+let tasks: TaskFileStore;
+let config: Pick<Config, 'homeDir' | 'taskFilePath' | 'primaryChannel' | 'channels'>;
+const executeTask = vi.fn();
+const executeWorkerEvent = vi.fn();
+const isBusy = vi.fn();
+const notifyTo = vi.fn();
+const hasChannel = vi.fn();
+let service: CronService;
+
+function newService(): CronService {
+    return new CronService(
+        { executeTask, executeWorkerEvent, isBusy } as unknown as Supervisor,
+        config,
+        { notifyTo, hasChannel }
+    );
+}
+
+function later(ms: number): Date {
+    return new Date(at.getTime() + ms);
+}
+
+function task(fields: Partial<Task> = {}): Task {
+    const iso = at.toISOString();
     return {
-        id: 'task-1',
-        title: 'Task 1',
-        prompt: 'Run the task',
-        schedule: '0 0 * * *',
-        nextRun: now,
-        enabled: true,
-        mode: 'silent',
+        id: 'task-a',
+        title: 'Call',
+        prompt: 'Call the supplier.',
+        schedule: iso,
+        nextRun: iso,
+        mode: 'notify',
         source: 'user',
+        enabled: true,
+        createdAt: iso,
+        updatedAt: iso,
         failedCount: 0,
-        createdAt: now,
-        updatedAt: now,
-        ...overrides
+        ...fields
     };
 }
 
-async function runTask(service: CronService, task: Task): Promise<void> {
-    const privateService = service as unknown as {
-        runTask(candidate: Task): Promise<void>;
+beforeEach(async () => {
+    vi.resetAllMocks();
+    home = await fs.mkdtemp(path.join(os.tmpdir(), 'tars-cron-'));
+    at = new Date();
+    config = {
+        homeDir: home,
+        taskFilePath: path.join(home, 'data', 'tasks.json'),
+        primaryChannel: 'discord',
+        channels: { discord: { enabled: true } }
     };
-    await privateService.runTask(task);
-}
+    tasks = new TaskFileStore(config.taskFilePath);
+    executeTask.mockResolvedValue(ok);
+    executeWorkerEvent.mockResolvedValue(ok);
+    hasChannel.mockReturnValue(true);
+    notifyTo.mockResolvedValue(undefined);
+    service = newService();
+});
 
-vi.mock('fs/promises');
+afterEach(async () => {
+    service.stop();
+    vi.restoreAllMocks();
+    await fs.rm(home, { recursive: true, force: true });
+});
 
-describe('CronService', () => {
-    let service: CronService;
-    let mockSupervisor: Partial<Supervisor>;
-    let mockConfig: Partial<Config>;
-    let mockDiscordChannel: Partial<DiscordChannel>;
-
-    beforeEach(() => {
-        vi.resetAllMocks();
-        mockSupervisor = {
-            executeTask: vi.fn().mockResolvedValue('task completed successfully')
-        };
-        mockConfig = {
-            homeDir: '/mock',
-            taskFilePath: '/mock/paths/tasks.json'
-        };
-        mockDiscordChannel = {
-            notify: vi.fn().mockResolvedValue(undefined)
-        };
-        service = new CronService(
-            mockSupervisor as any,
-            mockConfig as any,
-            mockDiscordChannel as any
+describe('CronService occurrences', () => {
+    it('delivers a direct reminder even while the model lane is occupied', async () => {
+        let complete!: (value: string) => void;
+        executeTask.mockReturnValue(
+            new Promise<string>((resolve) => {
+                complete = resolve;
+            })
+        );
+        await tasks.addTask(task({ id: 'busy-agent', mode: 'silent' }));
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(executeTask).toHaveBeenCalledOnce());
+        await tasks.addTask(task({ kind: 'reminder' }));
+        await service.runOnce(later(100));
+        await vi.waitFor(() =>
+            expect(notifyTo).toHaveBeenCalledWith('discord', 'Call the supplier.')
+        );
+        expect(executeWorkerEvent).not.toHaveBeenCalled();
+        expect(withAttentionStore(home, (store) => store.listInbox(later(1000)))).toMatchObject([
+            { reminder: true }
+        ]);
+        complete(ok);
+        await vi.waitFor(async () =>
+            expect((await tasks.loadTasks()).every((entry) => !entry.enabled)).toBe(true)
         );
     });
 
-    describe('calculateNextRun', () => {
-        it('should calculate next run for cron expression', () => {
-            const cron = '0 0 * * *'; // Every midnight
-            const next = (service as any).calculateNextRun(cron);
-            expect(new Date(next).getTime()).toBeGreaterThan(Date.now());
-        });
-
-        it('should handle specific ISO dates', () => {
-            const futureDate = new Date(Date.now() + 100000).toISOString();
-            const next = (service as any).calculateNextRun(futureDate);
-            expect(next).toBe(futureDate);
-        });
-
-        it('should fallback to 24h if invalid schedule', () => {
-            const next = (service as any).calculateNextRun('invalid-schedule');
-            const expectedMin = Date.now() + 23 * 60 * 60 * 1000;
-            expect(new Date(next).getTime()).toBeGreaterThan(expectedMin);
-        });
+    it('recovers a committed outcome and outbox if writing the task projection fails', async () => {
+        const reminder = task({ kind: 'reminder' });
+        await tasks.addTask(reminder);
+        const rename = vi
+            .spyOn(fs, 'rename')
+            .mockRejectedValueOnce(new Error('temporary projection failure'));
+        await service.runOnce(at);
+        expect((await tasks.loadTasks())[0].enabled).toBe(true);
+        expect(
+            withAttentionStore(home, (store) => store.occurrence(occurrenceId(reminder))?.state)
+        ).toBe('settled');
+        await vi.waitFor(() => expect(notifyTo).toHaveBeenCalledOnce());
+        rename.mockRestore();
+        service.stop();
+        service = newService();
+        await service.runOnce(later(1_000));
+        expect((await tasks.loadTasks())[0].enabled).toBe(false);
+        const { items } = (await handleAttention(home, 'GET', '/v2/inbox', null)) as {
+            items: unknown[];
+        };
+        expect(items).toHaveLength(1);
+        expect(notifyTo).toHaveBeenCalledOnce();
     });
 
-    describe('loadTasks', () => {
-        it('should load tasks from disk', async () => {
-            const now = new Date().toISOString();
-            const mockTasks = [
-                {
-                    id: '1',
-                    title: 'Task 1',
-                    prompt: 'Run the task',
-                    schedule: '0 0 * * *',
-                    nextRun: now,
-                    enabled: true,
-                    mode: 'silent',
-                    source: 'user',
-                    failedCount: 0,
-                    createdAt: now,
-                    updatedAt: now
-                }
-            ];
-            vi.mocked(readFile).mockResolvedValue(JSON.stringify(mockTasks));
-
-            const tasks = await (service as any).loadTasks();
-            expect(tasks).toEqual(mockTasks);
-        });
-
-        it('should return empty list if file missing', async () => {
-            const error = new Error('ENOENT') as any;
-            error.code = 'ENOENT';
-            vi.mocked(readFile).mockRejectedValue(error);
-
-            const tasks = await (service as any).loadTasks();
-            expect(tasks).toEqual([]);
-        });
+    it('retries a known not-sent delivery after restart without rerunning the task', async () => {
+        hasChannel.mockReturnValue(false);
+        await tasks.addTask(task());
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(hasChannel).toHaveBeenCalled());
+        expect(notifyTo).not.toHaveBeenCalled();
+        service.stop();
+        service = newService();
+        hasChannel.mockReturnValue(true);
+        await service.runOnce(later(120_000));
+        await vi.waitFor(() => expect(notifyTo).toHaveBeenCalledWith('discord', 'Finished.'));
+        expect(executeTask).toHaveBeenCalledTimes(1);
     });
 
-    describe('notification policy', () => {
-        it('sends exactly one completion notification for notify tasks', async () => {
-            // ARRANGE
-            const task = createTask({ mode: 'notify' });
-            const updateTask = vi.fn(
-                async (
-                    id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task | null> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            );
-            Reflect.set(service, 'taskStore', { updateTask });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(updateTask).toHaveBeenCalledOnce();
-            expect(mockDiscordChannel.notify).toHaveBeenCalledOnce();
-            expect(mockDiscordChannel.notify).toHaveBeenCalledWith('task completed successfully');
+    it('does not replay ambiguous transport failures or in-flight legacy agent effects', async () => {
+        const interrupted = task({ id: 'interrupted', mode: 'silent' });
+        await tasks.addTask(interrupted);
+        withAttentionStore(home, (store) => store.beginOccurrence(occurrenceId(interrupted)));
+        await tasks.addTask(task({ kind: 'reminder' }));
+        notifyTo.mockRejectedValue(new Error('Connection reset after dispatch'));
+        await service.runOnce(at);
+        await vi.waitFor(() => {
+            expect(
+                withAttentionStore(home, (store) => store.listInbox(later(1_000)))[0]?.state
+            ).toBe('delivery-unknown');
         });
-
-        it('redacts and reports failures only when the task requests notifications', async () => {
-            // ARRANGE
-            const token = `ghp_${'a'.repeat(82)}`;
-            const task = createTask({ mode: 'notify' });
-            vi.mocked(mockSupervisor.executeTask!).mockRejectedValue(
-                new Error(`provider rejected ${token}`)
-            );
-            Reflect.set(service, 'taskStore', {
-                updateTask: async (
-                    id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockDiscordChannel.notify).toHaveBeenCalledOnce();
-            const notification = vi.mocked(mockDiscordChannel.notify!).mock.calls[0][0];
-            expect(notification).not.toContain(token);
-            expect(notification).toContain('Scheduled task');
-        });
-
-        it('keeps failure notifications silent for silent tasks', async () => {
-            // ARRANGE
-            const task = createTask({ mode: 'silent' });
-            vi.mocked(mockSupervisor.executeTask!).mockRejectedValue(new Error('failed'));
-            Reflect.set(service, 'taskStore', {
-                updateTask: async (
-                    id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockDiscordChannel.notify).not.toHaveBeenCalled();
-        });
-
-        it('reports failures for on-failure maintenance tasks', async () => {
-            // ARRANGE
-            const task = createTask({ mode: 'on-failure' });
-            vi.mocked(mockSupervisor.executeTask!).mockRejectedValue(new Error('backup failed'));
-            Reflect.set(service, 'taskStore', {
-                updateTask: async (
-                    _id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockDiscordChannel.notify).toHaveBeenCalledWith(
-                expect.stringContaining('backup failed')
-            );
-        });
-
-        it.each(['on-change', 'action-required', 'digest'] as const)(
-            'does not lose failures under the %s policy',
-            async (mode) => {
-                // ARRANGE
-                const task = createTask({ mode });
-                vi.mocked(mockSupervisor.executeTask!).mockRejectedValue(
-                    new Error('monitor failed')
-                );
-                Reflect.set(service, 'taskStore', {
-                    updateTask: async (
-                        _id: string,
-                        update: (candidate: Task) => void | Promise<void>
-                    ): Promise<Task> => {
-                        const persistedTask = { ...task };
-                        await update(persistedTask);
-                        return persistedTask;
-                    }
-                });
-                const enqueue = vi.fn().mockResolvedValue(undefined);
-                Reflect.set(service, 'digestStore', { enqueue });
-
-                // ACT
-                await runTask(service, task);
-
-                // ASSERT
-                if (mode === 'digest') {
-                    expect(enqueue).toHaveBeenCalledWith(expect.stringContaining('monitor failed'));
-                    expect(mockDiscordChannel.notify).not.toHaveBeenCalled();
-                } else {
-                    expect(mockDiscordChannel.notify).toHaveBeenCalledWith(
-                        expect.stringContaining('monitor failed')
-                    );
-                }
-            }
+        await vi.waitFor(async () =>
+            expect((await tasks.loadTasks()).every((entry) => !entry.enabled)).toBe(true)
         );
-
-        it('notifies action-required tasks only when the outcome requests attention', async () => {
-            // ARRANGE
-            const task = createTask({ mode: 'action-required' });
-            vi.mocked(mockSupervisor.executeTask!).mockResolvedValue(
-                JSON.stringify({
-                    changed: true,
-                    requiresAttention: true,
-                    status: 'warning',
-                    summary: 'A stop-loss threshold was crossed.'
-                })
-            );
-            Reflect.set(service, 'taskStore', {
-                updateTask: async (
-                    _id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockDiscordChannel.notify).toHaveBeenCalledWith(
-                'A stop-loss threshold was crossed.'
-            );
-        });
-
-        it('notifies on-change tasks when the outcome fingerprint changes', async () => {
-            // ARRANGE
-            const task = createTask({
-                lastOutcomeFingerprint: 'a'.repeat(64),
-                mode: 'on-change'
-            });
-            vi.mocked(mockSupervisor.executeTask!).mockResolvedValue(
-                JSON.stringify({
-                    changed: true,
-                    requiresAttention: false,
-                    status: 'ok',
-                    summary: 'The monitored value changed.'
-                })
-            );
-            Reflect.set(service, 'taskStore', {
-                updateTask: async (
-                    _id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...task };
-                    await update(persistedTask);
-                    return persistedTask;
-                }
-            });
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockDiscordChannel.notify).toHaveBeenCalledWith('The monitored value changed.');
-        });
+        await service.runOnce(later(120_000));
+        expect(notifyTo).toHaveBeenCalledOnce();
+        expect(executeTask).not.toHaveBeenCalled();
     });
 
-    describe('monitor gate', () => {
-        const hashOf = (text: string): string => createHash('sha256').update(text).digest('hex');
+    it('pauses legacy scripts regardless of schedule shape and preserves their inventory', async () => {
+        await tasks.addTask(task({ monitorScript: 'echo legacy', schedule: '* * * * *' }));
+        await tasks.addTask(task({ id: 'once', monitorScript: 'echo another' }));
+        const projection = await handleAttention(home, 'GET', '/v2/calendar', null);
+        expect(projection).toMatchObject({
+            tasks: [
+                { enabled: false, blockedReason: expect.stringContaining('script is paused') },
+                { enabled: false, blockedReason: expect.stringContaining('script is paused') }
+            ]
+        });
+        await service.runOnce(at);
+        expect(executeTask).not.toHaveBeenCalled();
+        expect(executeWorkerEvent).not.toHaveBeenCalled();
+        expect((await tasks.loadTasks()).map(({ monitorScript }) => monitorScript)).toEqual([
+            'echo legacy',
+            'echo another'
+        ]);
+    });
 
-        function installStore(task: Task): {
-            updateTask: ReturnType<typeof vi.fn>;
-            persisted: () => Task;
-        } {
-            let lastPersisted = { ...task };
-            const updateTask = vi.fn(
-                async (
-                    _id: string,
-                    update: (candidate: Task) => void | Promise<void>
-                ): Promise<Task> => {
-                    const persistedTask = { ...lastPersisted };
-                    await update(persistedTask);
-                    lastPersisted = persistedTask;
-                    return persistedTask;
-                }
-            );
-            Reflect.set(service, 'taskStore', { updateTask });
-            return { updateTask, persisted: () => lastPersisted };
-        }
+    it('uses the tool-free lane for modern agent jobs and defers exact busy errors only', async () => {
+        executeWorkerEvent
+            .mockRejectedValueOnce(new ExecutionBusyError())
+            .mockRejectedValueOnce(new Error('provider was busy failing'));
+        await tasks.addTask(task({ kind: 'agent', mode: 'on-failure' }));
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(executeWorkerEvent).toHaveBeenCalledOnce());
+        expect((await tasks.loadTasks())[0].failedCount).toBe(0);
+        await service.runOnce(later(120_000));
+        await vi.waitFor(() =>
+            expect(notifyTo).toHaveBeenCalledWith(
+                'discord',
+                expect.stringContaining('provider was busy failing')
+            )
+        );
+        expect(executeTask).not.toHaveBeenCalled();
+        expect((await tasks.loadTasks())[0].failedCount).toBe(1);
+    });
 
-        it('probeMonitorScript classifies unchanged, changed, and failed probes', async () => {
-            // ARRANGE
-            const runner = vi.fn().mockResolvedValue({ stdout: 'value=1\n' });
-            const hash = hashOf('value=1\n');
-
-            // ACT / ASSERT: first run has no baseline → changed
-            expect(await probeMonitorScript('cmd', undefined, runner)).toEqual({
-                status: 'changed',
-                hash,
-                output: 'value=1\n'
+    it('retains the receipt but does not alert when the owner cancels a running occurrence', async () => {
+        let complete!: (value: string) => void;
+        executeWorkerEvent.mockReturnValue(
+            new Promise<string>((resolve) => {
+                complete = resolve;
+            })
+        );
+        const pending = task({ kind: 'agent' });
+        await tasks.addTask(pending);
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(executeWorkerEvent).toHaveBeenCalledOnce());
+        await handleAttention(home, 'PATCH', '/v2/calendar/task-a', { enabled: false });
+        complete(ok);
+        await vi.waitFor(() => {
+            expect(
+                withAttentionStore(home, (store) => store.occurrence(occurrenceId(pending)))
+            ).toMatchObject({
+                state: 'settled',
+                projection: expect.stringContaining('"superseded":true')
             });
-            // Same output as baseline → unchanged
-            expect(await probeMonitorScript('cmd', hash, runner)).toEqual({
-                status: 'unchanged',
-                hash
-            });
-            // Script failure is never a change
-            runner.mockRejectedValue(new Error('command timed out'));
-            expect(await probeMonitorScript('cmd', hash, runner)).toEqual({
-                status: 'failed',
-                error: 'command timed out'
-            });
         });
+        expect(withAttentionStore(home, (store) => store.listInbox(later(60_000)))).toHaveLength(0);
+        expect(notifyTo).not.toHaveBeenCalled();
+    });
 
-        it('skips the agent turn entirely when the monitor output is unchanged', async () => {
-            // ARRANGE
-            const task = createTask({
-                monitorScript: 'echo hi',
-                lastMonitorHash: hashOf('hi\n')
-            });
-            const { updateTask, persisted } = installStore(task);
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockSupervisor.executeTask).not.toHaveBeenCalled();
-            expect(updateTask).toHaveBeenCalledOnce();
-            expect(persisted().failedCount).toBe(0);
-            expect(new Date(persisted().nextRun).getTime()).toBeGreaterThan(Date.now());
-        });
-
-        it('runs the agent with the change output and advances the baseline on success', async () => {
-            // ARRANGE: no baseline yet → first run is a change
-            const task = createTask({ monitorScript: 'echo hi' });
-            const { persisted } = installStore(task);
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockSupervisor.executeTask).toHaveBeenCalledOnce();
-            const prompt = vi.mocked(mockSupervisor.executeTask!).mock.calls[0][0];
-            expect(prompt).toContain('MONITOR CHANGE DETECTED');
-            expect(prompt).toContain('hi');
-            expect(persisted().lastMonitorHash).toBe(hashOf('hi\n'));
-        });
-
-        it('keeps the old baseline when the agent turn fails so the change retries', async () => {
-            // ARRANGE
-            const task = createTask({ monitorScript: 'echo hi' });
-            vi.mocked(mockSupervisor.executeTask!).mockRejectedValue(new Error('provider down'));
-            const { persisted } = installStore(task);
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(persisted().lastMonitorHash).toBeUndefined();
-            expect(persisted().failedCount).toBe(1);
-        });
-
-        it('treats a failing monitor script as a task failure without an agent turn', async () => {
-            // ARRANGE: exit 3 → exec rejects
-            const task = createTask({ monitorScript: 'exit 3' });
-            const { persisted } = installStore(task);
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockSupervisor.executeTask).not.toHaveBeenCalled();
-            expect(persisted().failedCount).toBe(1);
-        });
-
-        it('ignores the monitor gate for one-off ISO schedules', async () => {
-            // ARRANGE: a failing script must not block a one-off task
-            const task = createTask({
-                monitorScript: 'exit 3',
-                schedule: new Date(Date.now() - 1000).toISOString()
-            });
-            installStore(task);
-
-            // ACT
-            await runTask(service, task);
-
-            // ASSERT
-            expect(mockSupervisor.executeTask).toHaveBeenCalledOnce();
-            const prompt = vi.mocked(mockSupervisor.executeTask!).mock.calls[0][0];
-            expect(prompt).not.toContain('MONITOR CHANGE DETECTED');
-        });
+    it('rejects malformed or empty model output instead of treating it as success', () => {
+        expect(parseTaskOutcome(ok)).toMatchObject({ status: 'ok' });
+        expect(parseTaskOutcome('done')).toMatchObject({ status: 'error' });
+        expect(parseTaskOutcome(`preamble\n${ok}`)).toMatchObject({ status: 'error' });
+        expect(parseTaskOutcome('')).toMatchObject({ status: 'error' });
     });
 });

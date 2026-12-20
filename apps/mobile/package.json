@@ -1,0 +1,24 @@
+{
+    "name": "tars-mobile",
+    "private": true,
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "test": "node --test test/*.test.mjs",
+        "bundle": "react-native bundle --entry-file index.js --platform android --dev false --max-workers 2 --bundle-output dist/index.android.bundle --assets-dest dist"
+    },
+    "dependencies": {
+        "react": "19.2.3",
+        "react-native": "0.86.3"
+    },
+    "devDependencies": {
+        "@babel/core": "7.29.21",
+        "@babel/runtime": "7.29.20",
+        "@react-native-community/cli": "20.2.0",
+        "@react-native-community/cli-platform-android": "20.2.0",
+        "@react-native/babel-preset": "0.86.3",
+        "@react-native/metro-config": "0.86.3",
+        "@react-native/typescript-config": "0.86.3",
+        "@types/react": "19.2.18",
+        "typescript": "5.9.3"
+    }
+}

@@ -10,18 +10,19 @@ provides lifecycle and diagnostics around that process.
 
 ## Responsibilities
 
-- start configured channels and route inbound messages;
+- start the optional companion gateway and route configured channels;
 - serialize model work against the active session;
 - stream engine events back through the originating channel;
 - refresh system context after durable fact changes;
-- execute due tasks through the same supervised engine;
+- coordinate model jobs separately from clock-driven reminders;
 - coordinate the heartbeat, cron service, and optional dashboard;
 - report long-running work without unlocking an operation that is still active.
 
 ## Concurrency
 
-Tars uses one active agent and session. A supervisor lock prevents overlapping turns from writing
-inconsistent history. Scheduled work can be deferred while an interactive run is busy.
+The supervisor serializes access to an active model slot. Owner turns take priority over queued
+background work. The gateway also serializes companion turns, including direct commands. See the
+[execution model](/capabilities/agents) for private sessions, interruption and background limits.
 
 The heartbeat treats a run longer than ten minutes as diagnostically stale, but never clears its
 lock while the run is still executing.
@@ -29,5 +30,5 @@ lock while the run is still executing.
 ## Process modes
 
 Production startup requires `TARS_SUPERVISOR_MODE=true`; `tars start` sets it through PM2. The
-terminal chat sets a distinct chat mode and skips daemon-only heartbeat, cron, dashboard, and
-optionally Discord services so it does not duplicate a background supervisor.
+foreground terminal chat requires the daemon to be stopped. It does not run the gateway,
+heartbeat, cron or dashboard. Use `tars chat --no-discord` to skip Discord too.

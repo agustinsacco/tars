@@ -490,6 +490,7 @@ describe('TarsEngine', () => {
                     summarizerInputs.push(context.messages);
                     return (async function* () {
                         yield { type: 'text_delta', delta: 'summary' };
+                        yield { type: 'done', reason: 'stop' };
                     })();
                 }) as unknown as ModelSource['stream']
             };

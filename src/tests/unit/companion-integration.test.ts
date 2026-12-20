@@ -1,0 +1,135 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import {
+    GatewayServer,
+    createPairingInvite,
+    approvePairing,
+    revokeGatewayDevice
+} from '../../gateway/index.js';
+import { companionRoutes, companionTurn } from '../../companion/host.js';
+import { closeMemoryLedgers } from '../../memory/ledger.js';
+import { putAttentionItem } from '../../attention/attention-service.js';
+
+const disposers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+    for (const dispose of disposers.splice(0)) await dispose();
+});
+
+async function paired() {
+    const home = mkdtempSync(join(tmpdir(), 'companion-integration-'));
+    mkdirSync(join(home, 'data'));
+    const runCompanion = vi.fn(
+        async (
+            _text: string,
+            _signal: AbortSignal,
+            _private: boolean,
+            _instruction?: string,
+            _tools?: unknown
+        ) => 'Ready.'
+    );
+    const options = { home, model: 'local', supervisor: { runCompanion } };
+    const committed = vi.fn();
+    const gateway = new GatewayServer({
+        home,
+        port: 0,
+        run: companionTurn(options),
+        handle: companionRoutes(options),
+        onCommitted: committed
+    });
+    disposers.push(async () => {
+        await gateway.stop();
+        closeMemoryLedgers();
+        rmSync(home, { recursive: true, force: true });
+    });
+    const { port } = await gateway.start();
+    let token = '';
+    const api = async (
+        path: string,
+        body?: unknown,
+        method = body ? 'POST' : 'GET',
+        status?: number
+    ) => {
+        const response = await fetch(`http://127.0.0.1:${port}/v2/${path}`, {
+            method,
+            headers: {
+                ...(token && { authorization: `Bearer ${token}` }),
+                'content-type': 'application/json'
+            },
+            body: JSON.stringify(body)
+        });
+        const json = await response.json();
+        if (status) expect(response.status).toBe(status);
+        else expect(response.ok, JSON.stringify(json)).toBe(true);
+        return json;
+    };
+    const invite = createPairingInvite(home);
+    expect((await api('hello')).fingerprint).toEqual(invite.fingerprint);
+    const request = await api('pair/start', { name: 'Test phone', code: invite.code });
+    approvePairing(home, request.id);
+    const claim = await api('pair/claim', request);
+    token = claim.token;
+    const turn = async (text: string, isPrivate = false, id = randomUUID()) => {
+        await api('turns', { text, private: isPrivate, id });
+        let result;
+        await vi.waitFor(async () => {
+            result = await api(`turns/${id}`);
+            expect(result.state).toBe('done');
+        });
+        return result;
+    };
+    return { home, api, runCompanion, turn, committed, deviceId: claim.deviceId };
+}
+
+describe('companion over a paired HTTP session', () => {
+    it('persists a spoken reminder once, handles replay and denies a revoked phone', async () => {
+        const { home, deviceId, turn, api, runCompanion } = await paired();
+        const id = randomUUID();
+        for (let i = 0; i < 2; i++)
+            await turn('Remind me in 10 minutes to call the supplier.', false, id);
+        expect((await api('calendar')).tasks).toMatchObject([
+            { title: 'call the supplier', kind: 'reminder', enabled: true }
+        ]);
+        expect((await api('history')).messages).toHaveLength(2);
+        await turn('Remind me in 10 minutes to call the supplier.');
+        expect((await api('calendar')).tasks).toHaveLength(1);
+        expect(runCompanion).not.toHaveBeenCalled();
+        revokeGatewayDevice(home, deviceId);
+        await api('history', undefined, 'GET', 401);
+    });
+    it('keeps private requests out of history, automation, evidence and retrieval', async () => {
+        const { api, turn, runCompanion, committed } = await paired();
+        await turn('Remember that my favorite stone is jasper.');
+        await turn('Which stone do I like?');
+        expect(runCompanion.mock.calls[0][3]).toContain('jasper');
+        expect(runCompanion.mock.calls[0][4]).toEqual([]);
+        await turn('Remember that I prefer jade.', true);
+        expect(runCompanion.mock.calls[1][3]).not.toContain('jasper');
+        expect(committed).toHaveBeenCalledTimes(2);
+        expect(JSON.stringify(await api('history'))).not.toContain('jade');
+        expect((await api('memory')).memories).toHaveLength(1);
+        expect((await api('calendar')).tasks).toHaveLength(0);
+    });
+    it('links preferences and approval state to the owner stores, and masks invalid input', async () => {
+        const { api, home } = await paired();
+        expect(await api('settings', { quiet: true, tone: 'Off' }, 'PATCH')).toMatchObject({
+            quiet: true,
+            tone: 'Off',
+            model: 'local'
+        });
+        await api('settings', { model: 'unknown' }, 'PATCH', 400);
+        expect(await api('browser')).toMatchObject({ state: 'disabled' });
+        putAttentionItem(home, {
+            id: 'confirm',
+            title: 'Review',
+            detail: 'A new candidate',
+            requiresApproval: true,
+            at: new Date().toISOString()
+        });
+        expect((await api('inbox')).items[0].kind).toBe('approval');
+        await api('inbox/confirm', { action: 'decline' });
+        expect((await api('inbox')).items[0].state).toBe('declined');
+    });
+});

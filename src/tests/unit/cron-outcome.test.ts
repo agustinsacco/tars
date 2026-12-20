@@ -32,7 +32,9 @@ describe('parseTaskOutcome', () => {
         const outcome = parseTaskOutcome(response);
 
         // ASSERT
-        expect(outcome.status).toBe('warning');
+        // An unverifiable result must also trigger on-failure delivery. Never forward raw output.
+        expect(outcome.status).toBe('error');
+        expect(outcome.summary).not.toContain(response);
         expect(outcome.requiresAttention).toBe(true);
     });
 });

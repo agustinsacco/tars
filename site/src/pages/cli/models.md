@@ -1,13 +1,14 @@
 ---
 layout: ../../layouts/DocLayout.astro
 title: Models and Sign-in
-description: Sign in to any pi registry provider and pick a discovered model and thinking level.
+description: Choose an eligible provider, model and thinking level on the host.
 section: CLI
 ---
 
-Tars runs on the pi model registry, so every provider pi knows about is available: OpenAI Codex
-(ChatGPT subscriptions), Anthropic, OpenAI, Google, GitHub Copilot, OpenRouter, and many more, plus
-local and custom OpenAI-compatible endpoints.
+Tars uses the pi model registry and supports local and custom OpenAI-compatible endpoints.
+Available sign-in methods and models vary by provider. Neither a catalog listing nor an OAuth
+login guarantees plan eligibility, API access or permission for background work. Check the provider's
+terms and costs. The companion shows the host's configured model; change it locally.
 
 ## Pick a provider and model
 
@@ -35,8 +36,10 @@ Flags pre-answer prompts, which is handy over SSH or in scripts. With `--provide
 credentials for that provider are kept as they are (re-authenticate with `tars auth login`), so the
 command finishes without prompting once you are signed in.
 
+Set `MODEL_ID` to an available model for that account first.
+
 ```bash
-tars model --provider openai-codex --model gpt-5.6-luna --thinking medium
+tars model --provider openai-codex --model "$MODEL_ID" --thinking medium
 tars restart
 ```
 
@@ -46,7 +49,7 @@ before anything is written.
 ## Sign in separately
 
 ```bash
-tars auth login openai-codex        # OAuth (ChatGPT Plus/Pro)
+tars auth login openai-codex        # OAuth where eligible
 tars auth login anthropic --api-key # API key instead of OAuth for providers that offer both
 tars auth status
 tars auth logout openai-codex
@@ -62,7 +65,7 @@ from the environment.
 | JSON              | Environment         | Purpose                                           |
 | ----------------- | ------------------- | ------------------------------------------------- |
 | `piProvider`      | `PI_PROVIDER`       | Provider id, for example `openai-codex`           |
-| `piModel`         | `PI_MODEL`          | Model id, for example `gpt-5.6-luna`              |
+| `piModel`         | `PI_MODEL`          | Provider model ID                                 |
 | `piThinkingLevel` | `PI_THINKING_LEVEL` | Reasoning effort; ignored by non-reasoning models |
 | `piBaseUrl`       | `PI_BASE_URL`       | Local or custom OpenAI-compatible endpoint        |
 

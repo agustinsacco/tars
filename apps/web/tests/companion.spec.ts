@@ -1,0 +1,633 @@
+import { test, expect, type Page } from '@playwright/test';
+import { dayAt } from '../src/dates';
+import { wav } from '../src/wav';
+
+const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
+const host = { version: 2, host: 'Stark', fingerprint: 'ABCD-4567' };
+const session = { deviceId: 'phone', token: 'ephemeral.test', fingerprint: host.fingerprint };
+async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.addInitScript(
+        ({ mode, session }) => {
+            if (mode === 'mobile') {
+                const bridge: unknown[] = [];
+                Object.assign(window, {
+                    bridge,
+                    __TARS_MOBILE__: true,
+                    ReactNativeWebView: {
+                        postMessage: (v: string) => {
+                            bridge.push(JSON.parse(v));
+                        }
+                    }
+                });
+                for (const key of ['localStorage', 'sessionStorage']) {
+                    Object.defineProperty(window, key, {
+                        get: () => {
+                            bridge.push('unexpected storage');
+                            throw Error('disabled');
+                        }
+                    });
+                }
+            } else if (mode === 'web')
+                sessionStorage.setItem('tars.session', JSON.stringify(session));
+        },
+        { mode, session }
+    );
+    const inbox = {
+        items: [
+            {
+                id: 'inbox-a',
+                kind: 'approval',
+                state: 'pending',
+                title: 'Review draft',
+                detail: 'Approve only this draft.',
+                at: '2026-01-02T03:04:05Z'
+            }
+        ]
+    };
+    const settings = {
+        name: 'Tars',
+        tone: 'Dry',
+        detail: 'Short',
+        quiet: false,
+        zone: 'UTC',
+        model: 'Local',
+        models: ['Local', 'Online'],
+        connections: []
+    };
+    const devices = { devices: [{ id: 'other', name: 'Office browser' }] };
+    const memory = {
+        memories: [
+            {
+                id: 'one',
+                revision: 7,
+                source: 'Owner',
+                kind: 'fact',
+                value: 'Chocolate',
+                scope: 'personal'
+            }
+        ]
+    };
+    const browser = { state: 'stopped', title: '', url: '' };
+    const tasks: Record<string, unknown>[] = [];
+    const day = new Date().toISOString().slice(0, 10);
+    const calendar = {
+        tasks,
+        events: [] as Record<string, unknown>[],
+        sources: [] as Record<string, unknown>[],
+        from: day + 'T00:00:00Z',
+        to: dayAt(day, 30) + 'T00:00:00Z'
+    };
+    const speech = { reply: 'Received.', samples: 80000, chunks: [] as string[] };
+    const messages: Record<string, unknown>[] = [];
+    const writes: { path: string; body: Record<string, unknown>; method: string }[] = [];
+    let turn = { id: '', state: 'done', text: 'Received.' },
+        claims = 0;
+    await page.route('**/v2/**', async (route) => {
+        const request = route.request(),
+            method = request.method(),
+            path = new URL(request.url()).pathname.slice(4);
+        const auth = request.headers().authorization;
+        const json = (json: unknown) => route.fulfill({ json });
+        if (request.url().includes(session.token)) errors.push('Leaked bearer');
+        if (path === 'hello') return json(host);
+        if (path === 'pair/start') {
+            if (request.postDataJSON().code !== '12345678') errors.push('Invalid pairing code');
+            return json({ id: 'request-id', secret: 'only-in-body' });
+        }
+        if (path === 'pair/claim') return json(claims++ ? session : { pending: true });
+        if (mode === 'mobile' ? !!auth : auth !== `Bearer ${session.token}`)
+            errors.push(`Wrong auth: ${path}`);
+        if (path === 'voice/transcribe') {
+            const bytes = request.postDataBuffer()!;
+            if (
+                request.headers()['content-type'] !== 'audio/wav' ||
+                bytes.readUInt32LE(24) !== 16000 ||
+                bytes.readUInt16LE(22) !== 1 ||
+                bytes.readUInt16LE(34) !== 16 ||
+                bytes.readUInt32LE(40) !== bytes.length - 44 ||
+                bytes.length > 960044 ||
+                bytes.length < 6400
+            )
+                errors.push('Invalid WAV');
+            return json({ text: 'Voice question' });
+        }
+        if (path === 'voice/speak') {
+            speech.chunks.push(request.postDataJSON().text);
+            const samples = Float32Array.from(
+                { length: speech.samples },
+                (_, i) => Math.sin(i * 0.17) * 0.03
+            );
+            return route.fulfill({
+                contentType: 'audio/wav',
+                body: Buffer.from(await wav(samples, 16000).arrayBuffer())
+            });
+        }
+        if (method !== 'GET') {
+            const body = request.postDataJSON();
+            writes.push({ path, method, body });
+            if (path === 'turns') {
+                turn = {
+                    id: body.id,
+                    text: speech.reply,
+                    state: body.text === 'wait' ? 'running' : 'done'
+                };
+                if (!body.private)
+                    messages.push(
+                        {
+                            role: 'user',
+                            id: 'u' + body.id,
+                            text: body.text,
+                            at: new Date().toISOString()
+                        },
+                        {
+                            role: 'assistant',
+                            id: body.id,
+                            text: turn.text,
+                            at: new Date().toISOString()
+                        }
+                    );
+                return json({ id: body.id, state: 'queued' });
+            }
+            if (path.endsWith('/cancel')) turn.state = 'cancelled';
+            if (path === 'settings') Object.assign(settings, body);
+            if (path === 'calendar')
+                tasks.push({ ...body, id: 'new', enabled: true, nextRun: body.schedule });
+            if (path === 'calendar/new') Object.assign(tasks[0], body);
+            if (path === 'memory/one') Object.assign(memory.memories[0], body);
+            if (path === 'devices/other') devices.devices = [];
+            if (path === 'browser') {
+                browser.state = (
+                    {
+                        start: 'running',
+                        pause: 'paused',
+                        resume: 'running',
+                        stop: 'stopped'
+                    } as Record<string, string>
+                )[body.action];
+            }
+            if (path === 'inbox/inbox-a') inbox.items[0].state = 'approved';
+            return json({});
+        }
+        if (path.startsWith('turns/')) return json(turn);
+        if (path === 'memory/one') return json({ versions: [memory.memories[0]] });
+        return json(
+            (
+                {
+                    settings,
+                    devices,
+                    memory,
+                    browser,
+                    history: { messages },
+                    inbox,
+                    calendar
+                } as Record<string, unknown>
+            )[path]
+        );
+    });
+    await page.goto('/');
+    return { inbox, writes, errors, calendar, day, speech };
+}
+
+test('host approval, tab-only bearer, message, cancellation and private transcript isolation', async ({
+    page
+}) => {
+    const { writes, errors } = await boot(page, 'pair');
+    await expect(page.getByText(host.fingerprint)).toBeVisible();
+    await page.getByLabel('Pairing code').fill('1234-5678');
+    await page.getByText('Fingerprint matches').click();
+    await expect(page.getByText(/request-id/)).toBeVisible();
+    const field = page.getByLabel('Message Tars');
+    await field.fill('hello');
+    await field.press('Enter');
+    await expect(page.getByText('Received.')).toBeVisible();
+    await field.fill('wait');
+    await field.press('Enter');
+    await button(page, 'Cancel work').click();
+    await expect(page.getByText('Turn cancelled.')).toBeVisible();
+    await button(page, 'Privacy and scope').click();
+    await page.getByRole('switch').click();
+    await field.fill('keep private');
+    await field.press('Enter');
+    await expect(page.getByText('keep private')).toBeVisible();
+    await expect(page.getByText('hello')).toHaveCount(0);
+    expect(writes.at(-1)?.body.private).toBe(true);
+    expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(session.token);
+    await page.reload();
+    await expect(field).toBeVisible();
+    await expect(page.getByText('keep private')).toHaveCount(0);
+    expect(errors).toEqual([]);
+});
+
+test('web and phone navigation, revision-bound memory change, settings and device revocation', async ({
+    page
+}) => {
+    const { errors, writes } = await boot(page);
+    for (const width of [360, 720, 1080]) {
+        await page.setViewportSize({ width, height: 780 });
+        await expect(page.getByText('Tap to talk')).toBeVisible();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+    await page.getByText('Review & edit').click();
+    await page.getByText('Chocolate').click();
+    await page.getByLabel('New wording').fill('Vanilla');
+    await button(page, 'Save correction').click();
+    await expect(page.getByText('Vanilla')).toBeVisible();
+    expect(writes.at(-1)?.body).toEqual({ value: 'Vanilla', revision: 7 });
+    await button(page, 'Close').click();
+    await button(page, 'Settings').click();
+    await page.getByText('Dry humor', { exact: false }).click();
+    await page.getByLabel('Assistant name').fill('invalid!');
+    await expect(button(page, 'Save settings')).toBeDisabled();
+    await page.getByLabel('Assistant name').fill('Augie');
+    await button(page, 'Save settings').click();
+    await expect(page.getByText('Augie')).toBeVisible();
+    await page.getByText('Models & plans').click();
+    await expect(page.getByRole('dialog').getByText('Local')).toBeVisible();
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+    await expect(button(page, 'Save settings')).toHaveCount(0);
+    await button(page, 'Close').click();
+    await page.getByText('Stark & devices').click();
+    await page.getByText('Office browser').click();
+    await button(page, 'Revoke device').click();
+    await expect(page.getByText('Office browser')).toHaveCount(0);
+    expect(writes.at(-1)?.method).toBe('DELETE');
+    expect(errors).toEqual([]);
+});
+
+test('calendar reminder, pause, agent, stale review and browser handoff', async ({ page }) => {
+    const { writes, inbox, errors } = await boot(page);
+    await button(page, 'Calendar').click();
+    await button(page, 'Add event').click();
+    await page.getByLabel('Title', { exact: true }).fill('Call');
+    await page.locator('input[type=datetime-local]').fill('2036-01-02T09:30');
+    await button(page, 'Save schedule').click();
+    await page.getByRole('main').getByText('Call', { exact: true }).click();
+    expect(writes[0].body).toMatchObject({
+        title: 'Call',
+        kind: 'reminder',
+        mode: 'notify',
+        prompt: 'Call'
+    });
+    await button(page, 'Pause').click();
+    await expect(page.getByText(/Paused ·/)).toBeVisible();
+    await button(page, 'Add event').click();
+    await page.getByLabel('Title', { exact: true }).fill('Work');
+    await page.getByLabel('Kind').selectOption('agent');
+    await page.getByLabel('Agent instruction').fill('Review jobs');
+    await page.getByLabel('Repeat').selectOption('Daily');
+    await page.getByLabel('Delivery').selectOption('digest');
+    await button(page, 'Save schedule').click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(writes.at(-1)?.body).toMatchObject({
+        kind: 'agent',
+        mode: 'digest',
+        schedule: '30 9 * * *'
+    });
+    await page.getByRole('navigation').getByText('Inbox').click();
+    await page.getByRole('main').getByText('Review draft').click();
+    await button(page, 'Review & approve once').click();
+    inbox.items[0].detail = 'Changed';
+    await button(page, 'Confirm approval').click();
+    await expect(page.getByText(/This item changed/)).toBeVisible();
+    expect(writes.some((w) => w.path.includes('inbox'))).toBe(false);
+    await button(page, 'Close').click();
+    await page.getByRole('main').getByText('Review draft').click();
+    await button(page, 'Review & approve once').click();
+    await button(page, 'Confirm approval').click();
+    await expect(page.getByText(/approved ·/)).toBeVisible();
+    await button(page, 'Settings').click();
+    await page.getByText('Browser & computer').click();
+    await page.getByLabel('Permitted site').fill('https://example.invalid');
+    await button(page, 'Start browser').click();
+    await button(page, 'Pause for handoff').click();
+    await button(page, 'Resume').click();
+    await button(page, 'Stop browser session').click();
+    await expect(button(page, 'Start browser')).toBeVisible();
+    expect(errors).toEqual([]);
+});
+
+async function syntheticMic(page: Page) {
+    await page.addInitScript(() => {
+        const tracks: MediaStreamTrack[] = [];
+        Object.assign(window, { tracks });
+        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+            value: async () => {
+                const ctx = new AudioContext(),
+                    source = ctx.createOscillator(),
+                    output = ctx.createMediaStreamDestination();
+                source.connect(output);
+                source.start();
+                tracks.push(...output.stream.getTracks());
+                return output.stream;
+            }
+        });
+    });
+}
+
+test('mobile native auth, real worklet capture, editable dictation, speech and barge-in', async ({
+    page
+}) => {
+    await syntheticMic(page);
+    const { writes, errors } = await boot(page, 'mobile');
+    await button(page, 'Quick actions').click();
+    await page.getByText('Dictate a message').click();
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    await button(page, 'Finish speaking').last().click();
+    await expect(page.getByLabel('Message Tars')).toHaveValue('Voice question');
+    expect(writes).toEqual([]);
+    await page.getByLabel('Message Tars').fill('');
+    await button(page, 'Back to Talk').click();
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    await button(page, 'Finish speaking').last().click();
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+    expect(writes.at(-1)?.body.text).toBe('Voice question');
+    await button(page, 'End voice').click();
+    const bridge = await page.evaluate(() => (window as any).bridge);
+    await expect(page.locator('link[rel=manifest]')).toHaveCount(0);
+    expect(bridge).toContainEqual({ type: 'haptic' });
+    expect(bridge).not.toContain('unexpected storage');
+    expect(bridge.filter((e: any) => e.type === 'audio').map((e: any) => e.active)).toEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+        false
+    ]);
+    expect(
+        await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)
+    ).toBe(0);
+    expect(
+        await page.evaluate(() =>
+            ((window as any).tracks as MediaStreamTrack[]).map((t) => t.readyState)
+        )
+    ).toEqual(['ended', 'ended', 'ended']);
+    expect(errors).toEqual([]);
+});
+
+test('notifications are dismiss-only and a 401 forgets this tab', async ({ page }) => {
+    const { inbox, errors } = await boot(page);
+    inbox.items[0].kind = 'notice';
+    await page.reload();
+    await page.getByRole('main').getByText('Review draft').click();
+    await expect(button(page, 'Dismiss')).toBeVisible();
+    await expect(button(page, 'Review & approve once')).toHaveCount(0);
+    await button(page, 'Close').click();
+    await page.route('**/v2/devices', (r) =>
+        r.fulfill({ status: 401, json: { error: 'Revoked' } })
+    );
+    await button(page, 'Stark').click();
+    await expect(page.getByLabel('Pairing code')).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem('tars.session'))).toBeNull();
+    expect(errors).toEqual([]);
+});
+
+test('delayed microphone permission after end cannot re-open capture', async ({ page }) => {
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+            value: () =>
+                new Promise<MediaStream>((resolve) => {
+                    const stream = new MediaStream();
+                    Object.defineProperty(stream, 'getTracks', {
+                        value: () => [
+                            {
+                                stop: () => {
+                                    document.title = 'Released';
+                                }
+                            }
+                        ]
+                    });
+                    Object.assign(window, { permit: () => resolve(stream) });
+                })
+        });
+    });
+    const { errors, writes } = await boot(page);
+    await button(page, 'Start voice conversation').click();
+    await page.waitForFunction(() => !!(window as any).permit);
+    await button(page, 'End voice').click();
+    await page.evaluate(() => (window as any).permit());
+    await expect(page).toHaveTitle('Released');
+    await expect(page.getByText('Tap to talk')).toBeVisible();
+    expect(writes).toEqual([]);
+    expect(errors).toEqual([]);
+});
+
+test('a lost admission receipt is checked by turn ID, never resubmitted', async ({ page }) => {
+    const { errors } = await boot(page);
+    let admissions = 0,
+        id = '';
+    await page.route('**/v2/turns', (route) => {
+        admissions++;
+        id = route.request().postDataJSON().id;
+        return route.abort();
+    });
+    await page.route('**/v2/turns/*', (route) => {
+        expect(
+            route
+                .request()
+                .url()
+                .endsWith('/' + id)
+        ).toBe(true);
+        return route.fulfill({ json: { id, state: 'done', text: 'Recovered answer' } });
+    });
+    await page.getByLabel('Message Tars').fill('question');
+    await button(page, 'Send message').click();
+    await page.getByText(/Tap to reconnect/).click();
+    await expect(page.getByText('Recovered answer')).toBeVisible();
+    expect(admissions).toBe(1);
+    expect(errors).toEqual([]);
+});
+
+test('connected agenda mixes local runs and read-only events, without claiming complete coverage', async ({
+    page
+}) => {
+    const { day, calendar, writes, errors } = await boot(page);
+    calendar.tasks.push({
+        id: 'local',
+        kind: 'reminder',
+        title: 'Call',
+        enabled: true,
+        mode: 'notify',
+        nextRun: day + 'T10:00:00Z'
+    });
+    calendar.sources.push(
+        {
+            provider: 'google',
+            accountId: 'g',
+            name: 'Google Workspace',
+            operations: ['calendar'],
+            status: 'ready',
+            complete: false,
+            lastReadAt: day + 'T09:00:00Z'
+        },
+        {
+            provider: 'microsoft',
+            accountId: 'm',
+            name: 'Outlook',
+            operations: ['calendar'],
+            status: 'expired',
+            complete: false,
+            detail: 'Reconnect on the host.'
+        }
+    );
+    calendar.events.push(
+        {
+            provider: 'google',
+            accountId: 'g',
+            id: 'local',
+            title: 'Review',
+            start: day + 'T13:30:00+02:00',
+            end: day + 'T14:30:00+02:00',
+            allDay: false,
+            sourceTimeZone: 'Europe/Paris'
+        },
+        {
+            provider: 'google',
+            accountId: 'g',
+            id: 'day',
+            title: 'Holiday',
+            start: day,
+            end: dayAt(day, 1),
+            allDay: true
+        }
+    );
+    await page.reload();
+    await button(page, 'Calendar').click();
+    await expect(page.locator('.event h3')).toHaveText(['Holiday', 'Call', 'Review']);
+    await expect(page.getByText(/Incomplete results/)).toContainText(
+        'Google Workspace (partial), Outlook (expired)'
+    );
+    await page.getByText('Connected calendars · Read only').click();
+    await expect(page.getByText(/Last read/)).toContainText('09:00');
+    await expect(page.getByText('Reconnect on the host.')).toBeVisible();
+    await page.locator('.event').filter({ hasText: 'Review' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText(day + ' 11:30');
+    await expect(dialog).toContainText('Europe/Paris');
+    await expect(dialog).toContainText('Read only');
+    await expect(dialog.getByRole('button')).toHaveCount(1);
+    await button(page, 'Close').click();
+    await button(page, 'All tasks').click();
+    await expect(page.locator('.event h3')).toHaveText(['Call']);
+    await button(page, 'Agenda').click();
+    await button(page, 'Previous period').click();
+    await expect(page.getByText(/Outside the connected calendar window/)).toBeVisible();
+    expect(writes).toEqual([]);
+    expect(errors).toEqual([]);
+});
+
+test('native audio focus interruption releases capture, stops playback and fences subsequent chunks', async ({
+    page
+}) => {
+    await syntheticMic(page);
+    const { speech, errors } = await boot(page, 'mobile');
+    speech.reply = 'One sentence. '.repeat(48).trim();
+    speech.samples = 16000;
+    const interrupt = () => page.evaluate(() => window.dispatchEvent(new Event('tars:interrupt')));
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+    await interrupt();
+    await expect(page.getByText('Tap to talk')).toBeVisible();
+    await button(page, 'Settings').click();
+    await page.getByText('Voice & touch').click();
+    await page.getByText('Interrupt by speaking').click();
+    await page.getByText('Try the voice').click();
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
+    await button(page, 'Finish speaking').last().click();
+    await expect.poll(() => speech.chunks.length, { intervals: [50] }).toBe(2);
+    await expect(page.getByText('Mic off · Speaking')).toBeVisible();
+    await interrupt();
+    await expect(page.getByLabel('Message Tars')).toBeVisible();
+    await page.waitForTimeout(1100);
+    expect(speech.chunks).toHaveLength(2);
+    expect(speech.chunks.every((s) => s.length && s.length <= 240)).toBe(true);
+    const bridge = await page.evaluate(() => (window as any).bridge);
+    expect(bridge).not.toContain('unexpected storage');
+    expect(bridge.filter((e: any) => e.type === 'audio').map((e: any) => e.active)).toEqual([
+        true,
+        false,
+        true,
+        false,
+        true,
+        false,
+        true,
+        false
+    ]);
+    expect(errors).toEqual([]);
+});
+
+test('PWA manifest and prompt use local icons; updates, revocation and offline launch never replay private data', async ({
+    page,
+    context
+}) => {
+    const { errors } = await boot(page);
+    await expect(page.getByText('Tap to talk')).toBeVisible();
+    const client = await context.newCDPSession(page);
+    const manifest = await client.send('Page.getAppManifest');
+    expect(manifest.errors).toEqual([]);
+    expect(JSON.parse(manifest.data!)).toMatchObject({
+        id: '/',
+        start_url: '/',
+        scope: '/',
+        display: 'standalone'
+    });
+    const icons = await page.evaluate(async () => {
+        const manifest = await (await fetch('/manifest.webmanifest')).json();
+        return Promise.all(
+            manifest.icons.map(async (icon: { src: string; purpose?: string }) => {
+                const image = new Image();
+                image.src = icon.src;
+                await image.decode();
+                return [
+                    new URL(image.src).origin === location.origin,
+                    image.naturalWidth,
+                    image.naturalHeight,
+                    icon.purpose || 'any'
+                ];
+            })
+        );
+    });
+    expect(icons).toEqual([
+        [true, 192, 192, 'any'],
+        [true, 512, 512, 'any'],
+        [true, 512, 512, 'maskable']
+    ]);
+    const registration = await page.evaluate(async () => {
+        const registration = await navigator.serviceWorker.ready;
+        return [registration.updateViaCache, registration.active?.scriptURL];
+    });
+    expect(registration).toEqual(['none', new URL('/sw.js', page.url()).href]);
+    await page.reload();
+    await expect(page.getByText('Tap to talk')).toBeVisible();
+    expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+    await page.evaluate(() => {
+        const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
+            prompt: async () => {
+                document.title = 'Install requested';
+            }
+        });
+        window.dispatchEvent(offer);
+    });
+    await button(page, 'Settings').click();
+    await button(page, 'Install Tars').click();
+    await expect(page).toHaveTitle('Install requested');
+    await expect(button(page, 'Install Tars')).toHaveCount(0);
+    await page.route('**/v2/devices', (route) =>
+        route.fulfill({ status: 401, json: { error: 'Revoked' } })
+    );
+    await button(page, 'Stark').click();
+    await expect(page.getByLabel('Pairing code')).toBeVisible();
+    expect(await page.evaluate(() => sessionStorage.getItem('tars.session'))).toBeNull();
+    expect(await page.evaluate(() => caches.keys())).toEqual([]);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.getByText('Tars is offline')).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('Stark');
+    expect(errors).toEqual([]);
+});

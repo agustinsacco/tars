@@ -17,7 +17,7 @@ const ManageTaskInputSchema = z
         mode: z
             .enum(['notify', 'silent', 'on-failure', 'on-change', 'action-required', 'digest'])
             .optional(),
-        monitorScript: z.string().min(1).max(4_000).optional(),
+        kind: z.enum(['reminder', 'agent']).optional(),
         enabledOnly: z.boolean().default(false)
     })
     .strict()
@@ -51,6 +51,27 @@ function getErrorMessage(error: unknown): string {
 
 function isReminderIntent(text: string): boolean {
     return /\b(remind|notify|alert|tell me|send (?:me|a).*message|discord)\b/i.test(text);
+}
+
+function nextRunFor(schedule: string, kind?: Task['kind'], zone?: string): string {
+    const value = schedule.trim();
+    const date = new Date(value);
+    if (kind && z.string().datetime({ offset: true }).safeParse(value).success) {
+        if (date <= new Date()) throw new Error('Choose a future reminder time.');
+        return date.toISOString();
+    }
+    if (!kind || /^@[a-z]+$/.test(value) || [5, 6].includes(value.split(/\s+/).length)) {
+        try {
+            const next = CronExpressionParser.parse(value, { tz: zone }).next().toISOString();
+            if (next) return next;
+        } catch {
+            if (!kind && value.includes('-') && Number.isFinite(date.getTime()))
+                return date.toISOString();
+        }
+    }
+    throw new Error(
+        'Schedule must be a valid cron expression or an ISO timestamp with a time zone.'
+    );
 }
 
 const store = new TaskStore();
@@ -119,10 +140,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                             description:
                                 'Required for create. notify always delivers; on-failure only reports failures; on-change reports changed outcomes; action-required reports only actionable outcomes; digest batches routine reports; silent never delivers.'
                         },
-                        monitorScript: {
+                        kind: {
                             type: 'string',
+                            enum: ['reminder', 'agent'],
                             description:
-                                'Optional pre-check shell command for create/modify. It runs before each scheduled agent turn; when its output is unchanged from the previous run the agent turn is skipped entirely (no tokens spent). Use for cheap change detection, e.g. `curl -s https://example.com/status`.'
+                                'Use reminder to deliver the prompt directly without a model, or agent for a tool-free scheduled analysis. Omission keeps the existing agent-task behavior.'
                         },
                         enabledOnly: {
                             type: 'boolean',
@@ -148,7 +170,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             throw new Error(`Unknown tool: ${name}`);
         }
 
-        const { action, id, title, prompt, schedule, enabled, mode, monitorScript, enabledOnly } =
+        const { action, id, title, prompt, schedule, enabled, mode, kind, enabledOnly } =
             ManageTaskInputSchema.parse(args);
 
         switch (action) {
@@ -157,26 +179,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     throw new Error('title, prompt, and schedule are required for create action.');
                 }
 
-                // Calculate next run
-                let nextRun: string;
-                try {
-                    const next = CronExpressionParser.parse(schedule).next();
-                    const iso = next.toISOString();
-                    if (!iso) {
-                        throw new Error('Could not calculate next run time from cron expression.');
-                    }
-                    nextRun = iso;
-                } catch {
-                    // If it's not a valid cron, try parsing as ISO date
-                    const date = new Date(schedule);
-                    if (!isNaN(date.getTime()) && schedule.includes('-')) {
-                        nextRun = date.toISOString();
-                    } else {
-                        throw new Error(
-                            `Invalid schedule: "${schedule}". Must be a valid cron expression or ISO date string (e.g., "YYYY-MM-DDTHH:mm:ssZ").`
-                        );
-                    }
-                }
+                const nextRun = nextRunFor(schedule, kind);
 
                 const task: Task = {
                     id: uuidv4(),
@@ -188,7 +191,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     mode: mode ?? 'silent',
                     source: 'user',
                     failedCount: 0,
-                    ...(monitorScript ? { monitorScript } : {}),
+                    ...(kind ? { kind } : {}),
                     createdAt: new Date().toISOString(),
                     updatedAt: new Date().toISOString()
                 };
@@ -206,7 +209,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
             case 'list': {
                 const tasks = await store.loadTasks();
-                const filtered = enabledOnly ? tasks.filter((t) => t.enabled) : tasks;
+                const filtered = enabledOnly
+                    ? tasks.filter((t) => t.enabled && !t.monitorScript)
+                    : tasks;
 
                 if (filtered.length === 0) {
                     return { content: [{ type: 'text', text: 'No tasks found.' }] };
@@ -214,7 +219,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
                 const text = filtered
                     .map((t) => {
-                        const status = t.enabled ? 'ON' : 'OFF';
+                        const status = t.monitorScript ? 'PAUSED' : t.enabled ? 'ON' : 'OFF';
                         let info = `- [${status}] **${t.title}** (\`${t.id}\`)\n  Schedule: \`${t.schedule}\`\n  Next run: ${t.nextRun}\n  Delivery: ${t.mode}`;
                         if (t.failedCount > 0) {
                             info += `\n  ⚠️ Failures: ${t.failedCount}`;
@@ -222,9 +227,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                         if (t.lastRun) {
                             info += `\n  Last run: ${t.lastRun}`;
                         }
-                        if (t.monitorScript) {
-                            info += `\n  Monitor gate: \`${t.monitorScript}\``;
-                        }
+                        if (t.monitorScript)
+                            info +=
+                                '\n  Legacy monitor script paused; replace or delete this task.';
                         return info;
                     })
                     .join('\n\n');
@@ -276,27 +281,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 if (title) updates.title = title;
                 if (prompt) updates.prompt = prompt;
                 if (mode) updates.mode = mode;
-                if (monitorScript) {
-                    updates.monitorScript = monitorScript;
-                    // A new monitor baseline starts from the next run.
-                    updates.lastMonitorHash = undefined;
-                }
-                if (schedule) {
-                    updates.schedule = schedule;
-                    try {
-                        const next = CronExpressionParser.parse(schedule).next();
-                        const iso = next.toISOString();
-                        if (!iso) throw new Error('Could not calculate the next run time.');
-                        updates.nextRun = iso;
-                    } catch {
-                        const date = new Date(schedule);
-                        if (!isNaN(date.getTime()) && schedule.includes('-')) {
-                            updates.nextRun = date.toISOString();
-                        } else {
-                            throw new Error(`Invalid schedule: ${schedule}`);
-                        }
-                    }
-                }
+                if (kind) updates.kind = kind;
+                if (schedule) updates.schedule = schedule;
+                if (schedule || kind)
+                    updates.nextRun = nextRunFor(
+                        schedule ?? existing.schedule,
+                        kind ?? existing.kind,
+                        existing.zone
+                    );
 
                 const task = await store.updateTask(id, updates);
                 return {

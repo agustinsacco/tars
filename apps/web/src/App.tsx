@@ -1,0 +1,473 @@
+import { useEffect, useState } from 'react';
+import { mobile, useConnection, useSnapshot, type Item } from './api';
+import { Brand, Icon, IconButton, Loading, Row, Sheet, Tile } from './ui';
+import {
+    Browser,
+    Devices,
+    Preferences,
+    SettingsView,
+    Sound,
+    sections,
+    type Section
+} from './Settings';
+import { Calendar } from './Calendar';
+import { localZone, wallTime } from './dates';
+import { Inbox, Memories, Review, isOpen } from './Review';
+import { Talk } from './Talk';
+import { useConversation } from './conversation';
+import type { AudioPrefs, Mode } from './voice';
+
+const tabs = { talk: 'Talk', plan: 'Calendar', inbox: 'Inbox', settings: 'Settings' };
+type Tab = keyof typeof tabs;
+function preferences(): AudioPrefs {
+    if (mobile) return { speed: '1.0×', haptic: true, barge: true };
+    try {
+        const data = JSON.parse(localStorage.getItem('tars.audio') || '{}');
+        return {
+            speed: ['0.9×', '1.0×', '1.15×'].includes(data.speed) ? data.speed : '1.0×',
+            haptic: data.haptic !== false,
+            barge: data.barge !== false
+        };
+    } catch {
+        return { speed: '1.0×', haptic: true, barge: true };
+    }
+}
+export function App({ reconnect }: { reconnect: () => void }) {
+    const { online, host } = useConnection();
+    const settings = useSnapshot('settings', 60000),
+        inbox = useSnapshot('inbox', 15000),
+        calendar = useSnapshot('calendar', 30000);
+    const [prefs, setPrefs] = useState(preferences),
+        [tab, setTab] = useState<Tab>('talk'),
+        [day, setDay] = useState<string>();
+    const [privateMode, setPrivate] = useState(false),
+        [showChat, setShowChat] = useState(false),
+        [panel, setPanel] = useState<Section | Item>();
+    const chat = useConversation(privateMode, prefs, () => setShowChat(true));
+    const name = settings.data?.name || 'Tars',
+        zone = settings.data?.zone || localZone;
+    const items = inbox.data?.items.filter(isOpen),
+        first = items?.[0];
+    const next = [
+        ...(calendar.data?.tasks || [])
+            .filter((task) => task.enabled)
+            .map((task) => ({ title: task.title, time: Date.parse(task.nextRun) })),
+        ...(calendar.data?.events || [])
+            .filter((event) => !event.allDay)
+            .map((event) => ({ title: event.title, time: Date.parse(event.start) }))
+    ]
+        .filter((entry) => entry.time >= Date.now())
+        .sort((a, b) => a.time - b.time)[0];
+    const nextTime = next && wallTime(new Date(next.time), zone);
+    const summary = first
+        ? `${items!.length} ${items!.length === 1 ? 'item needs' : 'items need'} your attention.`
+        : next
+          ? `Up next: ${next.title}.`
+          : `I’m ${name}. What’s on your mind?`;
+    const close = () => setPanel(undefined);
+    function open(section: Section | Item) {
+        chat.stopMedia();
+        setPanel(section);
+    }
+    function go(target: Tab, date?: string) {
+        chat.stopMedia();
+        close();
+        setDay(date);
+        setTab(target);
+    }
+    function begin(mode: Mode, file?: File) {
+        go('talk');
+        void chat.voice.begin(mode, file);
+    }
+    function changePrefs(value: AudioPrefs) {
+        setPrefs(value);
+        if (mobile) return;
+        try {
+            localStorage.setItem('tars.audio', JSON.stringify(value));
+        } catch {
+            /* Memory only when persistence is blocked. */
+        }
+    }
+    useEffect(() => {
+        function keys(e: KeyboardEvent) {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                e.preventDefault();
+                open('commands');
+            }
+            if (e.key === 'Escape' && !panel) {
+                if (chat.stage) chat.stopMedia();
+                else setShowChat(false);
+            }
+        }
+        window.addEventListener('keydown', keys);
+        return () => window.removeEventListener('keydown', keys);
+    });
+    const navigation = (
+        <nav className="nav" aria-label="Main">
+            {(Object.keys(tabs) as Tab[]).map((t) => (
+                <button
+                    key={t}
+                    className={tab === t ? 'on' : ''}
+                    aria-current={tab === t ? 'page' : undefined}
+                    onClick={() => go(t)}
+                >
+                    <Icon name={t} />
+                    {tabs[t]}
+                    {t === 'inbox' && !!items?.length && (
+                        <span className="badge">{items.length}</span>
+                    )}
+                </button>
+            ))}
+        </nav>
+    );
+    const peek =
+        first || next ? (
+            <button
+                className="card peek"
+                onClick={() => (first ? open(first) : go('plan', nextTime?.slice(0, 10)))}
+            >
+                <Tile name={first ? 'inbox' : 'plan'} signal />
+                <span className="grow truncate">
+                    <span className="eyebrow">
+                        {first
+                            ? first.kind === 'approval'
+                                ? 'Needs your OK'
+                                : 'Inbox'
+                            : `Up next · ${nextTime?.replace('T', ' ')}`}
+                    </span>
+                    <h3 className="truncate">{first?.title || next?.title}</h3>
+                </span>
+                <Icon name="go" />
+            </button>
+        ) : null;
+    function content(section: Section) {
+        switch (section) {
+            case 'actions':
+                return (
+                    <div className="cell">
+                        <Row
+                            icon="talk"
+                            title="Conversation"
+                            detail={privateMode ? 'Private transcript' : 'Review messages'}
+                            onClick={() => {
+                                close();
+                                setShowChat(true);
+                            }}
+                        />
+                        <Row
+                            icon="mic"
+                            title="Dictate a message"
+                            detail="Review before sending"
+                            disabled={!online || !!chat.id}
+                            onClick={() => begin('dictation')}
+                        />
+                        <Row
+                            icon="plan"
+                            title="Calendar"
+                            detail="Add a reminder or routine"
+                            onClick={() => go('plan')}
+                        />
+                        <Row
+                            icon="memory"
+                            title="Memory"
+                            detail="Review & edit"
+                            onClick={() => open('memory')}
+                        />
+                        <Row
+                            icon="shield"
+                            title={sections.privacy}
+                            detail={privateMode ? 'Private' : 'Personal'}
+                            onClick={() => open('privacy')}
+                        />
+                    </div>
+                );
+            case 'commands':
+                return (
+                    <div className="cell">
+                        {(Object.keys(tabs) as Tab[]).map((t) => (
+                            <Row key={t} icon={t} title={tabs[t]} onClick={() => go(t)} />
+                        ))}
+                        {(['memory', 'host', 'browser', 'privacy', 'sound', 'models'] as const).map(
+                            (k) => (
+                                <Row
+                                    key={k}
+                                    icon="go"
+                                    title={sections[k]}
+                                    onClick={() => open(k)}
+                                />
+                            )
+                        )}
+                    </div>
+                );
+            case 'pair':
+                return (
+                    <>
+                        <p>
+                            Open the private address on your new device. Use a fresh single-use
+                            invite from your host.
+                        </p>
+                        <div className="tui">$ tars pair</div>
+                        <div className="card tint stack">
+                            <b>{host.host}</b>
+                            <span className="mono">{location.host}</span>
+                            <span className="mono">{host.fingerprint}</span>
+                        </div>
+                        <p>
+                            Compare the fingerprint and approve only the matching request in the
+                            terminal.
+                        </p>
+                        <button className="solid" onClick={() => open('host')}>
+                            Review paired devices
+                        </button>
+                    </>
+                );
+            case 'sound':
+                return <Sound prefs={prefs} change={changePrefs} begin={begin} busy={!!chat.id} />;
+            case 'memory':
+                return <Memories />;
+            case 'browser':
+                return <Browser />;
+            case 'host':
+                return <Devices pair={() => open('pair')} />;
+            case 'privacy':
+                return (
+                    <>
+                        <div className="cell">
+                            <Row
+                                icon="moon"
+                                title="Private conversation"
+                                detail="Private turns · No saved transcript here"
+                                checked={privateMode}
+                                disabled={!!chat.id}
+                                onClick={() => {
+                                    chat.switchScope();
+                                    setPrivate(!privateMode);
+                                    setShowChat(false);
+                                    go('talk');
+                                }}
+                            />
+                        </div>
+                        <p>
+                            Switching clears this draft and any private messages on this device.
+                            Provider retention policies are separate.
+                        </p>
+                        {chat.id && (
+                            <p>Wait for this turn to finish or cancel it before switching.</p>
+                        )}
+                    </>
+                );
+            case 'activity':
+                return (
+                    <>
+                        <div className="eyebrow">Current turn</div>
+                        <pre className="tui">
+                            {chat.id
+                                ? `${chat.id}\n${chat.state}`
+                                : 'No active turn on this device.'}
+                        </pre>
+                        <div className="cell">
+                            <Row
+                                icon="talk"
+                                title="Conversation"
+                                detail="Review the transcript"
+                                onClick={() => {
+                                    go('talk');
+                                    setShowChat(true);
+                                }}
+                            />
+                            <Row
+                                icon="inbox"
+                                title="Inbox"
+                                detail="Review decisions"
+                                onClick={() => go('inbox')}
+                            />
+                        </div>
+                        <Loading query={inbox} />
+                        {inbox.data?.items.map((i) => (
+                            <details key={i.id}>
+                                <summary>
+                                    {i.title} · {i.state}
+                                </summary>
+                                <pre className="tui">
+                                    {i.at}
+                                    {'\n'}
+                                    {i.detail}
+                                </pre>
+                            </details>
+                        ))}
+                    </>
+                );
+            default:
+                return (
+                    <>
+                        <Loading query={settings} />
+                        {settings.data && (
+                            <Preferences settings={settings.data} section={section} close={close} />
+                        )}
+                    </>
+                );
+        }
+    }
+    return (
+        <div className="device">
+            <aside className="sidebar">
+                <Brand />
+                {navigation}
+                <Row
+                    icon="memory"
+                    title="Memory"
+                    detail="Review & edit"
+                    onClick={() => open('memory')}
+                />
+                <Row
+                    icon="browser"
+                    title="Browser"
+                    detail="Owner handoff"
+                    onClick={() => open('browser')}
+                />
+                <Row
+                    icon="terminal"
+                    title="Activity"
+                    detail="Host records"
+                    onClick={() => open('activity')}
+                />
+                <div className="grow" />
+                <button className="soft" onClick={() => open('pair')}>
+                    Pair a device
+                </button>
+            </aside>
+            <main className="screen">
+                <header className="between appbar">
+                    {showChat && tab === 'talk' && !chat.stage ? (
+                        <IconButton
+                            name="back"
+                            label="Back to Talk"
+                            onClick={() => setShowChat(false)}
+                        />
+                    ) : (
+                        <>
+                            <div className="phone">
+                                <Brand />
+                            </div>
+                            <b className="desktop">Workspace</b>
+                        </>
+                    )}
+                    <div className="flex">
+                        <button className="pill" onClick={() => open('host')}>
+                            <i className={`dot ${online ? '' : 'off'}`} />
+                            <span className="truncate">{online ? host.host : 'Offline'}</span>
+                        </button>
+                        <IconButton
+                            name={privateMode ? 'moon' : 'shield'}
+                            label="Privacy and scope"
+                            className={privateMode ? 'signal' : ''}
+                            onClick={() => open('privacy')}
+                        />
+                    </div>
+                </header>
+                {!online && (
+                    <button className="notice" onClick={reconnect}>
+                        Offline · Drafts stay here. Tap to reconnect.
+                    </button>
+                )}
+                {privateMode && tab === 'talk' && (
+                    <button className="notice" onClick={() => open('privacy')}>
+                        Private conversation · Tap to exit
+                    </button>
+                )}
+                {tab === 'talk' ? (
+                    <Talk
+                        chat={chat}
+                        showChat={showChat}
+                        name={name}
+                        privateMode={privateMode}
+                        actions={() => open('actions')}
+                        sound={() => open('sound')}
+                        summary={summary}
+                        peek={peek}
+                    />
+                ) : tab === 'plan' ? (
+                    <Calendar zone={zone} initialDay={day} pulse={() => open('pulse')} />
+                ) : tab === 'inbox' ? (
+                    <Inbox
+                        review={open}
+                        pulse={() => open('pulse')}
+                        activity={() => open('activity')}
+                    />
+                ) : (
+                    <SettingsView open={open} privateMode={privateMode} />
+                )}
+                {!chat.stage && <div className="phone">{navigation}</div>}
+            </main>
+            <aside className="aside stack">
+                <div className="eyebrow">Attention</div>
+                <h2>{items ? `${items.length} to review` : 'Inbox'}</h2>
+                <Loading query={inbox} />
+                {items?.slice(0, 2).map((item) => (
+                    <Row
+                        key={item.id}
+                        icon="inbox"
+                        title={item.title}
+                        detail={item.state}
+                        signal
+                        onClick={() => open(item)}
+                    />
+                ))}
+                <div className="eyebrow label">Run status</div>
+                {chat.id && (
+                    <Row
+                        icon="pulse"
+                        title="Conversation"
+                        detail={chat.state || ''}
+                        signal
+                        onClick={() => {
+                            go('talk');
+                            setShowChat(true);
+                        }}
+                    />
+                )}
+                <Loading query={calendar} />
+                {calendar.data && (
+                    <Row
+                        icon="clock"
+                        title={next?.title || 'Calendar'}
+                        detail={nextTime?.replace('T', ' · ') || 'No upcoming times reported'}
+                        onClick={() => go('plan', nextTime?.slice(0, 10))}
+                    />
+                )}
+                <div className="eyebrow label">Your assistant</div>
+                <Row
+                    icon="star"
+                    title="Conversation model"
+                    detail={settings.data?.model}
+                    onClick={() => open('models')}
+                />
+                <Row
+                    icon="link"
+                    title="Connections"
+                    detail="Account status"
+                    onClick={() => open('accounts')}
+                />
+                <Row
+                    icon="host"
+                    title="Host health"
+                    detail={online ? host.host : 'Offline'}
+                    onClick={() => open('host')}
+                />
+            </aside>
+            {panel && (
+                <Sheet
+                    key={typeof panel === 'string' ? panel : panel.id}
+                    close={close}
+                    title={typeof panel === 'string' ? sections[panel] : panel.title}
+                >
+                    {typeof panel === 'string' ? (
+                        content(panel)
+                    ) : (
+                        <Review item={panel} close={close} />
+                    )}
+                </Sheet>
+            )}
+        </div>
+    );
+}

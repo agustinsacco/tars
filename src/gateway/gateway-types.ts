@@ -1,0 +1,54 @@
+/**
+ * Runs one owner turn and resolves with the assistant's final reply text.
+ *
+ * - `signal` aborts on cancel, device revocation, timeout or shutdown. The implementation must
+ *   stop model streaming, tools and other work when it fires; the gateway never starts the next
+ *   turn until this promise settles. A result that arrives after abort is discarded.
+ * - `isPrivate` turns must not read or write shared conversation history, durable memory or any
+ *   other persistent store, and must not be logged with their text.
+ * - Rejecting marks the turn failed with a generic notice; the error goes to `log`, not clients.
+ */
+export type GatewayRun = (
+    text: string,
+    signal: AbortSignal,
+    isPrivate: boolean,
+    effect?: { turnId: string; committed: () => void }
+) => Promise<string>;
+
+/** Request metadata for {@link GatewayHandle}. The gateway has already authenticated the device. */
+export interface GatewayRequestContext {
+    deviceId: string;
+    /** Aborts when the client disconnects, the device is revoked or the gateway stops. */
+    signal: AbortSignal;
+}
+
+/**
+ * Serves every authenticated `/v2` endpoint the gateway does not own itself (settings, memory,
+ * calendar, inbox, voice, browser, …).
+ *
+ * - `method` is upper case. `path` is the raw (still percent-encoded) pathname, starting with `/v2`, without the
+ *   query string.
+ * - `body` is `undefined` when the request has no body, the parsed JSON value for
+ *   `application/json`, or a `Buffer` with the raw bytes for `audio/wav`.
+ * - Resolve with a JSON-serializable value for a 200 JSON response, a `Buffer` for a 200
+ *   `audio/wav` response, or `undefined` when no such endpoint exists (404).
+ * - Throw {@link GatewayError} for a specific status, or a plain `Error` for an invalid request
+ *   (400 with its message). Anything else becomes a generic 500.
+ */
+export type GatewayHandle = (
+    method: string,
+    path: string,
+    body: unknown,
+    context: GatewayRequestContext
+) => Promise<unknown>;
+
+/** An error whose message is safe to show to the client, with its HTTP status. */
+export class GatewayError extends Error {
+    constructor(
+        readonly status: number,
+        message: string
+    ) {
+        super(message);
+        this.name = 'GatewayError';
+    }
+}

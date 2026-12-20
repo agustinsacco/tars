@@ -11,6 +11,8 @@ export const TaskSchema = z.object({
     title: z.string().min(1),
     prompt: z.string().min(1),
     schedule: z.string().min(1),
+    kind: z.enum(['reminder', 'agent']).optional(),
+    zone: z.string().min(1).optional(),
     nextRun: z.string().datetime(),
     lastRun: z.string().datetime().optional(),
     enabled: z.boolean(),
@@ -217,6 +219,9 @@ export class TaskStore {
         return this.mutate((tasks) => {
             const index = tasks.findIndex((task) => task.id === id);
             if (index === -1) return null;
+            if (updates.enabled && tasks[index].monitorScript) {
+                throw new Error('Legacy monitor scripts are paused; replace or delete this task.');
+            }
 
             const updatedTask = TaskSchema.parse({
                 ...tasks[index],

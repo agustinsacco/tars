@@ -12,6 +12,8 @@ interface HeaderProps {
 
 const NAV_LINKS = [
     { label: 'Docs', href: '/getting-started/what-is-tars' },
+    { label: 'Pairing', href: '/getting-started/companion' },
+    { label: 'Voice', href: '/getting-started/voice' },
     { label: 'Capabilities', href: '/capabilities/memory' },
     { label: 'Architecture', href: '/architecture/supervisor' },
     { label: 'Guides', href: '/use-cases/personal-assistant' }
@@ -82,7 +84,7 @@ export function Header({ showMenuButton = true }: HeaderProps): ReactElement {
                     </nav>
 
                     <div className="flex items-center gap-2 md:gap-3">
-                        <div className="w-auto md:w-56">
+                        <div className="w-auto md:w-64">
                             <SearchTrigger />
                         </div>
                         <a

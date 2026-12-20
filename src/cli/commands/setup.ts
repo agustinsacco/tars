@@ -101,9 +101,19 @@ async function setupWithLease(tarsHome: string): Promise<void> {
         (typeof existingDiscord.token === 'string' ? existingDiscord.token : '') ||
         secrets.DISCORD_TOKEN ||
         '';
-    let skipDiscord = false;
+    const { enableDiscord } = await inquirer.prompt<{ enableDiscord: boolean }>([
+        {
+            type: 'confirm',
+            name: 'enableDiscord',
+            message: 'Enable Discord in addition to the phone and web companion?',
+            default:
+                existingDiscord.enabled === true ||
+                (existingDiscord.enabled !== false && Boolean(discordToken))
+        }
+    ]);
+    let skipDiscord = !enableDiscord;
 
-    if (discordToken) {
+    if (enableDiscord && discordToken) {
         console.log(chalk.green('  ✓ Discord token already configured.'));
         const { reAuthDiscord } = await inquirer.prompt([
             {
@@ -149,22 +159,27 @@ async function setupWithLease(tarsHome: string): Promise<void> {
         }
     }
 
-    secretsManager.set('DISCORD_TOKEN', discordToken);
-    process.env.DISCORD_TOKEN = discordToken;
+    if (discordToken) {
+        secretsManager.set('DISCORD_TOKEN', discordToken);
+        process.env.DISCORD_TOKEN = discordToken;
+    }
 
     const configuredOwnerId =
         existingConfig.discordOwnerId ||
         (typeof existingDiscord.ownerId === 'string' ? existingDiscord.ownerId : '');
-    const { discordOwnerId } = await inquirer.prompt<{ discordOwnerId: string }>([
-        {
-            type: 'input',
-            name: 'discordOwnerId',
-            message: 'Discord owner user ID (enable Developer Mode, then Copy User ID):',
-            default: configuredOwnerId,
-            validate: (input: string) =>
-                /^\d{17,20}$/.test(input.trim()) || 'Enter a valid 17-20 digit Discord user ID'
-        }
-    ]);
+    const { discordOwnerId } = !enableDiscord
+        ? { discordOwnerId: configuredOwnerId }
+        : await inquirer.prompt<{ discordOwnerId: string }>([
+              {
+                  type: 'input',
+                  name: 'discordOwnerId',
+                  message: 'Discord owner user ID (enable Developer Mode, then Copy User ID):',
+                  default: configuredOwnerId,
+                  validate: (input: string) =>
+                      /^\d{17,20}$/.test(input.trim()) ||
+                      'Enter a valid 17-20 digit Discord user ID'
+              }
+          ]);
 
     // ══════════════════════════════════════════════════════════
     // ── Step 3: Identity ──────────────────────────────────────
@@ -333,7 +348,7 @@ async function setupWithLease(tarsHome: string): Promise<void> {
     const configData = {
         ...preservedConfig,
         assistantName: identityConfig.assistantName,
-        discordOwnerId: discordOwnerId.trim(),
+        discordOwnerId: discordOwnerId.trim() || null,
         ...modelSelection,
         heartbeatIntervalSec: intervalSec,
         inferenceBackend: 'tars',
@@ -341,8 +356,8 @@ async function setupWithLease(tarsHome: string): Promise<void> {
             ...(existingConfig.channels ?? {}),
             discord: {
                 ...preservedDiscord,
-                enabled: true,
-                ownerId: discordOwnerId.trim()
+                enabled: enableDiscord,
+                ownerId: discordOwnerId.trim() || undefined
             }
         },
         primaryChannel: existingConfig.primaryChannel ?? 'discord'
@@ -384,7 +399,8 @@ async function setupWithLease(tarsHome: string): Promise<void> {
     }
     console.log('');
     printModelSelection(modelSelection);
-    console.log(`\n  Start Tars:     ${chalk.cyan('tars start')}`);
+    console.log(`\n  Phone and web:  ${chalk.cyan('tars companion setup')}`);
+    console.log(`  Start Tars:     ${chalk.cyan('tars start')}`);
     console.log(`  Change model:   ${chalk.cyan('tars model')}`);
     console.log(`  Check status:   ${chalk.cyan('tars status')}`);
     console.log(`  View logs:      ${chalk.cyan('tars logs')}`);

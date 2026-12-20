@@ -53,6 +53,9 @@ jobs:
             - name: Install extension dependencies
               run: npm run ci:extensions
 
+            - name: Install companion dependencies
+              run: npm ci --prefix apps/web
+
             - name: Build
               run: npm run build
 

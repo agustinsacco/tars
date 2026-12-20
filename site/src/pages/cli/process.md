@@ -30,6 +30,13 @@ Extension trust decisions remain in `tars extensions migrate`.
 Use lifecycle commands from an operator shell. A running assistant should not stop its own process
 mid-response.
 
+## Companion management
+
+[Configure private HTTPS and pair](/getting-started/companion) from the host. `tars companion status`
+lists the saved listener configuration and device IDs. `tars companion revoke DEVICE_ID` removes
+access for one device. `tars companion disable` closes the listener on restart without erasing
+pairings. For memory import, see [migration](/getting-started/migration).
+
 ## Terminal chat
 
 ```bash
@@ -37,8 +44,8 @@ tars chat --no-discord
 ```
 
 This foreground mode starts the terminal channel without Discord, dashboard, heartbeat, cron, or
-other duplicate daemon services. It still uses the configured `TARS_HOME`, so avoid sending
-concurrent prompts to a running daemon. Press Ctrl+C to exit.
+other duplicate daemon services. It takes an exclusive lease on `TARS_HOME`: stop the supervisor first.
+The companion is unavailable until you exit with Ctrl+C and run `tars start` again.
 
 ## Updates and refresh
 

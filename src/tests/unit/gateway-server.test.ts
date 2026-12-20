@@ -1,0 +1,500 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { GatewayServer, type GatewayServerOptions } from '../../gateway/gateway-server.js';
+import { resolveStaticTarget, resolveWebRoot } from '../../gateway/gateway-static.js';
+import { GatewayError, type GatewayHandle, type GatewayRun } from '../../gateway/gateway-types.js';
+import {
+    approvePairing,
+    createPairingInvite,
+    listPendingPairings,
+    revokeGatewayDevice
+} from '../../gateway/gateway-owner.js';
+
+const homes: string[] = [];
+const servers: GatewayServer[] = [];
+
+interface Reply {
+    status: number;
+    headers: http.IncomingHttpHeaders;
+    body: Buffer;
+    json: () => Record<string, unknown>;
+}
+
+interface RequestOptions {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: unknown;
+    raw?: Buffer;
+    token?: string;
+}
+
+function tempDir(prefix: string): string {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    homes.push(directory);
+    return directory;
+}
+
+function send(port: number, target: string, options: RequestOptions = {}): Promise<Reply> {
+    const headers: Record<string, string> = { host: `127.0.0.1:${port}`, ...options.headers };
+    let payload: Buffer | undefined = options.raw;
+    if (options.body !== undefined) {
+        payload = Buffer.from(JSON.stringify(options.body));
+        headers['content-type'] ??= 'application/json';
+    }
+    if (payload) headers['content-length'] = String(payload.length);
+    if (options.token) headers.authorization = `Bearer ${options.token}`;
+    return new Promise((resolve, reject) => {
+        const request = http.request(
+            { host: '127.0.0.1', port, path: target, method: options.method ?? 'GET', headers },
+            (response) => {
+                const chunks: Buffer[] = [];
+                response.on('data', (chunk: Buffer) => chunks.push(chunk));
+                response.on('end', () => {
+                    const body = Buffer.concat(chunks);
+                    resolve({
+                        status: response.statusCode ?? 0,
+                        headers: response.headers,
+                        body,
+                        json: () => JSON.parse(body.toString('utf8')) as Record<string, unknown>
+                    });
+                });
+            }
+        );
+        request.on('error', reject);
+        request.end(payload);
+    });
+}
+
+async function startGateway(overrides: Partial<GatewayServerOptions> = {}) {
+    const home = tempDir('tars-gateway-server-');
+    const run = vi.fn<GatewayRun>(async (text) => `echo: ${text}`);
+    const handle = vi.fn<GatewayHandle>(async () => undefined);
+    const server = new GatewayServer({
+        home,
+        run,
+        handle,
+        port: 0,
+        webRoot: null,
+        hostName: 'stark',
+        ...overrides
+    });
+    servers.push(server);
+    const { port } = await server.start();
+    return { home, port, run, handle, server };
+}
+
+async function pair(port: number, home: string, name = 'Pixel') {
+    const { code } = createPairingInvite(home);
+    const started = await send(port, '/v2/pair/start', {
+        method: 'POST',
+        body: { code, name }
+    });
+    expect(started.status).toBe(200);
+    const { id, secret } = started.json() as { id: string; secret: string };
+    const pending = await send(port, '/v2/pair/claim', { method: 'POST', body: { id, secret } });
+    expect(pending.json()).toEqual({ pending: true });
+    expect(listPendingPairings(home).map((pairing) => pairing.id)).toContain(id);
+    approvePairing(home, id);
+    const claimed = await send(port, '/v2/pair/claim', { method: 'POST', body: { id, secret } });
+    expect(claimed.status).toBe(200);
+    return claimed.json() as { token: string; deviceId: string };
+}
+
+async function waitForTurn(port: number, token: string, id: string, state: string) {
+    await vi.waitFor(async () => {
+        const reply = await send(port, `/v2/turns/${id}`, { token });
+        expect(reply.json().state).toBe(state);
+    });
+    return (await send(port, `/v2/turns/${id}`, { token })).json();
+}
+
+afterEach(async () => {
+    for (const server of servers.splice(0)) await server.stop();
+    for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+});
+
+describe('GatewayServer', () => {
+    it('refuses to bind a non-loopback address', () => {
+        expect(
+            () =>
+                new GatewayServer({
+                    home: tempDir('tars-gateway-bind-'),
+                    run: async () => '',
+                    handle: async () => undefined,
+                    bindAddress: '0.0.0.0' as '127.0.0.1'
+                })
+        ).toThrow(/loopback/);
+    });
+
+    it('answers hello without auth and with security headers', async () => {
+        const { port } = await startGateway();
+        const reply = await send(port, '/v2/hello');
+        expect(reply.status).toBe(200);
+        expect(reply.json()).toMatchObject({ version: 2, host: 'stark' });
+        expect(reply.json().fingerprint).toMatch(/^[0-9A-F]{4}(-[0-9A-F]{4}){4}$/);
+        expect(reply.headers['cache-control']).toBe('no-store');
+        expect(reply.headers['x-content-type-options']).toBe('nosniff');
+        expect(reply.headers['strict-transport-security']).toBeUndefined();
+    });
+
+    it('accepts only loopback or configured proxy host names', async () => {
+        const { port } = await startGateway({ allowedHosts: ['Stark.tail.ts.net'] });
+        const proxied = await send(port, '/v2/hello', {
+            headers: { host: 'stark.tail.ts.net', 'x-forwarded-proto': 'https' }
+        });
+        expect(proxied.status).toBe(200);
+        expect(proxied.headers['strict-transport-security']).toContain('max-age');
+        const rebound = await send(port, '/v2/hello', { headers: { host: 'evil.example' } });
+        expect(rebound.status).toBe(421);
+        expect(rebound.json()).toEqual({ error: 'Unknown host' });
+    });
+
+    it('refuses cross-origin browser requests to the API', async () => {
+        const { port } = await startGateway({ allowedHosts: ['stark.tail.ts.net'] });
+        const crossSite = await send(port, '/v2/hello', {
+            headers: { 'sec-fetch-site': 'cross-site' }
+        });
+        expect(crossSite.status).toBe(403);
+        const foreign = await send(port, '/v2/hello', {
+            headers: { origin: 'https://evil.example' }
+        });
+        expect(foreign.status).toBe(403);
+        const plainHttpProxy = await send(port, '/v2/hello', {
+            headers: { host: 'stark.tail.ts.net', origin: 'http://stark.tail.ts.net' }
+        });
+        expect(plainHttpProxy.status).toBe(403);
+        const sameOrigin = await send(port, '/v2/hello', {
+            headers: { host: 'stark.tail.ts.net', origin: 'https://stark.tail.ts.net' }
+        });
+        expect(sameOrigin.status).toBe(200);
+    });
+
+    it('enrolls a device only after owner approval and authenticates its token', async () => {
+        const { port, home } = await startGateway();
+        expect((await send(port, '/v2/history')).status).toBe(401);
+        expect(
+            (await send(port, '/v2/history', { token: 'tars_dev_' + 'x'.repeat(43) })).status
+        ).toBe(401);
+        const { token, deviceId } = await pair(port, home);
+        const devices = await send(port, '/v2/devices', { token });
+        expect(devices.json()).toEqual({
+            devices: [expect.objectContaining({ id: deviceId, name: 'Pixel', current: true })]
+        });
+        expect((await send(port, `/v2/history?access_token=${token}`)).status).toBe(401);
+    });
+
+    it('rejects wrong pairing codes and burns the invite after repeated failures', async () => {
+        const { port, home } = await startGateway();
+        const { code } = createPairingInvite(home);
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+            const wrong = await send(port, '/v2/pair/start', {
+                method: 'POST',
+                body: { code: 'ZZZZ-ZZZZ', name: 'Attacker' }
+            });
+            expect(wrong.status).toBe(403);
+        }
+        const late = await send(port, '/v2/pair/start', {
+            method: 'POST',
+            body: { code, name: 'Owner' }
+        });
+        expect(late.status).toBe(403);
+        expect(listPendingPairings(home)).toEqual([]);
+    });
+
+    it('rate-limits pairing starts', async () => {
+        const { port } = await startGateway();
+        const statuses: number[] = [];
+        for (let attempt = 0; attempt < 11; attempt += 1)
+            statuses.push(
+                (
+                    await send(port, '/v2/pair/start', {
+                        method: 'POST',
+                        body: { code: 'bad', name: 'x' }
+                    })
+                ).status
+            );
+        expect(statuses.at(-1)).toBe(429);
+    });
+
+    it('runs turns with idempotent admission, history and cancellation', async () => {
+        const { port, home, run } = await startGateway();
+        const { token } = await pair(port, home);
+        const admitted = await send(port, '/v2/turns', {
+            method: 'POST',
+            token,
+            body: { id: 'turn-http-1', text: 'hello' }
+        });
+        expect(admitted.status).toBe(202);
+        expect(admitted.json()).toEqual({ id: 'turn-http-1', state: 'queued' });
+        const done = await waitForTurn(port, token, 'turn-http-1', 'done');
+        expect(done).toEqual({ id: 'turn-http-1', state: 'done', text: 'echo: hello' });
+        const retry = await send(port, '/v2/turns', {
+            method: 'POST',
+            token,
+            body: { id: 'turn-http-1', text: 'hello' }
+        });
+        expect(retry.status).toBe(200);
+        expect(retry.json()).toEqual({ id: 'turn-http-1', state: 'done' });
+        const changed = await send(port, '/v2/turns', {
+            method: 'POST',
+            token,
+            body: { id: 'turn-http-1', text: 'other' }
+        });
+        expect(changed.status).toBe(409);
+        expect(run).toHaveBeenCalledTimes(1);
+        const history = await send(port, '/v2/history', { token });
+        expect(history.json().messages).toEqual([
+            expect.objectContaining({ id: 'turn-http-1.user', role: 'user', text: 'hello' }),
+            expect.objectContaining({ role: 'assistant', text: 'echo: hello' })
+        ]);
+        const cancelled = await send(port, '/v2/turns/turn-http-1/cancel', {
+            method: 'POST',
+            token
+        });
+        expect(cancelled.json().state).toBe('done');
+        expect((await send(port, '/v2/turns/unknown-turn', { token })).status).toBe(404);
+        expect((await send(port, '/v2/turns', { token })).status).toBe(405);
+    });
+
+    it('isolates private turns from history and other devices', async () => {
+        const { port, home, run } = await startGateway();
+        const phone = await pair(port, home, 'Phone');
+        const laptop = await pair(port, home, 'Laptop');
+        await send(port, '/v2/turns', {
+            method: 'POST',
+            token: phone.token,
+            body: { id: 'turn-private-1', text: 'secret', private: true }
+        });
+        const done = await waitForTurn(port, phone.token, 'turn-private-1', 'done');
+        expect(done.text).toBe('echo: secret');
+        expect(run).toHaveBeenCalledWith('secret', expect.any(AbortSignal), true);
+        expect((await send(port, '/v2/turns/turn-private-1', { token: laptop.token })).status).toBe(
+            404
+        );
+        expect((await send(port, '/v2/history', { token: phone.token })).json().messages).toEqual(
+            []
+        );
+    });
+
+    it('revokes devices over the API and from the owner CLI, fencing in-flight work', async () => {
+        let release: (() => void) | undefined;
+        const handle = vi.fn<GatewayHandle>(
+            (_method, _path, _body, context) =>
+                new Promise((resolve) => {
+                    release = () => resolve({ ok: true });
+                    context.signal.addEventListener('abort', () => resolve({ late: true }));
+                })
+        );
+        const { port, home } = await startGateway({ handle });
+        const phone = await pair(port, home, 'Phone');
+        const laptop = await pair(port, home, 'Laptop');
+        const inflight = send(port, '/v2/settings', { token: phone.token });
+        await vi.waitFor(() => expect(handle).toHaveBeenCalled());
+        expect(revokeGatewayDevice(home, phone.deviceId)).toBe(true);
+        const fenced = await inflight;
+        expect(fenced.status).toBe(401);
+        expect((await send(port, '/v2/history', { token: phone.token })).status).toBe(401);
+        release?.();
+        const removed = await send(port, `/v2/devices/${laptop.deviceId}`, {
+            method: 'DELETE',
+            token: laptop.token
+        });
+        expect(removed.json()).toEqual({ id: laptop.deviceId, revoked: true });
+        expect((await send(port, '/v2/devices', { token: laptop.token })).status).toBe(401);
+    });
+
+    it('cancels a running turn when its device is revoked', async () => {
+        const run = vi.fn<GatewayRun>(
+            (_text, signal) =>
+                new Promise((_resolve, reject) =>
+                    signal.addEventListener('abort', () => reject(signal.reason))
+                )
+        );
+        const { port, home } = await startGateway({ run });
+        const phone = await pair(port, home, 'Phone');
+        const laptop = await pair(port, home, 'Laptop');
+        await send(port, '/v2/turns', {
+            method: 'POST',
+            token: phone.token,
+            body: { id: 'turn-revoked', text: 'work' }
+        });
+        await vi.waitFor(() => expect(run).toHaveBeenCalled());
+        await send(port, `/v2/devices/${phone.deviceId}`, {
+            method: 'DELETE',
+            token: laptop.token
+        });
+        await waitForTurn(port, laptop.token, 'turn-revoked', 'cancelled');
+    });
+
+    it('delegates other endpoints with JSON and raw WAV bodies', async () => {
+        const wav = Buffer.from('RIFF....WAVEfmt fake audio');
+        const handle = vi.fn<GatewayHandle>(async (method, pathname, body) => {
+            if (pathname === '/v2/settings' && method === 'GET') return { name: 'Tars' };
+            if (pathname === '/v2/settings' && method === 'PATCH') return { echoed: body };
+            if (pathname === '/v2/voice/transcribe')
+                return { text: Buffer.isBuffer(body) ? `bytes:${body.length}` : 'not a buffer' };
+            if (pathname === '/v2/voice/speak') return wav;
+            if (pathname === '/v2/memory/bad') throw new Error('revision is required');
+            if (pathname === '/v2/memory/conflict') throw new GatewayError(409, 'Revision changed');
+            if (pathname === '/v2/boom') throw 'not an error';
+            return undefined;
+        });
+        const { port, home } = await startGateway({ handle });
+        const { token, deviceId } = await pair(port, home);
+        const settings = await send(port, '/v2/settings?ignored=1', { token });
+        expect(settings.json()).toEqual({ name: 'Tars' });
+        expect(handle).toHaveBeenCalledWith('GET', '/v2/settings', undefined, {
+            deviceId,
+            signal: expect.any(AbortSignal)
+        });
+        const patched = await send(port, '/v2/settings', {
+            method: 'PATCH',
+            token,
+            body: { quiet: true }
+        });
+        expect(patched.json()).toEqual({ echoed: { quiet: true } });
+        const transcribed = await send(port, '/v2/voice/transcribe', {
+            method: 'POST',
+            token,
+            raw: wav,
+            headers: { 'content-type': 'audio/wav' }
+        });
+        expect(transcribed.json()).toEqual({ text: `bytes:${wav.length}` });
+        const spoken = await send(port, '/v2/voice/speak', {
+            method: 'POST',
+            token,
+            body: { text: 'hi' }
+        });
+        expect(spoken.headers['content-type']).toBe('audio/wav');
+        expect(spoken.body.equals(wav)).toBe(true);
+        expect((await send(port, '/v2/memory/bad', { token })).json()).toEqual({
+            error: 'revision is required'
+        });
+        expect((await send(port, '/v2/memory/conflict', { token })).status).toBe(409);
+        const boom = await send(port, '/v2/boom', { token });
+        expect(boom.status).toBe(500);
+        expect(boom.json()).toEqual({ error: 'Internal error' });
+        expect((await send(port, '/v2/nothing', { token })).status).toBe(404);
+    });
+
+    it('enforces body types and sizes', async () => {
+        const handle = vi.fn<GatewayHandle>(async () => ({ ok: true }));
+        const { port, home } = await startGateway({ handle, maxAudioBytes: 16 });
+        const { token } = await pair(port, home);
+        const form = await send(port, '/v2/settings', {
+            method: 'POST',
+            token,
+            raw: Buffer.from('a=1'),
+            headers: { 'content-type': 'application/x-www-form-urlencoded' }
+        });
+        expect(form.status).toBe(415);
+        const badJson = await send(port, '/v2/settings', {
+            method: 'POST',
+            token,
+            raw: Buffer.from('{'),
+            headers: { 'content-type': 'application/json' }
+        });
+        expect(badJson.status).toBe(400);
+        const big = await send(port, '/v2/voice/transcribe', {
+            method: 'POST',
+            token,
+            raw: Buffer.alloc(17),
+            headers: { 'content-type': 'audio/wav' }
+        });
+        expect(big.status).toBe(413);
+        const unauthUpload = await send(port, '/v2/voice/transcribe', {
+            method: 'POST',
+            raw: Buffer.alloc(8),
+            headers: { 'content-type': 'audio/wav' }
+        });
+        expect(unauthUpload.status).toBe(401);
+        expect(handle).not.toHaveBeenCalled();
+    });
+
+    it('serves the web bundle with SPA fallback and safe paths', async () => {
+        const webRoot = tempDir('tars-gateway-web-');
+        fs.writeFileSync(path.join(webRoot, 'index.html'), '<!doctype html><p>app</p>');
+        fs.mkdirSync(path.join(webRoot, 'assets'));
+        fs.writeFileSync(path.join(webRoot, 'assets', 'app-123.js'), 'console.log(1)');
+        fs.writeFileSync(path.join(webRoot, '.env'), 'SECRET=1');
+        const outside = tempDir('tars-gateway-outside-');
+        fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+        fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(webRoot, 'leak.txt'));
+        const { port } = await startGateway({ webRoot });
+        const index = await send(port, '/');
+        expect(index.status).toBe(200);
+        expect(index.headers['content-type']).toContain('text/html');
+        expect(index.headers['content-security-policy']).toContain("frame-ancestors 'none'");
+        expect(index.headers['cache-control']).toBe('no-cache');
+        const asset = await send(port, '/assets/app-123.js');
+        expect(asset.headers['cache-control']).toContain('immutable');
+        expect((await send(port, '/calendar/week')).body.toString()).toContain('app');
+        expect((await send(port, '/.env')).status).toBe(404);
+        expect((await send(port, '/leak.txt')).status).toBe(404);
+        expect((await send(port, '/missing.js')).status).toBe(404);
+        expect((await send(port, '/%2e%2e%2fsecret.txt')).status).toBe(400);
+        expect((await send(port, '/', { method: 'POST' })).status).toBe(405);
+        expect(resolveStaticTarget(webRoot, '/../../etc/passwd').kind).not.toBe('file');
+    });
+
+    it('shows an explicit unavailable page when the web bundle is missing', async () => {
+        const { port } = await startGateway({ webRoot: null });
+        const reply = await send(port, '/');
+        expect(reply.status).toBe(503);
+        expect(reply.body.toString()).toContain('not installed');
+    });
+
+    it('finds packaged dist/web before the source checkout bundle', () => {
+        const root = tempDir('tars-gateway-layout-');
+        const moduleUrl = pathToFileURL(
+            path.join(root, 'dist', 'gateway', 'gateway-static.js')
+        ).href;
+        expect(resolveWebRoot(moduleUrl)).toBeNull();
+        fs.mkdirSync(path.join(root, 'apps', 'web', 'dist'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'apps', 'web', 'dist', 'index.html'), '');
+        expect(resolveWebRoot(pathToFileURL(path.join(root, 'src', 'gateway', 'x.js')).href)).toBe(
+            fs.realpathSync(path.join(root, 'apps', 'web', 'dist'))
+        );
+        fs.mkdirSync(path.join(root, 'dist', 'web'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'dist', 'web', 'index.html'), '');
+        expect(resolveWebRoot(moduleUrl)).toBe(fs.realpathSync(path.join(root, 'dist', 'web')));
+    });
+
+    it('fails running turns on stop and does not replay them on the next start', async () => {
+        const run = vi.fn<GatewayRun>(
+            (_text, signal) =>
+                new Promise((_resolve, reject) =>
+                    signal.addEventListener('abort', () => reject(signal.reason))
+                )
+        );
+        const first = await startGateway({ run });
+        const { token } = await pair(first.port, first.home);
+        await send(first.port, '/v2/turns', {
+            method: 'POST',
+            token,
+            body: { id: 'turn-shutdown', text: 'x' }
+        });
+        await vi.waitFor(() => expect(run).toHaveBeenCalled());
+        await first.server.stop();
+        const secondRun = vi.fn<GatewayRun>(async () => 'again');
+        const second = new GatewayServer({
+            home: first.home,
+            run: secondRun,
+            handle: async () => undefined,
+            port: 0,
+            webRoot: null
+        });
+        servers.push(second);
+        const { port } = await second.start();
+        const turn = (await send(port, '/v2/turns/turn-shutdown', { token })).json();
+        expect(turn).toMatchObject({
+            state: 'failed',
+            text: expect.stringContaining('not retried')
+        });
+        expect(secondRun).not.toHaveBeenCalled();
+    });
+});

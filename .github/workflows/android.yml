@@ -1,0 +1,119 @@
+name: Android APK
+
+on:
+    pull_request:
+        paths: ['apps/mobile/**', '.github/workflows/android.yml']
+    push:
+        branches: [main]
+        paths: ['apps/mobile/**', '.github/workflows/android.yml']
+    workflow_dispatch:
+        inputs:
+            release:
+                description: 'Sign a production APK (main only, requires protected environment approval)'
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        if: ${{ !inputs.release || github.ref == 'refs/heads/main' }}
+        runs-on: ubuntu-latest
+        timeout-minutes: 45
+        defaults:
+            run:
+                working-directory: apps/mobile
+        env:
+            TARS_BUILD_NUMBER: ${{ github.run_number }}
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: '22.22.3'
+                  cache: npm
+                  cache-dependency-path: apps/mobile/package-lock.json
+            - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+              with:
+                  distribution: temurin
+                  java-version: '17'
+            - run: npm ci --ignore-scripts --no-audit --no-fund
+            - run: npm run typecheck && npm test
+            - name: Build standalone APK and run native tests
+              run: |
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+                  cd android
+                  ./gradlew --no-daemon --max-workers=2 ${{ inputs.release && '-Pproduction' || '-Ppreview' }} :app:testReleaseUnitTest :app:assembleRelease
+            - name: Sign preview using a disposable test key
+              if: ${{ !inputs.release }}
+              run: |
+                  set -euo pipefail
+                  apk="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+                  key="$RUNNER_TEMP/preview.p12"
+                  trap 'rm -f "$key"' EXIT
+                  export PREVIEW_PASS="$(openssl rand -hex 24)"
+                  keytool -genkeypair -keystore "$key" -alias preview -keyalg RSA -keysize 3072 -validity 365 \
+                    -storepass:env PREVIEW_PASS -keypass:env PREVIEW_PASS -dname 'CN=Tars preview only'
+                  "$apk" sign --ks "$key" --ks-pass env:PREVIEW_PASS --out tars-preview.apk \
+                    android/app/build/outputs/apk/release/app-release-unsigned.apk
+                  "$apk" verify --verbose --print-certs tars-preview.apk
+                  sha256sum tars-preview.apk > tars-preview.apk.sha256
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              if: ${{ !inputs.release }}
+              with:
+                  name: tars-android-preview
+                  path: |
+                      apps/mobile/tars-preview.apk
+                      apps/mobile/tars-preview.apk.sha256
+                  if-no-files-found: error
+                  retention-days: 7
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              if: ${{ inputs.release }}
+              with:
+                  name: unsigned-release
+                  path: apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+                  if-no-files-found: error
+                  retention-days: 1
+
+    sign:
+        needs: build
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main' }}
+        environment: android-release
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            # No checkout, Gradle or package installation in the signing job.
+            - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: unsigned-release
+            - name: Sign and verify production identity
+              env:
+                  TARS_KEYSTORE_BASE64: ${{ secrets.TARS_KEYSTORE_BASE64 }}
+                  TARS_STORE_PASSWORD: ${{ secrets.TARS_STORE_PASSWORD }}
+                  TARS_KEY_ALIAS: ${{ secrets.TARS_KEY_ALIAS }}
+                  TARS_KEY_PASSWORD: ${{ secrets.TARS_KEY_PASSWORD }}
+                  TARS_SIGNER_SHA256: ${{ vars.TARS_SIGNER_SHA256 }}
+              run: |
+                  set -euo pipefail
+                  umask 077
+                  key="$RUNNER_TEMP/release.keystore"
+                  trap 'rm -f "$key"' EXIT
+                  printf '%s' "${TARS_KEYSTORE_BASE64:?}" | base64 --decode > "$key"
+                  tools="$ANDROID_HOME/build-tools/36.0.0"
+                  "$tools/aapt" dump badging app-release-unsigned.apk | grep "^package: name='com.saccolabs.tars' "
+                  "$tools/apksigner" sign --ks "$key" --ks-key-alias "${TARS_KEY_ALIAS:?}" \
+                    --ks-pass env:TARS_STORE_PASSWORD --key-pass env:TARS_KEY_PASSWORD \
+                    --out tars.apk app-release-unsigned.apk
+                  certs="$("$tools/apksigner" verify --verbose --print-certs tars.apk)"
+                  digest="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$certs")"
+                  test "${digest:?}" = "${TARS_SIGNER_SHA256:?}"
+                  sha256sum tars.apk > tars.apk.sha256
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              with:
+                  name: tars-android-release
+                  path: |
+                      tars.apk
+                      tars.apk.sha256
+                  if-no-files-found: error

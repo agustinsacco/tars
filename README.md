@@ -6,8 +6,7 @@
 
 <p align="center">
   <strong>A personal AI assistant that lives on your machine.</strong><br />
-  Chat from Discord or the terminal, bring the model you already pay for, and keep every memory,
-  task, and log in one folder you can read.
+  Talk or type from your phone, browser or terminal. Keep your own model, memory and schedules.
 </p>
 
 <p align="center">
@@ -28,19 +27,17 @@
 
 ## Why Tars
 
-Most AI assistants live in someone else's cloud. Tars is a single Node.js process on hardware you
-control, supervised by PM2, with its whole world under `~/.tars/`: configuration, conversations,
-memory, schedules, skills, extensions, and logs. Open the folder and you can see everything it knows
-and everything it did.
+One host runs your assistant, even when you close the app. PM2 supervises the Node.js service.
+Its default home is `~/.tars/`. Optional speech inference runs in local processes. If you choose a
+remote model provider, it still receives the text and context used to answer your question.
 
-- **It answers to one person.** The Discord bot only accepts messages from the preconfigured owner.
-  Nothing anyone types in a chat can claim ownership.
+- **You approve your devices.** Pair on the host and revoke access there. Discord is optional.
 - **Bring the model you already pay for.** Sign in with Claude Pro or Max, ChatGPT Plus or Pro, or
   GitHub Copilot through native OAuth. Use an API key for Anthropic, OpenAI, Google, OpenRouter, and
   every other provider in the pi model registry. Or point Tars at Ollama or any OpenAI-compatible
   endpoint.
-- **Memory that survives restarts.** Curated workspace files are loaded into every prompt. Durable
-  facts are flushed before context is compressed, and a nightly consolidation pass keeps them tidy.
+- **Memory you can correct.** Inspect sources, edit a fact, review suggestions or forget an entry.
+  Private turns skip personal recall and stay out of the shared transcript.
 - **Background work you can audit.** Scheduled tasks are explicit, each with its own delivery
   policy. Autonomous wakes follow a checklist you write. An empty checklist costs zero API calls.
 - **Extensible with plain files.** Add a `SKILL.md` for a repeatable workflow. Enable an MCP server
@@ -52,28 +49,35 @@ and everything it did.
 
 ## Quick start
 
-You need Node.js 22.19 or newer, npm 10.9 or newer, a Discord bot token plus your Discord user ID,
-and a model provider (a subscription, an API key, or a local endpoint).
+You need Node.js 22.19 or newer, npm 10.9 or newer and a model provider. For phone access, use a
+private HTTPS origin that routes to the host over your private network. Do not expose the gateway
+to the public internet. See [Companion setup and rollback](docs/companion.md).
 
 ```bash
 npm install -g @saccolabs/tars
-tars setup     # provider sign-in, model, Discord, workspace
-tars start     # launch the PM2-managed supervisor
-tars status    # confirm the process and active session
+tars setup             # select a model, configure optional Discord and initialize the workspace
+tars companion setup   # enter your private HTTPS origin and configure your proxy
+tars companion migrate # inspect the memory preview before applying it
+tars companion migrate --apply  # only while stopped
+tars start             # launch the PM2-managed supervisor
+tars companion pair    # approve each device on the host
 ```
 
-Then send your bot a direct message on Discord. For a terminal-only session, stop the daemon and run
+Open the private address in your browser or pair the [Android app](apps/mobile/README.md).
+For a terminal-only session, stop the daemon and run
 `tars chat --no-discord`.
 
 ## What you get
 
 ### Channels
 
+- **Phone and web.** Shared conversation, calendar, inbox, memory and settings. Tap to speak with
+  the [local voice service](services/voice/README.md). Typing works without it.
 - **Discord.** Owner-locked direct and guild messages, streaming replies, constrained attachments,
   and `/stats`, `/quota`, and `/reset` message commands.
 - **Terminal.** A stateful chat TUI with token streaming that shares the same workspace and memory.
 - **Voice relay.** A loopback JSON-lines channel so a realtime voice gateway can send turns to the
-  same assistant. Tars does not handle speech itself.
+  same assistant. This legacy channel is independent of the companion's audio service.
 
 ### Models
 
@@ -85,12 +89,10 @@ Then send your bot a direct message on Discord. For a terminal-only session, sto
 
 ### Memory
 
-- `MEMORY.md` and `USER.md` in the workspace are injected into the system prompt as a budget-capped
-  snapshot, so Tars knows you before you say a word.
-- `manage_facts` and `manage_notes` tools store durable facts and dated notes, backed by a local
-  full-text index you can search with `tars memory search`.
-- Durable memory is flushed before context compression discards turns, and a nightly "dream" pass
-  consolidates the day.
+- The companion stores reviewed facts in a scoped SQLite ledger. Corrections keep source and revision history.
+- Preview legacy facts, workspace files and daily notes with `tars companion migrate`. Read the
+  [migration guide](docs/companion.md) before applying the import.
+- Dream reviews recent evidence and proposes changes. It does not rewrite your preferences silently.
 
 ### Autonomy
 
@@ -124,7 +126,7 @@ One PM2-managed supervisor serializes everything through a single active agent, 
 background wakes, and your messages never trample each other.
 
 ```text
-Discord / terminal / voice relay
+Phone / browser / Discord / terminal / voice relay
               │
               ▼
 Channel manager ──► Supervisor ──► Tars engine (pi SDK) ──► model provider
@@ -168,8 +170,8 @@ anything sensitive.
 
 ## Scope
 
-- One active agent. Tars does not orchestrate sub-agents.
-- Discord is the supported daemon channel. Terminal chat runs in the foreground and holds an
+- One supervisor owns a home. Companion and optional Discord run in the daemon.
+- Terminal chat runs in the foreground and holds an
   exclusive lease on the workspace, so stop the daemon first.
 - Multiple instances work with isolated `TARS_HOME` values, but the convenience lifecycle commands
   are not fully instance-aware.

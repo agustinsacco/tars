@@ -82,6 +82,33 @@ test('task updates are validated and persisted atomically', async () => {
     }
 });
 
+test('calendar kind and zone survive legacy extension edits and scripts cannot be resumed', async () => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tars-task-store-'));
+    try {
+        const store = new TaskStore(path.join(directory, 'tasks.json'));
+        await store.addTask({
+            ...createTask('calendar'),
+            kind: 'reminder',
+            zone: 'America/Toronto'
+        });
+        await store.addTask({
+            ...createTask('legacy-script'),
+            enabled: false,
+            monitorScript: 'echo legacy'
+        });
+        const edited = await store.updateTask('calendar', { title: 'Edited' });
+        assert.equal(edited?.kind, 'reminder');
+        assert.equal(edited?.zone, 'America/Toronto');
+        await assert.rejects(store.updateTask('legacy-script', { enabled: true }), /paused/);
+        const rows = await store.loadTasks();
+        assert.equal(rows[0]?.kind, 'reminder');
+        assert.equal(rows[1]?.monitorScript, 'echo legacy');
+        assert.equal(rows[1]?.enabled, false);
+    } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+});
+
 test('an old task lock owned by a live process is not evicted', async () => {
     // ARRANGE
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'tars-task-store-'));

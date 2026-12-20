@@ -1,0 +1,113 @@
+package com.saccolabs.tars
+
+import android.util.Base64
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+internal class PairingRevoked : Exception()
+internal enum class ReminderRead(val path: String) { INBOX("/v2/inbox"), SETTINGS("/v2/settings") }
+
+internal class CompanionTransport(
+    private val session: Session,
+    private val calendar: (ByteArray) -> Unit = {}
+) {
+    val host = PrivateHost(session.identity.origin, session.identity.pin)
+    private val calls = ConcurrentHashMap<Long, Call>()
+    private val active = ConcurrentHashMap.newKeySet<Long>()
+    @Volatile private var closed = false
+
+    fun close() {
+        closed = true
+        active.clear()
+        calls.values.forEach { it.cancel() }
+        host.client.dispatcher.cancelAll()
+        host.client.connectionPool.evictAll()
+    }
+
+    // Reserve on the UI thread so abort also fences a request still waiting for a worker.
+    fun reserve(id: Long): Boolean = !closed && active.size < 24 && active.add(id)
+
+    fun abort(id: Long) {
+        active.remove(id)
+        calls.remove(id)?.cancel()
+    }
+
+    // Android's shouldInterceptRequest does not expose POST bodies. Only relay static GETs here.
+    fun asset(request: WebResourceRequest): WebResourceResponse {
+        val url = request.url.toString()
+        if (closed || !host.sameOrigin(url) || request.method != "GET" || request.url.path.orEmpty().startsWith("/v2/")) {
+            return blocked()
+        }
+        val call = host.client.newCall(Request.Builder().url(url).build())
+        return call.execute().use { response ->
+            if (response.code != 200) return blocked()
+            val body = checkNotNull(response.body)
+            val mime = response.header("Content-Type")?.substringBefore(';') ?: "application/octet-stream"
+            if (request.isForMainFrame) check(mime == "text/html")
+            val headers = mapOf(
+                "Content-Security-Policy" to "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                    "img-src 'self' data: blob:; font-src 'self'; media-src 'self' blob:; connect-src 'none'; " +
+                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; worker-src 'none'",
+                "Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff",
+                "Referrer-Policy" to "no-referrer", "Permissions-Policy" to "camera=(), geolocation=()"
+            )
+            WebResourceResponse(mime, "UTF-8", 200, "OK", headers,
+                ByteArrayInputStream(body.readLimited(8L * 1024 * 1024)))
+        }
+    }
+
+    fun blocked() = WebResourceResponse("text/plain", "UTF-8", 403, "Blocked", emptyMap(),
+        ByteArrayInputStream(byteArrayOf()))
+
+    fun request(message: JSONObject): JSONObject {
+        val id = message.getLong("id")
+        val url = host.api(message.getString("path"))
+        val method = message.getString("method")
+        require(method in listOf("GET", "POST", "PATCH", "DELETE"))
+        val data = Base64.decode(message.getString("body"), Base64.NO_WRAP)
+        require(data.size <= 8 * 1024 * 1024)
+        val mime = message.getString("contentType").substringBefore(';').ifEmpty { "application/json" }
+        require(mime == "application/json" || (mime == "audio/wav" && url.encodedPath == "/v2/voice/transcribe"))
+        val body = if (method == "GET" || (method == "DELETE" && data.isEmpty())) null
+                   else data.toRequestBody(mime.toMediaType())
+        val request = authenticated(url).method(method, body).build()
+        val call = host.client.newCall(request)
+        require(calls.putIfAbsent(id, call) == null)
+        try {
+            check(!closed && active.contains(id))
+            return call.execute().use { response ->
+                require(response.code !in 300..399)
+                val bytes = checkNotNull(response.body).readLimited(8L * 1024 * 1024)
+                if (response.code == 200 && method == "GET" && url.encodedPath == "/v2/calendar") calendar(bytes)
+                JSONObject().put("id", id).put("status", response.code)
+                    .put("contentType", response.header("Content-Type") ?: "application/json")
+                    .put("body", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            }
+        } finally {
+            calls.remove(id, call)
+        }
+    }
+
+    fun readReminder(resource: ReminderRead): JSONObject {
+        val call = host.client.newCall(authenticated(host.api(resource.path)).build())
+        call.timeout().timeout(15, TimeUnit.SECONDS)
+        check(!closed)
+        return call.execute().use { response ->
+            if (response.code == 401) throw PairingRevoked()
+            check(response.code == 200)
+            JSONObject(checkNotNull(response.body).readLimited(8L * 1024 * 1024).toString(Charsets.UTF_8))
+        }
+    }
+
+    private fun authenticated(url: HttpUrl) = Request.Builder().url(url)
+        .header("Authorization", "Bearer ${session.token}")
+}

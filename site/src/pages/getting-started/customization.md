@@ -7,7 +7,10 @@ section: Get Started
 
 ## Identity
 
-Set `assistantName` in `~/.tars/config.json` or `ASSISTANT_NAME` in the environment. Exported
+For the companion, open Settings to change the display name, humor and reply length. These
+preferences are separate from the host identity and never confer permissions.
+
+For the host, set `assistantName` in `~/.tars/config.json` or `ASSISTANT_NAME` in the environment. Exported
 environment values take precedence over `.env`, `config.json`, and defaults.
 
 ## System instructions
