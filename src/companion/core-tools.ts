@@ -64,12 +64,28 @@ const CALENDAR_INTENT =
 // A draft, quoted message or instruction not to read mail is not a grant. Match
 // the owner's complete request, not words or addresses found anywhere in it.
 function requestedSender(text: string): string | undefined {
-    const match =
-        /^(?:(?:can|could|would) you )?(?:please )?(?:show|read|check|find|list)(?: me)?(?: my)?(?: recent)? (?:e-?mails?|mail|messages?) from ([^\s]+@[^\s]+?)[?.!]?$/i.exec(
-            text.trim()
-        );
-    const parsed = address.safeParse(match?.[1]?.toLowerCase());
-    return parsed.success ? parsed.data : undefined;
+    const request = text
+        .trim()
+        .replace(/[?.!]$/u, '')
+        .trim();
+    // The address is a literal slot in a complete request, never synthesized
+    // from an earlier turn, display name, attachment or model output.
+    const addresses = request.match(/[^\s,;<>]+@[^\s,;<>]+/gu);
+    if (addresses?.length !== 1) return;
+    const parsed = address.safeParse(addresses[0].toLowerCase());
+    if (!parsed.success) return;
+    const template = request.replace(addresses[0], '@').toLowerCase();
+    const from =
+        /^(?:(?:can|could|would) you )?(?:please )?(?:(?:show|read|check|find|list|count)(?: me)?(?: my| the)?|do i have(?: any)?|any|is there any)(?: recent| new)? (?:inbox for )?(?:e-?mails?|mail|messages?)(?: headers| subjects)?(?: in my inbox)? (?:from|sent by) @(?: please)?$/u;
+    const spanish =
+        /^¿?(?:(?:tengo|hay|busca|muestra|muéstrame|lee|léeme|cuenta|consulta|revisa)(?: mi| mis| algún| los)?|algún) (?:asuntos de los |encabezados de los )?(?:correos?|mensajes?|emails?|encabezados)(?: nuevos?| recientes)? (?:de|enviados por) @(?: en mi buzón|,? por favor)?$/u;
+    if (
+        from.test(template) ||
+        spanish.test(template) ||
+        /^(?:has @ emailed me|¿?me ha escrito @ por correo)$/u.test(template)
+    )
+        return parsed.data;
+    return;
 }
 
 /** Ground explicit lookup requests even when a small model would skip the read.
@@ -135,7 +151,9 @@ export function coreTools(
     signal: AbortSignal,
     live?: LiveTurn,
     text?: string,
-    listWorkers?: () => Promise<unknown>
+    listWorkers?: () => Promise<unknown>,
+    // Only the host may supply this bounded, independently validated Live day.
+    liveDay?: number
 ): AgentTool[] {
     const request = text ?? '';
     /**
@@ -207,8 +225,23 @@ export function coreTools(
         execute: (_id, params: Static<typeof CalendarParams>, callSignal) =>
             guarded('calendar', 'Calendar is unavailable.', callSignal, async (active) => {
                 const now = Date.now();
-                const from = new Date(now).toISOString();
-                const to = new Date(now + params.days * DAY).toISOString();
+                const scoped =
+                    liveDay !== undefined &&
+                    Number.isInteger(liveDay) &&
+                    liveDay >= 0 &&
+                    liveDay <= 7;
+                const start = new Date(now),
+                    end = new Date(now);
+                if (scoped) {
+                    if (liveDay) start.setHours(0, 0, 0, 0);
+                    start.setDate(start.getDate() + liveDay);
+                    end.setDate(end.getDate() + liveDay + 1);
+                    end.setHours(0, 0, 0, 0);
+                }
+                const from = start.toISOString();
+                const to = scoped
+                    ? end.toISOString()
+                    : new Date(now + params.days * DAY).toISOString();
                 const { tasks } = (await handleAttention(
                     home,
                     'GET',
@@ -239,7 +272,7 @@ export function coreTools(
                     remindersTruncated: due.length > MAX_REMINDERS
                 };
                 let summary: ToolActivitySummary = 'Reminders only';
-                if (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request)) {
+                if (scoped || (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request))) {
                     const data = await listConnectorCalendar(home, { from, to }, active);
                     active.throwIfAborted();
                     const sources = data.sources.filter(

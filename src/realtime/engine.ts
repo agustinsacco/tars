@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { z } from 'zod';
 
 export const PCM_FRAME_BYTES = 6400;
-const MAX_LINE = 32 * 1024;
+const MAX_LINE = 128 * 1024;
 const ready = z.strictObject({ ready: z.literal(true) });
 const ms = z.number().finite().min(0).max(60000);
 const text = z
@@ -103,7 +103,10 @@ export class EngineLane {
             signal.removeEventListener('abort', abort);
         }
     }
-    async start(settings: { language: string; pauseMs: number }, signal: AbortSignal) {
+    async start(
+        settings: { language: string; pauseMs: number; adaptive?: boolean },
+        signal: AbortSignal
+    ) {
         await this.request({ op: 'start', ...settings }, ready, signal, 6000);
     }
     step(pcm: string, muted: boolean, signal: AbortSignal) {
@@ -149,6 +152,41 @@ export async function probeEngine(home: string, signal: AbortSignal) {
         signal.throwIfAborted();
         return { ready: false as const };
     }
+}
+export type InferenceMessage = { role: 'user' | 'assistant' | 'system'; content: string };
+export interface Inference {
+    messages: InferenceMessage[];
+    tools?: unknown[];
+    format: 'native' | 'text';
+    temperature: number;
+    topP: number;
+    topK: number;
+    context: number;
+    maxTokens: number;
+    thinking: boolean;
+}
+const inferenceReply = z.strictObject({
+    text: z.string().max(8192),
+    calls: z
+        .array(
+            z.strictObject({
+                name: z.string().regex(/^[a-z_]{1,48}$/),
+                args: z.record(z.string(), z.unknown())
+            })
+        )
+        .max(2),
+    ms,
+    inputTokens: z.number().int().nonnegative(),
+    outputTokens: z.number().int().nonnegative()
+});
+export function voiceInfer(home: string, request: Inference, signal: AbortSignal) {
+    return single(
+        home,
+        { op: 'infer', ...request },
+        inferenceReply,
+        signal,
+        request.thinking ? 30000 : request.format === 'native' ? 5000 : 18000
+    );
 }
 export function voiceRoute(home: string, request: string, signal: AbortSignal) {
     return single(

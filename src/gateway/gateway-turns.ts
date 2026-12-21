@@ -457,10 +457,10 @@ export class GatewayTurns {
             attachments: live.attachments,
             ...(shared && {
                 tool: (name: string) => this.startTool(live, name),
-                recent: (liveOnly = false) => {
+                recent: (liveOnly = false, extended = false) => {
                     if (live.state !== 'running' || live.cause) return [];
                     try {
-                        return this.store.recentMessages(live.id, liveOnly);
+                        return this.store.recentMessages(live.id, liveOnly, extended);
                     } catch {
                         return [];
                     }
