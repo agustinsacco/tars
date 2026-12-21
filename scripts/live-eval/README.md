@@ -1,5 +1,7 @@
 # Synthetic Live evaluation
 
+Start with the [1.61.0 benchmark plan, recipe and comparison](1.61.0.md) and [machine-readable results](1.61.0.json). Save later runs as new snapshots. All three original splits are now regression data.
+
 Use a disposable, owner-only test directory. Never point these scripts at a production socket, account, home or recording. The cases are synthetic, not transcripts. The evaluation is not part of the npm installation.
 
 1. Run `python3 -B -m unittest discover -s scripts/live-eval`. `corpus.py` prints 372 development and 200 harder cases. `blind.py` prints 120 independent cases. After inspecting failures, label later results as regression results, not blind estimates.
