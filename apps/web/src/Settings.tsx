@@ -19,7 +19,7 @@ import type { AudioPrefs, Mode } from './voice';
 export const sections = {
     persona: 'How I respond',
     sound: 'Voice & touch',
-    haru: 'Realtime voice',
+    live: 'Live voice',
     studio: 'Core voice',
     speech: 'Speech service',
     pulse: 'Pulse & delivery',
@@ -267,7 +267,7 @@ export function Sound({
 }) {
     const { online } = useConnection(),
         file = useRef<HTMLInputElement>(null);
-    const { profile, ready, reason } = useRealtimeStatus(!privateMode);
+    const { language, ready, reason } = useRealtimeStatus(!privateMode);
     const coreVoice = useCoreVoice();
     return (
         <>
@@ -276,20 +276,16 @@ export function Sound({
                 {!privateMode && (
                     <Row
                         icon="wave"
-                        title={sections.haru}
+                        title={sections.live}
                         signal={ready}
-                        detail={
-                            ready
-                                ? `Haru · ${profile?.style || 'Default style'} · ${profile?.reference ? 'Reference clip' : 'No clip'}`
-                                : `Haru · ${reason}`
-                        }
-                        onClick={() => open('haru')}
+                        detail={ready ? `Ready · ${language}` : `${reason} · Setup & service`}
+                        onClick={() => open('live')}
                     />
                 )}
                 <Row
                     icon="mic"
                     title={sections.studio}
-                    detail={`${coreVoice ? `${coreVoice} · ` : ''}Classic & read-aloud replies`}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
                     onClick={() => open('studio')}
                 />
             </div>
@@ -306,7 +302,7 @@ export function Sound({
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="Cut playback on speech · Realtime keeps listening either way"
+                    detail="Cut playback when you start speaking"
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -322,7 +318,7 @@ export function Sound({
             </div>
             {!privateMode && prefs.barge && (
                 <Select
-                    label="Realtime interruption"
+                    label="Live interruption"
                     options={['Gentle', 'Balanced', 'Quick']}
                     value={prefs.sensitivity ?? 'Balanced'}
                     onChange={(sensitivity) =>

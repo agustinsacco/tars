@@ -1,7 +1,7 @@
 import { useCallback, useRef } from 'react';
 import { useConnection } from './api';
 import type { Conversation } from './conversation';
-import { RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
+import { LiveConsent, RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
 import { Mark } from './Mark';
 import { Icon, IconButton, Problem } from './ui';
 import { Timeline } from './Timeline';
@@ -139,6 +139,7 @@ export function Talk({
     privateMode,
     actions,
     sound,
+    setup,
     peek,
     summary
 }: {
@@ -154,6 +155,7 @@ export function Talk({
     privateMode: boolean;
     actions: () => void;
     sound: () => void;
+    setup: () => void;
     peek: React.ReactNode;
     summary: string;
 }) {
@@ -176,13 +178,14 @@ export function Talk({
         core,
         voice.prefs
     );
-    const { ready, reason, profile, retry } = realtime.status;
+    const { ready, reason, language, retry } = realtime.status;
+    const liveAction = useRef<HTMLButtonElement>(null);
     const realtimeSelected = ready && !classic;
     const start = () => {
         if (!online || id) return;
         // The chat mic returns to the mode and its consent notice before streaming.
         if (showChat && ready) openHome();
-        else if (realtimeSelected) realtime.start();
+        else if (realtimeSelected) liveAction.current?.focus();
         else void voice.begin();
     };
     function hold() {
@@ -227,7 +230,7 @@ export function Talk({
                                 aria-pressed={realtimeSelected}
                                 onClick={() => setClassic(false)}
                             >
-                                <Icon name="wave" /> Realtime
+                                <Icon name="wave" /> LIVE
                             </button>
                             <button
                                 className={classic ? 'sel' : ''}
@@ -244,27 +247,31 @@ export function Talk({
                         hold={realtimeSelected ? undefined : hold}
                         label={
                             realtimeSelected
-                                ? 'Start realtime conversation'
+                                ? 'Review Live voice consent'
                                 : 'Start voice conversation'
                         }
                         offline={!online || !!id}
                     />
                     {realtimeSelected && !id ? (
                         <>
-                            <div className="eyebrow">Haru · Personal</div>
+                            <div className="eyebrow">Live · Personal</div>
                             <h2>
-                                Talk in <em>realtime.</em>
+                                Talk to <em>{name}.</em>
                             </h2>
-                            <p className="talkConsent">
-                                Stream your mic to your host for replies and transcription. Confirm
-                                before sending to Core.
-                            </p>
-                            <button className="solid talkStart" onClick={start}>
-                                <Icon name="mic" /> Start live audio
+                            <LiveConsent />
+                            <button
+                                ref={liveAction}
+                                className="solid talkStart"
+                                aria-describedby="live-consent"
+                                onClick={
+                                    core.uncertain ? () => realtime.setShow(true) : realtime.start
+                                }
+                            >
+                                <Icon name="mic" />{' '}
+                                {core.uncertain ? 'Check turn status' : 'Start live audio'}
                             </button>
-                            <button className="talkIdentity" onClick={sound}>
-                                <Icon name="settings" /> {profile?.style || 'Haru voice'} ·{' '}
-                                {profile?.reference ? 'Reference clip' : 'No clip'}
+                            <button className="talkIdentity" onClick={setup}>
+                                <Icon name="settings" /> {language} · Live settings
                             </button>
                         </>
                     ) : (
@@ -287,11 +294,16 @@ export function Talk({
                                 <>
                                     {!ready && !privateMode && (
                                         <div className="talkFallback">
-                                            Classic · {reason}
+                                            <span>Classic · {reason}</span>
+                                            {realtime.status.setup && (
+                                                <button className="signal" onClick={setup}>
+                                                    Set up Live
+                                                </button>
+                                            )}
                                             {retry && (
                                                 <IconButton
                                                     name="refresh"
-                                                    label="Check realtime availability"
+                                                    label="Check Live availability"
                                                     onClick={() => void retry()}
                                                 />
                                             )}
@@ -311,7 +323,7 @@ export function Talk({
                 </section>
             )}
             <div className="dock stack chatDock">
-                {!privateMode && !id && core.request && (
+                {!privateMode && !id && core.receipts.length > 0 && (
                     <button
                         className="chip"
                         onClick={() => {
@@ -320,11 +332,10 @@ export function Talk({
                         }}
                     >
                         <Icon name="shield" />{' '}
-                        {core.pending ? 'Check Core work' : 'Last realtime request'}{' '}
-                        <Icon name="go" />
+                        {core.pending ? 'Check live work' : 'Last live request'} <Icon name="go" />
                     </button>
                 )}
-                {!showChat && !privateMode && !id && !core.request && peek}
+                {!showChat && !privateMode && !id && !core.receipts.length && peek}
                 <Problem error={chat.error} />
                 {id && (
                     <>

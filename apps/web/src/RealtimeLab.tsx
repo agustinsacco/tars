@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
+import { ToolActivity } from './ToolActivity';
 import type { AudioPrefs } from './voice';
 import mark from './mark.webp';
 import './RealtimeLab.css';
@@ -11,7 +12,8 @@ interface RealtimeStatus {
     stream?: number;
     available: boolean;
     reason?: string;
-    profile: { style: string; reference: boolean };
+    language: 'auto' | 'en' | 'es';
+    pauseMs: number;
 }
 
 interface Request {
@@ -27,17 +29,17 @@ function coreReceipt(request: Request, result: Turn | undefined, error: Error | 
     if (result?.state === 'done')
         return (
             <>
-                <div className="eyebrow">Verified Core response</div>
+                <div className="eyebrow">TARS reply</div>
                 <div className="realtime-text" dir="auto">
                     {result.text || 'Completed without a message.'}
                 </div>
             </>
         );
-    if (result?.state === 'cancelled') return 'Cancelled by Core.';
-    if (result?.state === 'failed') return 'Core reported a failure.';
+    if (result?.state === 'cancelled') return 'Cancelled.';
+    if (result?.state === 'failed') return 'Couldn’t complete this turn.';
     if (error) return 'Status unknown. Check history before sending again.';
     if (request.cancel === 'sending') return 'Requesting cancellation…';
-    if (request.cancel === 'requested') return 'Cancellation requested. Waiting for Core.';
+    if (request.cancel === 'requested') return 'Cancellation requested. Waiting for host.';
     if (request.cancel === 'unknown') return 'Cancellation not confirmed.';
     if (result?.state === 'running') return result.activity || 'Running';
     if (result?.state === 'queued') return 'Queued';
@@ -53,114 +55,165 @@ export function useRealtimeStatus(personal: boolean, active = false) {
             api.request<RealtimeStatus>('realtime/status', 'GET', undefined, signal),
         enabled: online && supported && !active,
         retry: false,
+        refetchInterval: ({ state }) =>
+            state.data?.stream === 2 && !state.data.available ? 10000 : false,
         gcTime: 0
     });
     const ready =
         online &&
         supported &&
         !status.error &&
-        status.data?.stream === 1 &&
+        status.data?.stream === 2 &&
         status.data.available === true;
     const reason = !personal
         ? 'Private conversation'
         : !online
           ? 'Offline'
           : !supported
-            ? 'Realtime needs a newer app or browser'
+            ? 'Live needs a newer app or browser'
             : status.isFetching
-              ? 'Checking realtime'
+              ? 'Checking Live'
               : status.data?.reason === 'busy'
-                ? 'Realtime in use'
-                : status.data?.reason === 'loading'
-                  ? 'Realtime warming up'
-                  : 'Realtime unavailable';
+                ? 'Live in use'
+                : status.data?.reason === 'unsupported'
+                  ? 'Live unsupported on this host'
+                  : status.data?.stream === 1
+                    ? 'Update your host for Live'
+                    : 'Live unavailable';
     return {
         ready,
         reason,
-        profile: status.data?.profile,
+        setup: supported && status.data?.stream === 2,
+        language:
+            status.data?.language === 'en'
+                ? 'English'
+                : status.data?.language === 'es'
+                  ? 'Spanish'
+                  : 'Auto language',
         retry: supported && online && !status.isFetching ? status.refetch : undefined
     };
 }
 
-// Keep checking confirmed work across tab changes without keeping the microphone alive.
+const terminal = (turn?: Turn) => !!turn && ['done', 'failed', 'cancelled'].includes(turn.state);
+
+// Audio is foreground-only. Each admitted turn keeps its own receipt across tabs,
+// including work superseded by a spoken correction. Only an explicit tap cancels it.
 export function useRealtimeCore(personal: boolean) {
     const { api, online } = useConnection();
     const cache = useQueryClient();
-    const [request, setRequest] = useState<Request>();
-    // Core survives an audio stop. Only the host's matching terminal turn is a result.
-    const turn = useQuery({
-        queryKey: ['realtime/turn', request?.id],
-        enabled: personal && online && request?.admission === 'checking',
-        gcTime: 0,
-        retry: false,
-        queryFn: async ({ signal }) => {
-            const reply = await api.request<Turn>(`turns/${request!.id}`, 'GET', undefined, signal);
-            if (
-                reply.id !== request!.id ||
-                !['queued', 'running', 'done', 'failed', 'cancelled'].includes(reply.state) ||
-                typeof reply.text !== 'string'
-            )
-                throw Error('Invalid Core response');
-            return reply;
-        },
-        refetchInterval: ({ state }) =>
-            !state.error && ['queued', 'running'].includes(state.data?.state ?? '') ? 500 : false
+    const [requests, setRequests] = useState<Request[]>([]);
+    const turns = useQueries({
+        queries: requests.map(({ id, admission }, index) => ({
+            queryKey: ['realtime/turn', id],
+            enabled: personal && online && admission === 'checking',
+            gcTime: 0,
+            staleTime: Infinity,
+            retry: false,
+            queryFn: async ({ signal }: { signal: AbortSignal }) => {
+                const reply = await api.request<Turn>(`turns/${id}`, 'GET', undefined, signal);
+                if (
+                    reply.id !== id ||
+                    !['queued', 'running', 'done', 'failed', 'cancelled'].includes(reply.state) ||
+                    typeof reply.text !== 'string'
+                )
+                    throw Error('Invalid turn response');
+                return reply;
+            },
+            refetchInterval: ({ state }: Query<Turn>) =>
+                state.error || terminal(state.data)
+                    ? false
+                    : !index && state.dataUpdateCount < 40
+                      ? 180
+                      : 700
+        }))
     });
-    const result = turn.data;
-    const terminal = result && ['done', 'failed', 'cancelled'].includes(result.state);
-    const missing = turn.error instanceof ApiError && [404, 410].includes(turn.error.status);
-    const pending = !!request && !missing && request.admission !== 'rejected' && !terminal;
+    const receipts = requests.map((request, index) => {
+        const turn = turns[index];
+        const missing = turn.error instanceof ApiError && [404, 410].includes(turn.error.status);
+        const pending = !missing && request.admission !== 'rejected' && !terminal(turn.data);
+        return { request, turn, pending };
+    });
+    const finished = receipts
+        .filter(({ turn }) => terminal(turn.data))
+        .map(({ request }) => request.id)
+        .join(',');
     useEffect(() => {
-        if (terminal) {
-            for (const key of ['history', 'inbox', 'calendar', 'settings'])
-                void cache.invalidateQueries({ queryKey: [key] });
-        }
-    }, [terminal, cache]);
+        if (finished && personal) void cache.invalidateQueries({ queryKey: ['history'] });
+    }, [finished, personal, cache]);
 
-    async function delegate(source: RealtimeAudio | null, text?: string, read = false) {
-        if (!personal || !online || pending || !text || !source) return;
-        const id = source.confirm(text, read);
-        if (!id) return;
-        setRequest({ id, text, admission: 'sending' });
+    function patch(id: string, update: Partial<Request>) {
+        setRequests((rows) => rows.map((row) => (row.id === id ? { ...row, ...update } : row)));
+    }
+
+    async function submit(source: RealtimeAudio, id: string, text: string) {
+        if (!personal || !online) return;
+        setRequests((rows) => [
+            { id, text, admission: 'sending' },
+            ...rows.filter(
+                (row) =>
+                    row.admission !== 'rejected' &&
+                    !terminal(cache.getQueryData<Turn>(['realtime/turn', row.id]))
+            )
+        ]);
         try {
             const receipt = await api.request<Pick<Turn, 'id' | 'state'>>('turns', 'POST', {
                 id,
                 text,
-                voice: { transcript: text, instructions: '' }
+                voice: { transcript: text, instructions: '', live: true }
             });
-            if (receipt.id !== id) throw Error('Mismatched admission');
+            if (
+                receipt.id !== id ||
+                !['queued', 'running', 'done', 'failed', 'cancelled'].includes(receipt.state)
+            )
+                throw Error('Mismatched admission');
             source.report({ event: 'delegate', turnId: id });
+            void cache.invalidateQueries({ queryKey: ['history'] });
         } catch (error) {
-            source.stop('Core submission could not be confirmed.');
-            if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
-                setRequest({ id, text, admission: 'rejected' });
+            source.stop(
+                'Submission could not be confirmed. Check your conversation before trying again.'
+            );
+            if (
+                error instanceof ApiError &&
+                error.status >= 400 &&
+                error.status < 500 &&
+                error.status !== 408
+            ) {
+                patch(id, { admission: 'rejected' });
                 return;
             }
             // Ambiguous admission: reconcile by ID. Never automatically send twice.
         }
-        setRequest({ id, text, admission: 'checking' });
+        patch(id, { admission: 'checking' });
     }
 
-    async function cancelCore(source: RealtimeAudio | null) {
-        if (!personal || !request || !pending || !online) return;
-        const { id } = request;
-        setRequest({ ...request, cancel: 'sending' });
+    async function cancelCore(source: RealtimeAudio | null, id: string) {
+        if (!personal || !online) return;
+        source?.cancel(id);
+        patch(id, { cancel: 'sending' });
         try {
             const reply = await api.request<Turn>(`turns/${id}/cancel`, 'POST', {});
             if (reply.id !== id) throw Error('Mismatched cancellation');
-            setRequest((current) =>
-                current?.id === id ? { ...current, cancel: 'requested' } : current
-            );
+            patch(id, { cancel: 'requested' });
         } catch {
             source?.stop('Could not confirm cancellation.');
-            setRequest((current) =>
-                current?.id === id ? { ...current, cancel: 'unknown' } : current
-            );
+            patch(id, { cancel: 'unknown' });
         }
         void cache.invalidateQueries({ queryKey: ['realtime/turn', id] });
     }
 
-    return { request, pending, turn, delegate, cancelCore, clear: () => setRequest(undefined) };
+    const pending = receipts.find((receipt) => receipt.pending);
+    return {
+        receipts,
+        pending: !!pending,
+        activity: pending?.turn.error
+            ? 'Status unknown'
+            : pending?.turn.data?.activity || pending?.turn.data?.state || 'Checking live request',
+        uncertain: receipts.some(({ turn }) => !!turn.error),
+        submit,
+        cancelCore,
+        clear: (id?: string) =>
+            setRequests((rows) => (id ? rows.filter((row) => row.id !== id) : []))
+    };
 }
 
 export type RealtimeCore = ReturnType<typeof useRealtimeCore>;
@@ -203,20 +256,48 @@ export function useRealtimeTalk(
     }, [api]);
     useLayoutEffect(() => {
         if (!online) session.current?.stop('Offline. Reconnect to start again.');
-        if (core.turn.error) session.current?.stop('Unable to confirm Core status.');
+        if (core.uncertain) session.current?.stop('Unable to confirm turn status.');
         if (!personal || blocked) {
             session.current?.stop();
             setShow(false);
         }
-    }, [online, personal, blocked, core.turn.error]);
+    }, [online, personal, blocked, core.uncertain]);
 
     function start() {
-        if (!status.ready || blocked || active || document.hidden || !navigator.onLine) return;
+        if (
+            session.current ||
+            core.uncertain ||
+            !status.ready ||
+            blocked ||
+            active ||
+            document.hidden ||
+            !navigator.onLine
+        )
+            return;
         setShow(true);
-        session.current = new RealtimeAudio(api, setAudio, prefs);
-        void session.current.start();
+        const source = new RealtimeAudio(
+            api,
+            (state) => {
+                if (session.current !== source) return;
+                if (state.phase === 'stopped') session.current = null;
+                setAudio(state);
+            },
+            prefs,
+            core.submit
+        );
+        session.current = source;
+        void source.start();
     }
-    return { audio, session, active, start, status, core, show, setShow };
+    return { audio, session, active, start, status, core, show, setShow, barge: prefs.barge };
+}
+
+export function LiveConsent() {
+    return (
+        <p className="talkConsent" id="live-consent">
+            Your mic streams to your host. Pauses send and save turns in your personal conversation.
+            Authorized read-only tools run automatically. No writes. Replies play aloud.
+        </p>
+    );
 }
 
 export function RealtimeTalk({
@@ -227,21 +308,34 @@ export function RealtimeTalk({
     classic: () => void;
 }) {
     const { online } = useConnection();
-    const { audio, session, active, start, status, core, setShow } = talk;
-    const { request, turn, pending } = core;
-    const result = turn.data;
+    const { audio, session, active, start, status, core, setShow, barge } = talk;
+    const latest = core.receipts[0];
+    const result = latest?.turn.data;
     const live = audio.phase === 'live';
     const [rating, setRating] = useState<number>();
-    const [read, setRead] = useState(false);
     useEffect(() => {
-        if (!live || !audio.transcript) setRead(false);
-    }, [live, audio.transcript]);
-    useEffect(() => {
-        if (live && result?.state === 'done' && !request?.cancel && request?.id === result.id)
+        if (
+            live &&
+            online &&
+            result?.state === 'done' &&
+            !latest.request.cancel &&
+            latest.request.id === result.id
+        )
             session.current?.deliver(result.id, result.text);
-    }, [live, result, session, request]);
+    }, [live, online, result, session, latest?.request]);
+    const heading = !live
+        ? 'Connecting…'
+        : audio.playing
+          ? 'Speaking'
+          : audio.tail
+            ? 'Resuming…'
+            : audio.reading
+              ? 'Preparing reply'
+              : audio.speaking
+                ? 'Hearing you'
+                : 'Listening';
     return (
-        <section aria-label="Realtime Talk" className="scroll stack realtime-talk">
+        <section aria-label="Live Talk" className="scroll stack realtime-talk">
             <div className="between realtime-bar">
                 <div className="eyebrow flex" role="status">
                     <i className={audio.mic ? 'dot' : 'dot off'} />
@@ -249,7 +343,11 @@ export function RealtimeTalk({
                     {live ? 'Live' : active ? 'Opening' : 'Stopped'}
                 </div>
                 {active ? (
-                    <button className="chip danger" onClick={() => session.current?.stop()}>
+                    <button
+                        autoFocus
+                        className="chip danger"
+                        onClick={() => session.current?.stop()}
+                    >
                         <Icon name="stop" /> Stop audio
                     </button>
                 ) : (
@@ -267,31 +365,52 @@ export function RealtimeTalk({
                             style={{ transform: 'scale(' + (1 + (audio.level ?? 0) * 0.16) + ')' }}
                         />
                         <div>
-                            <div className="eyebrow">Realtime · Personal</div>
-                            <h2>
-                                Haru <span>· Unverified</span>
-                            </h2>
-                            <p className="sub">{status.profile?.style}</p>
-                            {!!audio.renewals && (
-                                <small>Live context refreshed · Core history kept</small>
+                            <div className="eyebrow">Personal · Read only</div>
+                            <h2 aria-live="polite">{heading}</h2>
+                            <p className="sub">
+                                {audio.muted
+                                    ? 'Replies muted · Mic stays on'
+                                    : 'Saved to conversation'}
+                            </p>
+                        </div>
+                    </div>
+                    {live && (
+                        <>
+                            {audio.transcript ? (
+                                <div className="realtime-caption" dir="auto">
+                                    {audio.transcript}
+                                </div>
+                            ) : (
+                                <p className="sub">
+                                    {audio.note ||
+                                        (audio.playing
+                                            ? barge
+                                                ? 'Speak to interrupt. Continue when the mic is listening.'
+                                                : 'Wait for the voice to stop before speaking.'
+                                            : 'Pause to send. You can ask a follow-up while waiting.')}
+                                </p>
                             )}
-                        </div>
-                    </div>
-                    <div className="between">
-                        <small>
-                            Haru can’t act or verify results.{' '}
-                            {audio.muted ? 'Your mic stays on.' : 'Headphones recommended.'}
-                        </small>
-                        {live && (
-                            <button className="chip" onClick={() => session.current?.toggleMute()}>
-                                {audio.muted ? 'Unmute Haru' : 'Mute Haru'}
-                            </button>
-                        )}
-                    </div>
-                    {audio.caption && (
-                        <div className="realtime-caption" dir="auto">
-                            {audio.caption}
-                        </div>
+                            <div className="flex wrap">
+                                <button
+                                    className="chip grow"
+                                    aria-pressed={audio.muted}
+                                    onClick={() => session.current?.toggleMute()}
+                                >
+                                    {audio.muted ? 'Unmute replies' : 'Mute replies'}
+                                </button>
+                                {audio.reading && (
+                                    <button
+                                        className="chip grow"
+                                        onClick={() => session.current?.stopReading()}
+                                    >
+                                        Interrupt
+                                    </button>
+                                )}
+                            </div>
+                            {audio.readError && (
+                                <small role="alert">Could not read the reply aloud.</small>
+                            )}
+                        </>
                     )}
                 </div>
             )}
@@ -300,96 +419,44 @@ export function RealtimeTalk({
                     {audio.error}
                 </div>
             )}
-            {live && (
-                <div className="card stack">
-                    <div className="eyebrow">
-                        {audio.transcript ? 'Your mic · Not sent to Core' : 'Mic transcription'}
-                    </div>
-                    {audio.transcript ? (
-                        <>
-                            <div className="realtime-text" dir="auto">
-                                {audio.transcript}
-                            </div>
-                            <small>
-                                Check every word. Confirming saves this in personal history and lets
-                                Core act on it.
-                            </small>
-                            <label className="read-once">
-                                <input
-                                    type="checkbox"
-                                    checked={read}
-                                    onChange={(e) => setRead(e.target.checked)}
-                                />
-                                Read this reply aloud when ready
-                            </label>
-                            <div className="flex wrap">
-                                <button
-                                    className="solid grow"
-                                    disabled={!online || pending || audio.reading}
-                                    onClick={() =>
-                                        void core.delegate(session.current, audio.transcript, read)
-                                    }
-                                >
-                                    Confirm &amp; send to Core
-                                </button>
-                                <button className="soft" onClick={() => session.current?.dismiss()}>
-                                    Discard
-                                </button>
-                            </div>
-                        </>
-                    ) : (
-                        <p role="status">
-                            {audio.reading
-                                ? 'Core speaking · Realtime input paused'
-                                : audio.note ||
-                                  'Pause to review a request. Speech overlapping Haru is skipped.'}
-                        </p>
-                    )}
-                </div>
-            )}
-            {request && (
-                <div className="card stack realtime-core" aria-label="TARS Core" role="region">
+            {core.receipts.map(({ request, turn, pending }) => (
+                <div
+                    className="card stack realtime-core"
+                    aria-label="Live turn"
+                    role="region"
+                    key={request.id}
+                >
                     <div className="between">
                         <h3 className="flex">
-                            <Icon name="shield" /> TARS Core
+                            <Icon name="talk" /> You
                         </h3>
                         {!pending && !audio.reading && (
-                            <button className="chip" onClick={core.clear}>
+                            <button className="chip" onClick={() => core.clear(request.id)}>
                                 Dismiss receipt
                             </button>
                         )}
                     </div>
-                    <small>
-                        Your request: <bdi>{request.text}</bdi>
-                    </small>
-                    <div role="status">{coreReceipt(request, result, turn.error)}</div>
-                    {live && result?.state === 'done' && result.text && (
-                        <>
-                            <button
-                                className="soft"
-                                onClick={() =>
-                                    audio.reading
-                                        ? session.current?.stopReading()
-                                        : void session.current?.readAnswer(result.text)
-                                }
-                            >
-                                {audio.reading ? 'Stop reading' : 'Read Core reply aloud'}
-                            </button>
-                            {audio.readError && (
-                                <small role="alert">Could not read the reply aloud.</small>
-                            )}
-                        </>
-                    )}
+                    <div dir="auto" className="live-question">
+                        {request.text}
+                    </div>
+                    <ToolActivity tools={turn.data?.tools} />
+                    <div
+                        role="status"
+                        className={pending && !turn.error ? 'chatActivity flex' : undefined}
+                    >
+                        {pending && !turn.error && <span className="dot" />}
+                        {coreReceipt(request, turn.data, turn.error)}
+                    </div>
                     {pending && (
                         <>
-                            <small>Stopping audio or leaving Talk doesn’t cancel Core work.</small>
+                            <small>Stopping audio or leaving Talk doesn’t cancel work.</small>
                             {turn.error && (
                                 <button
                                     className="soft"
                                     disabled={!online}
                                     onClick={() => void turn.refetch()}
                                 >
-                                    Check Core status
+                                    Check turn status
                                 </button>
                             )}
                             <button
@@ -400,24 +467,22 @@ export function RealtimeTalk({
                                     request.cancel === 'sending' ||
                                     request.cancel === 'requested'
                                 }
-                                onClick={() => void core.cancelCore(session.current)}
+                                onClick={() => void core.cancelCore(session.current, request.id)}
                             >
-                                Cancel Core work
+                                Cancel work
                             </button>
                         </>
                     )}
                 </div>
-            )}
+            ))}
             {!active && (
                 <>
-                    {status.ready ? (
+                    {status.ready && !core.uncertain ? (
                         <>
-                            <small>
-                                Streams your mic to your host for live replies and transcription.
-                                Personal only.
-                            </small>
+                            <LiveConsent />
                             <button
                                 className="solid"
+                                aria-describedby="live-consent"
                                 onClick={() => {
                                     setRating(undefined);
                                     start();
@@ -427,7 +492,11 @@ export function RealtimeTalk({
                             </button>
                         </>
                     ) : (
-                        <p className="sub">{status.reason}</p>
+                        <p className="sub">
+                            {core.uncertain
+                                ? 'Check turn status before starting again.'
+                                : status.reason}
+                        </p>
                     )}
                     <button
                         className="soft"
@@ -458,7 +527,6 @@ export function RealtimeTalk({
                                 <span>Jitter {audio.jitterMs} ms</span>
                             )}
                             {audio.buffered !== undefined && <span>Buffered {audio.buffered}</span>}
-                            {audio.dropped !== undefined && <span>Dropped {audio.dropped}</span>}
                         </div>
                         <small>
                             Rate voice quality · 1 poor to 5 excellent. Diagnostics send timings,

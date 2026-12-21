@@ -456,9 +456,14 @@
     border-radius: 12px;
     flex: none;
 }
+.talkHome .talkStart:focus {
+    outline: 2px solid #ffbf88;
+    outline-offset: 3px;
+}
 .hero .talkConsent {
     font-size: 13px;
     text-wrap: pretty;
+    max-width: 380px;
     color: #c6c6ce;
 }
 .talkFallback,
@@ -473,6 +478,10 @@
     min-height: 40px;
     color: #b5b5bd;
 }
+.talkFallback .signal {
+    min-height: 40px;
+    white-space: nowrap;
+}
 .talkFallback + .talkHint {
     margin-top: 0;
 }
@@ -484,12 +493,23 @@
 }
 @container (height < 450px) {
     .talkHome .orb {
-        min-height: 78px;
+        min-height: 66px;
     }
     .talkHome .talkModes ~ h2 {
         display: none;
     }
     .talkHome .talkConsent {
         margin-top: 0;
+    }
+}
+
+@container (height < 390px) {
+    .talkHome .talkModes ~ .eyebrow {
+        display: none;
+    }
+    .talkHome .talkModes.seg,
+    .talkHome .talkStart,
+    .screen .hero.talkHome .talkIdentity + .chatShortcut {
+        margin-top: 4px;
     }
 }
