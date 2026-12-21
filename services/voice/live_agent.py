@@ -56,7 +56,7 @@ ANSWER_CHARS = 360
 ANSWER_TOKENS = 120
 ANSWER_SECONDS = 25.0
 ROUTE_SECONDS = 10.0
-INFER_SECONDS = 120.0
+INFER_SECONDS = 28.0
 MODEL_WAITERS = 3
 HEALTH_SECONDS = 600.0
 WARMUP_SECONDS = 180.0
@@ -515,7 +515,16 @@ class Model:
         return await self._gated(timeout, self.complete, messages, max_tokens, timeout, grammar)
 
     async def infer(self, request):
-        return await self._gated(INFER_SECONDS, live_inference.infer, self.post, request, self.context, INFER_SECONDS)
+        timeout = INFER_SECONDS if request['thinking'] else (4.5 if request['format'] == 'native' else 17.0)
+        deadline = time.monotonic() + timeout
+
+        def bounded(path, body, _timeout):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Offline
+            return self.post(path, body, remaining)
+
+        return await self._gated(timeout, live_inference.infer, bounded, request, self.context, timeout)
 
     async def answer(self, text, history, style=''):
         reply = answer_text(await self.chat(answer_messages(text, history, style), ANSWER_TOKENS, ANSWER_SECONDS))

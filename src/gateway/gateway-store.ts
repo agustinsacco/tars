@@ -625,7 +625,7 @@ export class GatewayStore {
                       AND u.seq < (SELECT seq FROM messages WHERE id=?)
                     ORDER BY u.seq DESC LIMIT ?
                  )
-                 SELECT m.role, m.text, CASE WHEN m.role='assistant' THEN
+                 SELECT m.role, m.text, CASE WHEN m.role='assistant' AND e.turn_id IN (SELECT turn_id FROM live_turns) THEN
                     (SELECT tools FROM turn_tools WHERE turn_id=e.turn_id) END AS cards FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
                  WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)

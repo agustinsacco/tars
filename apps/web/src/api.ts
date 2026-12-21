@@ -210,7 +210,13 @@ export class Client {
         // Let the gateway's 15-second packet deadline settle before attempting Piper.
         const speechRead = path === 'studio/stream' || path === 'studio/next';
         const timeout = AbortSignal.timeout(
-            path.startsWith('voice/') ? 90000 : speechRead ? 22000 : 15000
+            path.startsWith('voice/')
+                ? 90000
+                : speechRead
+                  ? 22000
+                  : path === 'realtime/intelligence'
+                    ? 35000
+                    : 15000
         );
         let response: Response;
         try {
@@ -226,6 +232,8 @@ export class Client {
             });
         } catch (error) {
             if (signal?.aborted) throw error;
+            if (path === 'realtime/intelligence' && timeout.aborted)
+                throw new ApiError('Live intelligence timed out.', 504);
             if (speechRead && timeout.aborted) throw new ApiError('Speech timed out.', 504);
             if (path !== 'diagnostics') this.offline();
             throw new ApiError('Could not reach the host. Check your private connection.', 0);

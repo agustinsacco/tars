@@ -33,6 +33,10 @@ export class FakeEngine {
             this.clients.delete(socket);
         });
         const lines = createInterface({ input: socket });
+        // The paired browser can stop while a delayed fixture frame is in flight.
+        lines.on('error', (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') throw error;
+        });
         lines.on('line', (line) => {
             const data = JSON.parse(line);
             this.requests.push(data);

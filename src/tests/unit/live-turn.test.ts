@@ -175,6 +175,26 @@ describe('automatic Live requests', () => {
         await ask(text);
         expect(trace).not.toHaveBeenCalledWith('tool_start', 'search_memory');
     });
+    it('does not turn other topics or partial time windows into whole-day calendar grants', () => {
+        const call = { name: 'calendar' as const, args: { day: 'friday' as const } };
+        for (const text of [
+            'What is the weather Friday around my meetings?',
+            'Check my calendar Friday morning',
+            '¿Tengo reuniones el viernes por la mañana?',
+            'What is my first meeting Friday?'
+        ])
+            expect(authorizeLive(call, text, [])).toBeUndefined();
+        expect(authorizeLive(call, 'What meetings do I have Friday?', [])).toMatchObject({
+            name: 'upcoming_calendar'
+        });
+    });
+    it('distinguishes conversation about actions from requests or receipts', async () => {
+        expect(await ask('What is forward propagation?')).toBe('Synthetic reply');
+        expect(await ask('¿Cómo se escribe ocho?')).toBe('Synthetic reply');
+        engine.answer = { text: 'Tu correo salió hace un minuto.', ms: 1 };
+        expect(await ask('¿Me mandaste el correo?')).toContain('No puedo verificar');
+        expect(await ask('Thanks')).toContain('clarify');
+    });
     it('uses actual local results without sending private tool data to Gemma', async () => {
         expect(await ask('How many workers are running?')).toBe('1 TARS worker is running.');
         expect(await ask('¿Cuántos trabajadores están activos?')).toContain('1');

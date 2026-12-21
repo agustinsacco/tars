@@ -682,6 +682,23 @@ describe('GatewayTurns', () => {
         expect(calls[7].live!.recent!()).toEqual([]);
     });
 
+    it('inherits only a completed Live calendar receipt, never a typed reminders-only card', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone } = setup(run);
+        for (const [i, id] of ['typed-card', 'spoken-card', 'next-card'].entries()) {
+            turns.submit(phone, {
+                id,
+                text: 'hello',
+                ...(i && { voice: { transcript: 'hello', instructions: '', live: true } })
+            });
+            await until(() => calls.length === i + 1);
+            if (i > 0)
+                expect(!!calls[i].live!.recent!(false, true).at(-1)?.calendarRead).toBe(i === 2);
+            calls[i].live!.tool!('calendar')('done', 'Reminders only');
+            calls[i].resolve('Synthetic reply');
+            await until(() => turns.view(phone, id).state === 'done');
+        }
+    });
     it('admits live voice only for shared plain transcripts and keeps legacy digests', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone } = setup(run);

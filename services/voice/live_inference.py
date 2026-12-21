@@ -20,7 +20,7 @@ OPTIONAL = ('tools', 'schema')
 MAX_PAYLOAD = 128 * 1024
 MAX_MESSAGES = 64
 MAX_TOOLS = 16
-MAX_CALLS = 8
+MAX_CALLS = 2
 MAX_OUTPUT_TOKENS = 512
 # Reasoning tokens are generated before the answer and share llama.cpp's output limit.
 THINKING_TOKENS = 1024

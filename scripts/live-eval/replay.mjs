@@ -12,7 +12,9 @@ process.umask(0o077);
 const home = mkdtempSync(resolve(tmpdir(), 'live-synthetic-'));
 process.env.TARS_HOME = home;
 process.env.HOME = home;
-const { liveReply } = await import(resolve(dist, 'companion/live-turn.js'));
+// Optional baseline host, same synthetic input and compatible socket.
+const baseline = process.env.LIVE_BASELINE_DIST;
+const { liveReply } = await import(resolve(baseline ?? dist, 'companion/live-turn.js'));
 const { intelligence } = await import(resolve(dist, 'realtime/intelligence.js'));
 const { testPlanner } = await import(resolve(dist, 'companion/live-planner.js'));
 const names = {
@@ -35,10 +37,18 @@ const proxy = createServer((c) => {
 });
 await new Promise((r) => proxy.listen(state + '/agent.sock', r));
 try {
-    for (const key of ['capabilities', 'calendar', 'followup', 'correction', 'refusal', 'chat']) {
-        const t = await testPlanner(home)(intelligence(home), key, AbortSignal.timeout(30000));
-        console.log('probe', key, JSON.stringify(t));
-    }
+    if (!baseline)
+        for (const key of [
+            'capabilities',
+            'calendar',
+            'followup',
+            'correction',
+            'refusal',
+            'chat'
+        ]) {
+            const t = await testPlanner(home)(intelligence(home), key, AbortSignal.timeout(30000));
+            console.log('probe', key, JSON.stringify(t));
+        }
     if (process.argv.includes('--answers'))
         await (await import('./answers.mjs')).evaluate(dist, home);
     for await (const line of createInterface({ input: process.stdin })) {
@@ -74,14 +84,28 @@ try {
             AbortSignal.timeout(35000),
             live,
             async () => [],
-            async () => 'Offline reasoning fixture.'
+            async () => {
+                stages.push('live_escalate');
+                return 'Offline reasoning fixture.';
+            }
         );
         const ms = Math.round(performance.now() - start);
+        // The 1.60 host had no planner stages. Recognize its fixed outcomes;
+        // count other direct replies as chat, not as evidence of tool success.
+        if (baseline && !reads.length) {
+            if (
+                /^(?:could you clarify|¿puedes repetir|please specify|especifica el día|to check mail headers|para buscar correos)/iu.test(
+                    reply
+                )
+            )
+                stages.push('live_clarify');
+            else stages.push('live_answer');
+        }
         const decision = reads.length
             ? reads.join(',')
             : stages.includes('live_capabilities')
               ? 'capabilities'
-              : /read-only|solo lectura/iu.test(reply)
+              : /read-only|solo lectura|no puedo hacer cambios/iu.test(reply)
                 ? 'decline'
                 : /^(?:de acuerdo|okay|no hice|I haven’t looked)/iu.test(reply)
                   ? 'no_action'
