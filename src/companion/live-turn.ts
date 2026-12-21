@@ -287,7 +287,12 @@ export async function liveReply(
     const deep = async () => {
         signal.throwIfAborted();
         live?.update({ activity: 'Thinking with Core' });
-        const reply = await reason(JSON.stringify(history));
+        // Do not replay unrelated commands as part of a self-contained question.
+        const followUp =
+            /\b(?:it|its|they|them|this|that|these|those|both|previous|again|more|earlier|above|eso|esto|ambos|anterior|ellos|ellas)\b/iu.test(
+                s
+            );
+        const reply = await reason(followUp ? JSON.stringify(history) : '[]');
         return personalClaim.test(reply.replaceAll('’', "'")) ? clarify : reply;
     };
     if (

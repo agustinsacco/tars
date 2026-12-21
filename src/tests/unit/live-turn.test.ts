@@ -104,6 +104,14 @@ describe('automatic Live requests', () => {
     it('answers casual speech and sends reasoning to a tool-free Core', async () => {
         expect(await ask('What is the capital of France?')).toBe('Synthetic reply');
         expect(await ask('Compare these approaches in depth')).toBe('A longer answer.');
+        const prior = {
+            ...turn,
+            recent: () => [{ role: 'user' as const, text: 'Cancel my meeting' }]
+        };
+        await liveReply(home, 'Compare two plus two and four.', signal, prior, workers, reason);
+        expect(reason).toHaveBeenLastCalledWith('[]');
+        await liveReply(home, 'Explain that in depth', signal, prior, workers, reason);
+        expect(reason).toHaveBeenLastCalledWith(expect.stringContaining('Cancel my meeting'));
         const runCompanion = vi.fn(async () => 'Core response.');
         const run = companionTurn({
             home,
@@ -139,13 +147,7 @@ describe('automatic Live requests', () => {
             { transcript: text, instructions: '', live: true },
             turn
         );
-        expect(runCompanion).toHaveBeenCalledWith(
-            JSON.stringify({ recentConversation: [], userTranscript: text }),
-            signal,
-            true,
-            expect.any(String),
-            []
-        );
+        expect(runCompanion).toHaveBeenCalledWith(text, signal, true, expect.any(String), []);
     });
     it('keeps tool failures honest and aborts without falling through to Core', async () => {
         workers.mockRejectedValueOnce(new Error('secret'));
