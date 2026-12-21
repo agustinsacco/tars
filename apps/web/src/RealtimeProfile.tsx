@@ -6,6 +6,7 @@ import './RealtimeProfile.css';
 
 export interface LiveSetupView {
     installed: boolean;
+    backends?: ('cpu' | 'vulkan')[];
     enabled: boolean;
     running: boolean;
     ready: boolean;
@@ -195,12 +196,12 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                             <option value="vulkan">AMD GPU · Vulkan</option>
                         </select>
                     </label>
-                    {!view.installed ? (
+                    {!(view.backends?.includes(backend) ?? view.installed) ? (
                         <>
                             <p>
-                                Download about 5 GiB to your host: Gemma 4 E4B from Hugging Face,
-                                llama.cpp and Nemotron 3.5 ASR from GitHub, and runtime packages
-                                from PyPI.
+                                {view.installed
+                                    ? 'Download the additional llama.cpp runtime from GitHub. Your existing models will be reused.'
+                                    : 'Download about 5 GiB to your host: Gemma 4 E4B from Hugging Face, llama.cpp and Nemotron 3.5 ASR from GitHub, and runtime packages from PyPI.'}
                             </p>
                             <p className="sub">
                                 Recognition and local replies run on your host. Setup enables the

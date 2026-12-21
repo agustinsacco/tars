@@ -95,11 +95,11 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 
 ## Speak, dictate or type
 
-- **Live voice:** start from Talk in personal mode. A ready Haru host and compatible app stream speech in both directions. On Android, update the signed app in place for the native microphone, speaker and persistent connection. No new pairing is required.
-- **Standard voice:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
+- **Live voice:** start from Talk in personal mode. Start only when you want speech to enter your conversation. On Android, update the signed app in place for the native microphone, speaker and persistent connection. No new pairing is required.
+- **Classic voice:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
   submits the recording. Tars listens again after each spoken reply while the app is open.
   For a single turn, hold the mark until listening, then release to finish.
-  Standard voice sends a final transcript directly; a recognized reminder can schedule work.
+  Classic voice sends a final transcript directly; a recognized reminder can schedule work.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
   before pressing Send. **Settings → Voice & touch** has local mic and clip tests, not a host
   inference test.
@@ -116,13 +116,15 @@ devices. Restart the host speech service after an upgrade. Voice Studio lets you
 and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
 different with other text or a different runtime.
 
-Live voice uses local Haru for conversation. Adjust tone, accent or an authorized reference in voice settings. Haru cannot check facts or take actions. Review the microphone transcript before sending it to Core. You can keep talking while Core works. Only trust the separate Core result. Verified replies use the standard speech voice. When Haru refreshes its temporary context it forgets its side of the conversation, not your Core history.
+Open **Settings → Voice & touch → Live voice** to download and enable recognition and local replies. Live uses Nemotron for streaming recognition, Gemma for short replies and Core for deeper questions. Voice Studio controls the speaking voice. Set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
 
-For [supported hosts](https://github.com/agustinsacco/tars/tree/main/services/voice#haru-realtime-voice), install the runtime separately. After reviewing the download and hardware requirements, run:
+Live saves finalized speech to the shared conversation and can run read-only tools automatically. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. Use text for changes. Stop audio ends listening and playback, not pending work.
+
+On a [supported host](https://github.com/agustinsacco/tars/tree/main/services/voice#live-voice), you can also install from the terminal:
 
 ```bash
-tars voice realtime install --yes
-tars voice realtime enable --yes
+tars voice realtime install --yes cpu
+tars voice realtime configure auto 820
 tars voice realtime status
 ```
 

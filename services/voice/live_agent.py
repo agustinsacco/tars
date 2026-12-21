@@ -68,7 +68,7 @@ FORCE_PAUSE_MS = 4000
 STALL_MS = 2000
 NOISE_MS = 2000
 MAX_UTTERANCE_MS = 60000
-MAX_TRANSCRIPT = 2000
+MAX_TRANSCRIPT = 1500
 
 # Endings that usually mean the speaker is mid-thought or about to correct themselves.
 CONTINUES = frozenset('''
@@ -155,7 +155,9 @@ def parse(line):
             raise Invalid
         request['pcm'] = pcm
     elif op == 'answer':
-        _keys(request, ('op', 'text'), ('history',))
+        _keys(request, ('op', 'text'), ('history', 'style'))
+        if 'style' in request:
+            _text(request['style'], 1200)
         _text(request['text'])
         history = request.get('history', [])
         if not isinstance(history, list) or len(history) > MAX_HISTORY:
@@ -353,8 +355,8 @@ def answer_text(content):
     return cut.rsplit(' ', 1)[0].rstrip(',;:') + '…'
 
 
-def answer_messages(text, history):
-    messages = [{'role': 'system', 'content': ANSWER_SYSTEM}]
+def answer_messages(text, history, style=''):
+    messages = [{'role': 'system', 'content': (clean(style) + ' ' + ANSWER_SYSTEM).strip()}]
     for item in history[-HISTORY_TURNS:]:
         messages.append({'role': item['role'], 'content': clean(item['text'])[:HISTORY_TEXT]})
     messages.append({'role': 'user', 'content': clean(text)})
@@ -416,8 +418,8 @@ class Model:
         finally:
             self.waiting -= 1
 
-    async def answer(self, text, history):
-        reply = answer_text(await self.chat(answer_messages(text, history), ANSWER_TOKENS, ANSWER_SECONDS))
+    async def answer(self, text, history, style=''):
+        reply = answer_text(await self.chat(answer_messages(text, history, style), ANSWER_TOKENS, ANSWER_SECONDS))
         if not reply:
             raise Offline
         return reply
@@ -451,6 +453,7 @@ class Agent:
         self.asr = asr
         self.model = model
         self.lane_owner = None
+        self.preview = None
         self.connections = 0
         self.writers = set()
         self.decoder = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -458,6 +461,33 @@ class Agent:
     def close(self):
         for writer in self.writers:
             writer.close()
+
+    def clear_preview(self):
+        if self.preview:
+            _, task, expiry = self.preview
+            expiry.cancel()
+            if not task.done():
+                task.cancel()
+            self.preview = None
+
+    def speculate(self, lane, reply):
+        # Only predict a label. Never fetch data, take an action, persist a turn or
+        # play speech before the endpoint. A correction invalidates the prediction.
+        text = reply.get('partial') or reply.get('final')
+        if self.preview and (reply.get('skipped') or (text and text != self.preview[0])):
+            self.clear_preview()
+        if (not text or self.preview or not reply.get('partial') or continues(text)
+                or (lane.samples - lane.last_voice) * 1000 < 240 * RATE):
+            return
+
+        async def predict():
+            try:
+                return await self.model.route(text)
+            except Exception:
+                return None
+
+        loop = asyncio.get_running_loop()
+        self.preview = (text, loop.create_task(predict()), loop.call_later(4, self.clear_preview))
 
     async def dispatch(self, owner, line):
         try:
@@ -482,11 +512,20 @@ class Agent:
                 except Exception:
                     owner['lane'] = None
                     self.lane_owner = None
+                    self.clear_preview()
                     raise Offline from None
+                if self.lane_owner is owner:
+                    self.speculate(lane, reply)
             elif op == 'answer':
-                reply = {'text': await self.model.answer(request['text'], request['history'])}
+                reply = {'text': await self.model.answer(request['text'], request['history'], request.get('style', ''))}
             else:
-                reply = {'route': await self.model.route(request['text'])}
+                prediction = None
+                if self.preview and self.preview[0] == request['text']:
+                    _, prediction, expiry = self.preview
+                    expiry.cancel()
+                    self.preview = None
+                label = await prediction if prediction else None
+                reply = {'route': label or await self.model.route(request['text'])}
             reply['ms'] = round((time.perf_counter() - started) * 1000, 1)
             return reply
         except Invalid:
@@ -522,6 +561,7 @@ class Agent:
             self.connections -= 1
             self.writers.discard(writer)
             if self.lane_owner is owner:
+                self.clear_preview()
                 self.lane_owner = None
             owner['lane'] = None
             writer.close()

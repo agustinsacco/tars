@@ -47,48 +47,12 @@ program
     .allowUnknownOption()
     .action(async (args: string[]) => {
         if (args[0] === 'realtime') {
-            const setup = args[1] === 'install' && args[2] === '--yes' && args.length === 3;
-            const service =
-                (args.length === 3 && args[1] === 'enable' && args[2] === '--yes') ||
-                (args.length === 2 && ['start', 'stop', 'restart', 'disable'].includes(args[1]));
-            if (!setup && !service && (args.length !== 2 || !['run', 'status'].includes(args[1])))
-                throw Error(
-                    'Use tars voice realtime status | install --yes | run | enable --yes | start | stop | restart | disable. Install downloads ~10 GiB of third-party code and weights and compiles local GPU software.'
+            const { liveCli } = await import('../realtime/management.js');
+            process.exitCode = await liveCli(getTarsHome(), args.slice(1)).catch(() => {
+                console.error(
+                    'Live voice command failed. Check host support and use tars voice realtime status | install --yes [cpu|vulkan] | enable --yes [cpu|vulkan] | configure auto|en|es 480-1500 | start | stop | restart | disable.'
                 );
-            const home = getTarsHome();
-            if (args[1] === 'status') {
-                const { probeEngine } = await import('../realtime/engine.js');
-                console.log(JSON.stringify(await probeEngine(home, AbortSignal.timeout(3000))));
-                return;
-            }
-            const { spawn } = await import('node:child_process');
-            const { fileURLToPath } = await import('node:url');
-            const { userInfo } = await import('node:os');
-            const script = fileURLToPath(
-                new URL(
-                    setup
-                        ? '../../services/voice/haru_install.py'
-                        : service
-                          ? '../../services/voice/haru_service.py'
-                          : '../../services/voice/haru.py',
-                    import.meta.url
-                )
-            );
-            const child = spawn(
-                '/usr/bin/python3',
-                ['-I', '-B', script, ...(setup ? ['--yes'] : [service ? args[1] : 'run', home])],
-                {
-                    stdio: ['ignore', 'inherit', 'inherit'],
-                    env: {
-                        HOME: userInfo().homedir,
-                        PATH: '/usr/bin:/bin',
-                        ...(service ? { XDG_RUNTIME_DIR: '/run/user/' + userInfo().uid } : {})
-                    }
-                }
-            );
-            process.exitCode = await new Promise<number>((resolve, reject) => {
-                child.once('error', reject);
-                child.once('exit', (code) => resolve(code ?? 1));
+                return 1;
             });
             return;
         }

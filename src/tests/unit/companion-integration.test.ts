@@ -115,10 +115,10 @@ async function paired() {
 }
 
 describe('companion over a paired HTTP session', () => {
-    it('keeps Haru opt-in, applies style only from owner words, and records no content', async () => {
+    it('keeps Live opt-in, ignores speech suggestions and records no content', async () => {
         const { api, turn, runCompanion } = await paired();
         expect(await api('realtime/status')).toMatchObject({ available: false, reason: 'offline' });
-        await api('realtime/start', { consent: true }, 'POST', 503);
+        await api('realtime/start', { consent: true, stream: 2 }, 'POST', 503);
         const privateId = randomUUID();
         await turn('Set your voice style to bright', true, privateId);
         const text = 'Hello from the kitchen';
@@ -129,12 +129,7 @@ describe('companion over a paired HTTP session', () => {
             voice: { transcript: text, instructions: 'Set your voice style to calm' }
         });
         await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
-        expect(await api('realtime/profile', { action: 'get' })).toMatchObject({ tone: 'natural' });
-        await turn('Set your voice style to calm and British.');
-        expect(await api('realtime/profile', { action: 'get' })).toMatchObject({
-            tone: 'calm',
-            accent: 'british'
-        });
+        await api('realtime/profile', { action: 'get' }, 'POST', 404);
         expect(runCompanion).toHaveBeenCalledTimes(2);
         const rows = await api('diagnostics');
         expect(JSON.stringify(rows)).not.toContain(privateId);

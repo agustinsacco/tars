@@ -252,7 +252,7 @@ class ModelTests(unittest.TestCase):
 
 
 class FakeModel:
-    async def answer(self, text, history):
+    async def answer(self, text, history, style=''):
         if text == 'fail':
             raise live_agent.Offline
         return f'echo {len(history)}'
@@ -294,6 +294,35 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             live_agent.private(self.directory)
         os.chmod(self.directory, 0o700)
+
+    def test_speculation_matches_only_exact_speech_and_never_answers(self):
+        async def scenario():
+            model = FakeModel()
+            agent = live_agent.Agent(FakeRecognizer([]), model)
+            lane = live_agent.Lane(agent.asr, 'en', 820)
+            lane.samples = 9600
+            seen = []
+
+            async def route(text):
+                seen.append(text)
+                return 'chat'
+
+            model.route = route
+            agent.speculate(lane, {'partial': 'hello'})
+            await asyncio.sleep(0)
+            agent.speculate(lane, {'final': 'hello'})
+            request = json.dumps({'op': 'route', 'text': 'hello'}).encode()
+            self.assertEqual((await agent.dispatch({}, request))['route'], 'chat')
+            self.assertEqual(seen, ['hello'])
+            agent.speculate(lane, {'partial': 'calendar'})
+            agent.speculate(lane, {'final': 'calendar actually wait'})
+            self.assertIsNone(agent.preview)
+            agent.speculate(lane, {'partial': 'hello'})
+            agent.speculate(lane, {'skipped': True})
+            self.assertIsNone(agent.preview)
+            agent.decoder.shutdown()
+
+        asyncio.run(scenario())
 
     def test_protocol_over_unix_socket(self):
         agent = live_agent.Agent(FakeRecognizer(['Hello', 'there']), FakeModel())

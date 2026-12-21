@@ -60,7 +60,7 @@ const found = (count: number): ToolActivitySummary => (count ? 'Found results' :
 
 const DECLINED_READ = /\b(?:not|don't|don’t|never|without)\b/i;
 const CALENDAR_INTENT =
-    /\b(calendar|events?|scheduled?|appointments?|meetings?|agenda|upcoming|calls?|reminders?)\b/i;
+    /\b(calendar|events?|scheduled?|appointments?|meetings?|agenda|upcoming|calls?|reminders?|calendario|reuniones|citas|eventos|tengo (?:alguna reunión|algo))\b/i;
 // A draft, quoted message or instruction not to read mail is not a grant. Match
 // the owner's complete request, not words or addresses found anywhere in it.
 function requestedSender(text: string): string | undefined {

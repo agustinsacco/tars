@@ -1,5 +1,6 @@
 """Manage the owner-opted-in LIVE runtime and exactly one systemd user unit."""
 
+import grp
 import importlib.util
 import json
 import os
@@ -113,9 +114,30 @@ def unit_path():
     return owner_home() / '.config/systemd/user' / NAME
 
 
+def unit_directories(path, *, create=False):
+    # Ubuntu's default umask creates 0775 directories under a user-private group.
+    # Do not chmod shared systemd configuration or trust a group with other accounts.
+    account = owner_home()
+    provision.safe_ancestors(account / '.config')
+    for directory in (account / '.config', account / '.config/systemd', path.parent):
+        if create:
+            directory.mkdir(mode=0o700, exist_ok=True)
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o002:
+            raise LiveProblem('unsafe-path')
+        if info.st_mode & 0o020:
+            owner = pwd.getpwuid(os.getuid())
+            group = grp.getgrgid(info.st_gid)
+            if (info.st_gid != owner.pw_gid or group.gr_name != owner.pw_name
+                    or set(group.gr_mem) - {owner.pw_name}
+                    or any(p.pw_gid == info.st_gid and p.pw_uid != owner.pw_uid for p in pwd.getpwall())
+                    or 'system.posix_acl_access' in os.listxattr(directory)):
+                raise LiveProblem('unsafe-path')
+
+
 def unit_backend(path, home):
     try:
-        provision.safe_ancestors(path)
+        unit_directories(path)
         with provision.owner_read(path, 8192) as stream:
             content = stream.read(8193)
     except FileNotFoundError:
@@ -178,7 +200,7 @@ def status(home, requested):
             required = provision.BACKEND_DISK_MIB if installed else provision.FRESH_DISK_MIB
             if free < required:
                 problem = 'low-disk'
-    result = dict(installed=backend in installed, enabled=enabled, running=running, backend=backend,
+    result = dict(installed=backend in installed, backends=list(installed), enabled=enabled, running=running, backend=backend,
                   supported=compatible, availableMiB=available, freeMiB=free)
     if problem:
         result['problem'] = problem
@@ -204,10 +226,7 @@ def manage(home, action, requested=None):
     if action == 'enable':
         preflight(home, requested, check_memory=props.get('ActiveState') != 'active')
         if selected is None:
-            account_home = path.parents[3]
-            for folder in (account_home / '.config', account_home / '.config/systemd', path.parent):
-                provision.directory(folder, private=False, create=True)
-            provision.safe_ancestors(path)
+            unit_directories(path, create=True)
             provision.atomic_file(path, unit(home, requested), replace=False)
         elif selected != requested:
             provision.atomic_file(path, unit(home, requested))
@@ -248,7 +267,7 @@ def sandbox(home, backend, directory):
                         '--setenv', 'VK_DRIVER_FILES', RADEON])
     command.extend(['--ro-bind', str(root), '/models', '--ro-bind', str(root / 'bin' / backend), '/models/bin',
                     '--ro-bind', str(agent), '/live_agent.py', '--bind', str(directory), '/run/live',
-                    '/models/env/bin/python', '-I', '-B', '/live_agent.py'])
+                    '/models/env/bin/python', '-I', '-B', '/live_agent.py', 'serve'])
     return command
 
 

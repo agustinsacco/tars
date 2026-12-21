@@ -126,7 +126,7 @@ class LiveServiceTest(unittest.TestCase):
             self.assertNotIn(str(self.home), args)
             idx = args.index('/models/bin', args.index('/models') + 1)
             self.assertEqual(args[idx - 2:idx], ['--ro-bind', str(self.home / 'voice/live-v1/bin' / backend)])
-            self.assertEqual(args[-4:], ['/models/env/bin/python', '-I', '-B', '/live_agent.py'])
+            self.assertEqual(args[-5:], ['/models/env/bin/python', '-I', '-B', '/live_agent.py', 'serve'])
             self.assertEqual(service.RENDER in args, backend == 'vulkan')
             self.assertEqual('/sys' in args, backend == 'vulkan')
             self.assertEqual(service.RADEON in args, backend == 'vulkan')

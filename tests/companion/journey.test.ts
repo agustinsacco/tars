@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { exerciseDuplex, simulatedHaru } from './duplex.js';
+import { exerciseDuplex, simulatedVoice } from './duplex.js';
 import type { LiveTurn } from '../../src/gateway/gateway-types.js';
 import { chromium, expect, type Browser, type Page } from 'playwright/test';
 
@@ -230,12 +230,12 @@ test('two paired browsers share durable companion state but not private turns', 
             return isPrivate ? 'Private reply.' : answer;
         }
     };
-    const options = { home, supervisor, model: 'Local' };
+    const options = { home, supervisor, model: 'Local', listWorkers: async () => [] };
     const { Diagnostics } = await import('../../src/gateway/diagnostics.js');
     const { RealtimeSessions } = await import('../../src/realtime/session.js');
     const diagnostics = new Diagnostics(home);
     const realtime = new RealtimeSessions(home, () => () => {});
-    const engine = await simulatedHaru(home);
+    const engine = await simulatedVoice(home);
     const gateway = new GatewayServer({
         home,
         diagnostics,
@@ -308,7 +308,7 @@ test('two paired browsers share durable companion state but not private turns', 
         await browser?.close();
         realtime.stop();
         await gateway.stop();
-        engine.close();
+        await engine.close();
         diagnostics.close();
         closeMemoryLedgers();
     }
