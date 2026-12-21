@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.62.0](https://github.com/agustinsacco/tars/compare/v1.61.0...v1.62.0) (2026-12-21)
+
+
+### Features
+
+* link Google Workspace CLI alongside OAuth and hand Live write reviews to Core ([#222](https://github.com/agustinsacco/tars/issues/222)) ([3999edc](https://github.com/agustinsacco/tars/commit/3999edc18e4b94bb507e65e3e727e310b0468f51))
+
 ## [1.61.0](https://github.com/agustinsacco/tars/compare/v1.60.0...v1.61.0) (2026-12-21)
 
 
