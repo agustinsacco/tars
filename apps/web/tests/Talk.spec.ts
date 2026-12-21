@@ -98,6 +98,53 @@ test('Timeline keeps the reading position across pages, jumps to latest and sear
     await expect(latest).toBeInViewport();
 });
 
+test('Reply details disclose only known processing paths and elapsed time on demand', async ({
+    page
+}) => {
+    const reply = (id: string, route: string, elapsedMs = 42) => ({
+        ...row(id, `Answer ${id}`),
+        provenance: { route, elapsedMs, raw: 'sensitive metadata' }
+    });
+    const { turn } = await open(page, [
+        row('old', 'Older host'),
+        reply('unknown', 'secret route'),
+        reply('invalid', 'core', -1),
+        { ...reply('mine', 'core'), role: 'user' },
+        reply('local', 'local'),
+        reply('model', 'gemma'),
+        reply('directHandoff', 'escalation'),
+        reply('handoff', 'gemma_escalation')
+    ]);
+    const summaries = page.locator('summary', { hasText: 'Reply details' });
+    await expect(summaries).toHaveCount(4);
+    const local = page.getByText(/Only rule-based steps/);
+    await expect(local).toBeHidden();
+    await summaries.first().focus();
+    await page.keyboard.press('Enter');
+    await expect(local).toBeVisible();
+    await expect(page.getByText('Host time including queue: 42 ms').first()).toBeVisible();
+    await page.keyboard.press('Space');
+    await expect(local).toBeHidden();
+    await summaries.nth(1).click();
+    await expect(page.getByText('Local · Live requested Gemma inference.')).toBeVisible();
+    await summaries.nth(2).click();
+    await expect(page.getByText('Live requested escalation to Core.')).toBeVisible();
+    await summaries.last().click();
+    await expect(page.getByText(/then escalation to Core/)).toBeVisible();
+    await expect(page.getByText(/secret route|sensitive metadata/)).toHaveCount(0);
+    Object.assign(turn, {
+        state: 'done',
+        text: 'New reply',
+        provenance: { route: 'core', elapsedMs: 80 }
+    });
+    await field(page).fill('New question');
+    await field(page).press('Enter');
+    await expect(summaries).toHaveCount(5);
+    await summaries.last().click();
+    await expect(page.getByText('Core processed this turn.')).toBeVisible();
+    await expect(page.getByText('Host time including queue: 80 ms')).toBeVisible();
+});
+
 test('Markdown renders GFM, omits unsafe resources and supports copy and multiline quote', async ({
     page
 }) => {
@@ -218,8 +265,10 @@ test('Composer accepts file selection, drop and paste; sends only retained attac
     await button(page, 'Remove paste.txt').click();
     turn.state = 'done';
     turn.text = 'Reviewed';
+    Object.assign(turn, { provenance: { route: 'core', elapsedMs: 123 } });
     await button(page, 'Send message').click();
     await expect(page.getByText('Reviewed')).toBeVisible();
+    await expect(page.getByText('Reply details')).toHaveCount(0);
     expect(turns).toMatchObject([
         {
             text: 'Please review the attached files.',
@@ -245,6 +294,10 @@ test('Composer accepts file selection, drop and paste; sends only retained attac
     await expect(page.getByText('notes.txt')).toHaveCount(0);
     await expect(page.getByText('draft.txt')).toHaveCount(0);
     await expect(button(page, 'Load older messages')).toHaveCount(0);
+    await field(page).fill('Private message');
+    await field(page).press('Enter');
+    await expect(page.getByText('Reviewed')).toBeVisible();
+    await expect(page.getByText('Reply details')).toHaveCount(0);
     expect(history).toEqual([]);
 });
 

@@ -5,6 +5,7 @@ import { useConnection, type Message } from './api';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
 import { CopyButton, Markdown } from './Markdown';
+import { ReplyDetails, type WithProvenance } from './ReplyDetails';
 import { ToolActivity } from './ToolActivity';
 import { IconButton, Loading, Problem } from './ui';
 
@@ -25,8 +26,9 @@ const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 const Entry = memo(function Entry({
     message,
     name,
-    quote
-}: Pick<TimelineProps, 'name' | 'quote'> & { message: Message }) {
+    quote,
+    privateMode
+}: Pick<TimelineProps, 'name' | 'quote' | 'privateMode'> & { message: Message & WithProvenance }) {
     const mine = message.role === 'user';
     const at = new Date(message.at);
     return (
@@ -54,6 +56,9 @@ const Entry = memo(function Entry({
                 <div className="chatText">{message.text}</div>
             ) : (
                 <Markdown text={message.text} />
+            )}
+            {message.role === 'assistant' && !privateMode && !message.files?.length && (
+                <ReplyDetails provenance={message.provenance} />
             )}
             {!!message.files?.length && (
                 <div className="chatFiles flex wrap">
@@ -212,7 +217,12 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                                         {date === today ? 'Today' : date}
                                     </div>
                                 )}
-                                <Entry message={message} name={name} quote={quote} />
+                                <Entry
+                                    message={message}
+                                    name={name}
+                                    quote={quote}
+                                    privateMode={privateMode}
+                                />
                             </Fragment>
                         );
                     })}

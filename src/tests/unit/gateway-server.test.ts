@@ -253,6 +253,51 @@ describe('GatewayServer', () => {
         expect(statuses.at(-1)).toBe(429);
     });
 
+    it('projects safe processing details onto the sender’s completed reply and history pages only', async () => {
+        const { port, home } = await startGateway({
+            run: async (_text, _signal, _private, _effect, _voice, live) => {
+                live!.trace!('live_plan', 'private argument');
+                live!.trace!('live_escalate');
+                return 'Answer';
+            }
+        });
+        const { token } = await pair(port, home);
+        const other = await pair(port, home, 'Other');
+        const id = 'turn-steps';
+        await send(port, '/v2/turns', {
+            method: 'POST',
+            token,
+            body: {
+                id,
+                text: 'Question',
+                voice: { transcript: 'Question', instructions: '', live: true }
+            }
+        });
+        const { provenance } = await waitForTurn(port, token, id, 'done');
+        expect(provenance).toEqual({ route: 'gemma_escalation', elapsedMs: expect.any(Number) });
+        const history = (await send(port, '/v2/history', { token })).json();
+        expect(history.messages).toEqual([
+            { id: `${id}.user`, role: 'user', text: 'Question', at: expect.any(String) },
+            {
+                id: `${id}.assistant`,
+                role: 'assistant',
+                text: 'Answer',
+                at: expect.any(String),
+                provenance
+            }
+        ]);
+        const search = { method: 'POST', body: { query: 'answer' } };
+        expect((await send(port, '/v2/history', { token, ...search })).json().messages).toEqual([
+            expect.objectContaining({ provenance })
+        ]);
+        for (const options of [{}, search])
+            expect(
+                (
+                    await send(port, '/v2/history', { token: other.token, ...options })
+                ).body.toString()
+            ).not.toContain('provenance');
+    });
+
     it('runs turns with idempotent admission, history and cancellation', async () => {
         const { port, home, run } = await startGateway();
         const { token } = await pair(port, home);

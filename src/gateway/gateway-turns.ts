@@ -1,7 +1,12 @@
 import type { Diagnostics, CoreStage } from './diagnostics.js';
 import { isUtf8 } from 'node:buffer';
 import { hmacHex, sha256Hex } from './gateway-secrets.js';
-import type { GatewayStore, StoredToolActivity, TurnState } from './gateway-store.js';
+import type {
+    GatewayStore,
+    HistoryMessage,
+    StoredToolActivity,
+    TurnState
+} from './gateway-store.js';
 import {
     GatewayError,
     MAX_TOOL_ACTIVITY,
@@ -29,6 +34,7 @@ const MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024;
 const MAX_BUFFERED_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_PARTIAL_CHARS = 256 * 1024;
 const MAX_ACTIVITY_CHARS = 160;
+const MAX_RECENT_PROVENANCE = 200;
 export const DEFAULT_TURN_TIMEOUT_MS = 15 * 60 * 1000;
 export const PRIVATE_RETENTION_MS = 30 * 60 * 1000;
 const CANCEL_SETTLE_MS = 2000;
@@ -59,6 +65,7 @@ interface PendingTurn {
     attachments: Attachment[];
     attachmentBytes: number;
     privateMac?: string;
+    stages?: Set<CoreStage>;
     metrics?: CoreMetrics;
     partial?: string;
     activity?: string;
@@ -73,8 +80,41 @@ interface PendingTurn {
     purgeTimer?: NodeJS.Timeout;
 }
 
+/** Observed processing path, not attribution of the final text to a model. */
+export interface TurnProvenance {
+    route: 'local' | 'gemma' | 'core' | 'escalation' | 'gemma_escalation';
+    /** Admission to completion, including queue time. */
+    elapsedMs: number;
+}
+
+const RULE_BASED_STAGES = new Set<CoreStage>([
+    'direct',
+    'live_capabilities',
+    'live_clarify',
+    'live_blocked'
+]);
+
+function processingRoute(live: PendingTurn): TurnProvenance['route'] | undefined {
+    const stages = live.stages;
+    // Live escalation uses an ephemeral Core session without the usual Core measurements.
+    const gemma = stages?.has('live_plan') || stages?.has('live_answer');
+    if (stages?.has('live_escalate')) return gemma ? 'gemma_escalation' : 'escalation';
+    if (live.metrics || stages?.has('acquired') || stages?.has('first_text')) return 'core';
+    if (gemma) return 'gemma';
+    // `direct` also precedes inference. Only report a rule-based path if those were
+    // the only steps observed on the completed turn. Tool events alone are ambiguous.
+    if (!stages?.size) return;
+    const directLive = live.voice?.live && stages.has('direct');
+    for (const stage of stages) {
+        if (directLive && (stage === 'tool_start' || stage === 'tool_end')) continue;
+        if (!RULE_BASED_STAGES.has(stage)) return;
+    }
+    return 'local';
+}
+
 export interface TurnView {
     metrics?: CoreMetrics;
+    provenance?: TurnProvenance;
     id: string;
     state: TurnState;
     text: string;
@@ -241,6 +281,8 @@ function settleWithin(promise: Promise<void> | undefined, ms: number): Promise<v
  */
 export class GatewayTurns {
     private readonly latest = new Map<string, { id: string; metrics: CoreMetrics }>();
+    // Like metrics, scoped to the submitting device and never persisted in shared history.
+    private readonly provenance = new Map<string, { deviceId: string; value: TurnProvenance }>();
     private readonly live = new Map<string, PendingTurn>();
     private readonly queue: string[] = [];
     private bufferedAttachmentBytes = 0;
@@ -346,6 +388,23 @@ export class GatewayTurns {
         return { view: { id: input.id, state: 'queued', text: '' }, created: true };
     }
 
+    private provenanceFor(deviceId: string, messageId: string): TurnProvenance | undefined {
+        const entry = this.provenance.get(messageId);
+        return entry?.deviceId === deviceId ? entry.value : undefined;
+    }
+
+    history(
+        deviceId: string,
+        limit: number,
+        filters?: { before?: string; query?: string }
+    ): Array<HistoryMessage & { provenance?: TurnProvenance }> {
+        return this.store.listHistory(limit, filters).map((message) => {
+            const provenance =
+                message.role === 'assistant' && this.provenanceFor(deviceId, message.id);
+            return provenance ? { ...message, provenance } : message;
+        });
+    }
+
     /** Current state as seen by `deviceId`. Private turns of other devices do not exist for it. */
     view(deviceId: string, id: string): TurnView {
         const live = this.live.get(id);
@@ -369,12 +428,15 @@ export class GatewayTurns {
             throw new GatewayError(404, 'Turn not found');
         if (stored.isPrivate) throw new GatewayError(410, 'Private turn is no longer available');
         const last = this.latest.get(deviceId);
+        const provenance =
+            stored.state === 'done' && this.provenanceFor(deviceId, `${id}.assistant`);
         const tools = isTerminal(stored.state) ? this.store.turnTools(id) : undefined;
         return {
             id,
             state: stored.state,
             text: stored.result ?? '',
             ...(tools && { tools }),
+            ...(provenance && { provenance }),
             ...(last?.id === id &&
                 stored.deviceId === deviceId &&
                 stored.state === 'done' && { metrics: last.metrics })
@@ -397,6 +459,8 @@ export class GatewayTurns {
     /** Revocation fence: stops the device's queued and running work and drops private replies. */
     fenceDevice(deviceId: string): void {
         this.latest.delete(deviceId);
+        for (const [id, entry] of this.provenance)
+            if (entry.deviceId === deviceId) this.provenance.delete(id);
         for (const live of [...this.live.values()]) {
             if (live.deviceId !== deviceId) continue;
             if (isTerminal(live.state)) {
@@ -411,6 +475,7 @@ export class GatewayTurns {
     async stop(): Promise<void> {
         this.stopped = true;
         this.latest.clear();
+        this.provenance.clear();
         for (const id of this.queue.splice(0)) {
             const live = this.live.get(id);
             if (live) this.finish(live, 'failed', SHUTDOWN_NOTICE);
@@ -468,11 +533,12 @@ export class GatewayTurns {
             }),
             ...(!live.isPrivate && {
                 trace: (stage: CoreStage, tool?: string) => {
-                    if (live.state === 'running' && !live.cause)
-                        this.options.diagnostics?.record(live.deviceId, live.id, 'core', stage, {
-                            ms: performance.now() - live.admitted,
-                            tool
-                        });
+                    if (live.state !== 'running' || live.cause) return;
+                    if (shared) (live.stages ??= new Set()).add(stage);
+                    this.options.diagnostics?.record(live.deviceId, live.id, 'core', stage, {
+                        ms: performance.now() - live.admitted,
+                        tool
+                    });
                 },
                 complete: (metrics: CoreMetrics) => {
                     if (live.state === 'running' && !live.cause) {
@@ -610,8 +676,19 @@ export class GatewayTurns {
             // The store is closing; recovery on the next start marks the turn failed.
             this.reportError(live, error);
         }
-        if (state === 'done' && live.metrics && !live.isPrivate && !live.cause && !this.stopped) {
-            this.latest.set(live.deviceId, { id: live.id, metrics: live.metrics });
+        const elapsedMs = Math.round(performance.now() - live.admitted);
+        if (state === 'done' && !live.isPrivate && !live.cause && !this.stopped) {
+            if (live.metrics)
+                this.latest.set(live.deviceId, { id: live.id, metrics: live.metrics });
+            const route = !live.attachmentBytes && processingRoute(live);
+            if (route) {
+                this.provenance.set(`${live.id}.assistant`, {
+                    deviceId: live.deviceId,
+                    value: { route, elapsedMs }
+                });
+                if (this.provenance.size > MAX_RECENT_PROVENANCE)
+                    this.provenance.delete(this.provenance.keys().next().value!);
+            }
         }
         if (!live.isPrivate)
             this.options.diagnostics?.record(
@@ -619,7 +696,7 @@ export class GatewayTurns {
                 live.id,
                 'gateway',
                 state === 'done' ? state : (live.cause ?? state),
-                { ms: performance.now() - live.admitted }
+                { ms: elapsedMs }
             );
         live.state = state;
         live.result = text;
