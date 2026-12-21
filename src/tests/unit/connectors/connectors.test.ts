@@ -11,6 +11,8 @@ import {
     type MailReadGrant
 } from '../../../connectors/index.js';
 import { ConnectorError } from '../../../connectors/types.js';
+import { handleAccountManagement } from '../../../connectors/management.js';
+import { liveReply } from '../../../companion/live-turn.js';
 
 const WINDOW = { from: '2026-12-19T09:00:00Z', to: '2026-12-20T09:00:00Z' };
 const START = '2026-12-19T10:00:00.000Z';
@@ -312,7 +314,22 @@ const assert = require('node:assert/strict');
 assert.equal(process.cwd(), ${JSON.stringify(profile)});
 assert.equal(process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR, ${JSON.stringify(profile)});
 assert.equal(process.env.TARS_FAKE_CONNECTOR_TEST_ENV, undefined);
-const [service, resource, method, flag, serialized] = process.argv.slice(2);
+const args=process.argv.slice(2);
+if (args[0]==='gmail') {
+    const params=JSON.parse(args.at(-1));
+    assert.equal(args.at(-2),'--params');
+    if(args.slice(0,-2).join(' ')==='gmail users getProfile') {
+        assert.equal(params.userId,'me');
+        console.log(JSON.stringify({emailAddress:${JSON.stringify(ACCOUNT)}}));
+    } else {
+        assert.equal(args.slice(0,-2).join(' '),'gmail users messages list');
+        assert.equal(params.userId,${JSON.stringify(ACCOUNT)});
+        assert.deepEqual(params.labelIds,['INBOX']);
+        console.log(JSON.stringify({resultSizeEstimate:0}));
+    }
+    process.exit(0);
+}
+const [service, resource, method, flag, serialized] = args;
 assert.deepEqual([service, flag], ['calendar', '--params']);
 const params = JSON.parse(serialized);
 if (resource === 'calendarList' && method === 'get') {
@@ -328,7 +345,47 @@ if (resource === 'calendarList' && method === 'get') {
         vi.stubEnv('TARS_FAKE_CONNECTOR_TEST_ENV', 'must-not-be-inherited');
         try {
             const connectors = createConnectors(home, { fetch: noFetch, now: () => NOW });
-            const id = recordId(await connectors.connectGoogle(['calendar'], ACCOUNT));
+            const link = (email: string) =>
+                handleAccountManagement(home, 'POST', '/v2/accounts/gws', {
+                    provider: 'google',
+                    operations: ['calendar', 'mail'],
+                    email
+                });
+            await expect(link('other@example.test')).rejects.toMatchObject({ status: 'revoked' });
+            await expect(link(ACCOUNT)).resolves.toEqual({ ok: true });
+            await expect(link(ACCOUNT)).rejects.toMatchObject({ status: 'revoked' });
+            const id = recordId((await connectors.listHealth())[0]);
+            await expect(
+                handleAccountManagement(home, 'GET', '/v2/accounts/status', undefined)
+            ).resolves.toMatchObject({
+                accounts: expect.arrayContaining([
+                    expect.objectContaining({
+                        googleMethod: 'gws',
+                        operations: ['calendar', 'mail']
+                    })
+                ])
+            });
+            const trace = vi.fn();
+            await liveReply(
+                home,
+                'What is on my calendar today?',
+                new AbortController().signal,
+                { attachments: [], update() {}, trace },
+                undefined,
+                vi.fn()
+            );
+            expect(trace).toHaveBeenCalledWith('tool_end', 'upcoming_calendar');
+            const result = await liveReply(
+                home,
+                'Show mail from sender@example.test',
+                new AbortController().signal,
+                { attachments: [], update() {}, trace },
+                undefined,
+                vi.fn()
+            );
+            expect(result).toContain('0 matching mail headers');
+            expect(result).not.toContain('incomplete');
+            expect(trace).toHaveBeenCalledWith('tool_end', 'read_mail_headers');
             await expect(
                 connectors.readCalendar(calendarGrant('google', id))
             ).resolves.toMatchObject({ events: [], complete: true });

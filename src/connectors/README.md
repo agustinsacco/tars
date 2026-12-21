@@ -1,5 +1,11 @@
 # Read-only connectors
 
+## Choose the Google connection
+
+In personal **Accounts & tools**, choose **Use Google Workspace CLI** to link an existing, separately authorized TARS `gws` profile. Enter the primary address, select Calendar events, Inbox headers, or both, then choose **Verify and link CLI account**. TARS checks the address and reads before it saves the connection. This does not sign in, copy credentials, register an OAuth client or use a different user's shell profile. Run `tars connect setup google` on the host for profile setup instructions.
+
+Alternatively, use **Connect Google** for direct OAuth after registration. One Google account and transport are active at a time. To switch from OAuth to the CLI, disconnect first. A pending OAuth sign-in blocks CLI linking. TARS never falls back to a different identity after a failed read. Both transports use the same grants in Live and text. A paused or disconnected account is not a source of automatic reads.
+
 ## Sign in from Accounts or the host terminal
 
 Run `tars connect setup google` or `tars connect setup microsoft` on the host. Each provider needs a one-time **Web application** registration. Use a dedicated app, not the Desktop/public client used by the host-only alternatives below.

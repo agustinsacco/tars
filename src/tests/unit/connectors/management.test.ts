@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { liveReply } from '../../../companion/live-turn.js';
 import { configure } from '../../../companion/preferences.js';
 import { runConnectorCli } from '../../../connectors/cli.js';
 import { createConnectors, type ConnectorProvider } from '../../../connectors/index.js';
@@ -330,6 +331,38 @@ describe('account management', () => {
         });
     });
 
+    it('accepts only selected Google reads and preserves pending OAuth', async () => {
+        const input = { provider: 'google', email, operations: ['mail'] };
+        for (const override of [
+            { provider: 'microsoft' },
+            { operations: [] },
+            { operations: ['send'] },
+            { args: ['gmail'] },
+            { accountId: 'anything' }
+        ])
+            await expect(post('gws', { ...input, ...override })).rejects.toThrow();
+        const attempt = await begin();
+        await expect(post('gws', input)).rejects.toMatchObject({ status: 'revoked' });
+        expect((await store.pending('google'))?.id).toBe(attempt.attemptId);
+        expect(fetcher).not.toHaveBeenCalled();
+    });
+
+    it('does not let a slow CLI check supersede a new OAuth flow', async () => {
+        let attempt: string | undefined;
+        const connectors = createConnectors(home, {
+            runGws: async (args) => {
+                if (args.includes('getProfile')) return { emailAddress: email };
+                attempt ??= (await begin()).attemptId;
+                return { resultSizeEstimate: 0 };
+            }
+        });
+        await expect(
+            connectors.connectGoogle(['mail'], email, undefined, 'attach')
+        ).rejects.toMatchObject({ status: 'revoked' });
+        expect(attempt).toBeTruthy();
+        expect((await store.pending('google'))?.id).toBe(attempt);
+        expect(await store.read('google')).toBeUndefined();
+    });
     it('continues managing a host-only gws profile without importing credentials', async () => {
         const gws = vi.fn(async (args: readonly string[]) =>
             args.includes('getProfile') ? { emailAddress: email } : { resultSizeEstimate: 0 }
@@ -349,7 +382,24 @@ describe('account management', () => {
         const replacement = await begin('google', existing.accountId);
         await finishOAuthReturn(home, replacement.callback);
         await expect(fs.access(metadata)).rejects.toMatchObject({ code: 'ENOENT' });
+        const answer = await liveReply(
+            home,
+            'Show mail from sender@example.test',
+            new AbortController().signal,
+            undefined,
+            undefined,
+            vi.fn()
+        );
+        expect(answer).toContain('1 matching mail header');
         expect(await store.read('google')).toMatchObject({ id: replacement.attemptId });
+        await expect(
+            post('gws', { provider: 'google', email, operations: ['mail'] })
+        ).rejects.toMatchObject({ status: 'revoked' });
+        await expect(status()).resolves.toMatchObject({
+            accounts: expect.arrayContaining([
+                expect.objectContaining({ googleMethod: 'oauth', accountId: replacement.attemptId })
+            ])
+        });
     });
 
     it('refuses symlinked client credentials and reports exact setup guidance without revealing secrets', async () => {

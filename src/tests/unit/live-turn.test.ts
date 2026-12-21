@@ -157,6 +157,7 @@ describe('automatic Live requests', () => {
         expect(workers).not.toHaveBeenCalled();
         engine.route = 'chat';
         await ask('Compare models');
+        expect(await ask('Send an email to Lee')).toContain('read-only');
         expect(reason).not.toHaveBeenCalled();
         expect(engine.requests.at(-1)).toMatchObject({
             op: 'infer',
@@ -276,7 +277,14 @@ describe('automatic Live requests', () => {
             );
             expect(reply).toContain('read-only');
         }
-        expect(runCompanion).not.toHaveBeenCalled();
+        expect(runCompanion).toHaveBeenCalledTimes(1);
+        expect(runCompanion).toHaveBeenCalledWith(
+            'Cancel my meeting',
+            signal,
+            true,
+            expect.stringContaining('JSON proposal'),
+            []
+        );
         expect(committed).not.toHaveBeenCalled();
         const text = 'Compare renewable energy sources in detail';
         await run(
@@ -288,6 +296,53 @@ describe('automatic Live requests', () => {
             turn
         );
         expect(runCompanion).toHaveBeenCalledWith(text, signal, true, expect.any(String), []);
+    });
+    it('hands workspace writes to Core for review only, without history, reads or arbitrary output', async () => {
+        reason.mockResolvedValueOnce(
+            '{"action":"mail","recipient":"Lee","message":"Lunch at noon"}'
+        );
+        expect(await ask('Send an email to Lee: Lunch at noon')).toContain(
+            'Core draft for Lee: “Lunch at noon”. Not sent.'
+        );
+        expect(reason).toHaveBeenCalledWith('[]', 'workspace-review');
+        reason.mockResolvedValueOnce('{"action":"move","event":"reunión","time":"mañana"}');
+        expect(await ask('Mueve mi reunión para mañana')).toContain('Propuesta de Core: mover');
+        reason.mockResolvedValueOnce('{"action":"ask","field":"time"}');
+        expect(await ask('Schedule a meeting with John')).toContain('What date');
+        for (const output of [
+            'I sent the message.',
+            '{"action":"cancel","event":"invented"}',
+            '{"action":"ask","field":"time","execute":true}'
+        ]) {
+            reason.mockResolvedValueOnce(output);
+            expect(await ask('Cancel my meeting')).toBe('Live is read-only. Nothing was changed.');
+        }
+        expect(workers).not.toHaveBeenCalled();
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+    });
+    it('drops mismatched proposals, late results and provider errors', async () => {
+        reason.mockResolvedValueOnce('{"action":"cancel","event":"meeting"}');
+        expect(await ask('Create a meeting at noon')).not.toContain('cancel');
+        reason.mockRejectedValueOnce(new Error('private failure'));
+        expect(await ask('Cancel my meeting')).toBe('Live is read-only. Nothing was changed.');
+        const controller = new AbortController();
+        await expect(
+            liveReply(home, 'Cancel my meeting', controller.signal, turn, workers, async () => {
+                controller.abort();
+                return '{"action":"cancel","event":"meeting"}';
+            })
+        ).rejects.toMatchObject({ name: 'AbortError' });
+    });
+
+    it('does not escalate withdrawn or quoted writes', async () => {
+        for (const request of [
+            'Do not send that email',
+            'No envíes el correo',
+            'He said “cancel my meeting”',
+            'Never delete my calendar'
+        ])
+            await ask(request);
+        expect(reason).not.toHaveBeenCalled();
     });
     it('keeps tool failures honest and aborts without falling through to Core', async () => {
         workers.mockRejectedValueOnce(new Error('secret'));
