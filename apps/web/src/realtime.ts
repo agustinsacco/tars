@@ -1,4 +1,6 @@
-import { DuplexLink, FrameClock, type Frame } from './duplex';
+import { AudioWindow } from './frameClock';
+import { TurnGate, matchesPlayback } from './turnGate';
+import { DuplexLink, type Frame } from './duplex';
 import { mobile, native, type Client, ApiError } from './api';
 import { NativeSpeaker } from './nativeSpeaker';
 import { playSpeechStream } from './stream';
@@ -40,7 +42,23 @@ type Diagnostic =
           event: 'capture' | 'speech' | 'roundtrip' | 'jitter' | 'stream_ready';
           ms: number;
       }
-    | { event: 'interruption' | 'overrun' | 'disconnect'; count: number }
+    | {
+          event:
+              | 'interruption'
+              | 'overrun'
+              | 'disconnect'
+              | 'audio_backlog'
+              | 'audio_recovered'
+              | 'capture_gap'
+              | 'ack_gap'
+              | 'playback_end'
+              | 'mic_ready'
+              | 'overlap'
+              | 'speech_to_ready'
+              | 'echo_skipped';
+          count?: number;
+          ms?: number;
+      }
     | { event: 'delegate'; turnId: string }
     | { event: 'quality'; rating: 1 | 2 | 3 | 4 | 5 };
 
@@ -73,14 +91,20 @@ export class RealtimeAudio {
     private watchdog?: number;
     private readonly bridge = mobile ? window.__tarsDuplex : undefined;
     private link?: DuplexLink;
-    private readonly clock = new FrameClock();
+    private readonly window = new AudioWindow();
+    private readonly gate = new TurnGate();
     private started = 0;
     private captured = false;
-    private echoUntil = 0;
-    private overlapQuietMs = 0;
-    private ambient = 0;
+    private lastCapture = 0;
+    private lastVoice = 0;
+    private speechEnd = 0;
+    private playbackEnd = 0;
+    private reply = '';
+    private resumeQuiet = 0;
+    private quietAfter?: number;
+    private lastAck = 0;
+    private suppressed = 0;
     private readonly mutedFrames = new Set<number>();
-    private interruptMs = 0;
     private outputLevel = 0;
     private micLevel = 0;
     private lastFinal?: string;
@@ -92,7 +116,7 @@ export class RealtimeAudio {
         private api: Client,
         private render: (state: LiveAudio) => void,
         private prefs: AudioPrefs,
-        private submit: (source: RealtimeAudio, id: string, text: string) => void
+        private submit: (source: RealtimeAudio, id: string, text: string, overlap: boolean) => void
     ) {}
 
     // Only the latest uninterrupted utterance can speak, once, on its original session.
@@ -124,13 +148,25 @@ export class RealtimeAudio {
                   this.outputLevel = level;
               })
             : undefined;
+        let audible = 0;
+        const speechEnd = this.speechEnd;
         let played = false,
             stream = true;
         const ready = () => {
             signal.throwIfAborted();
             if (played) return;
             played = true;
+            audible = performance.now();
+            this.reply = answer;
             this.outputLevel = 0;
+            this.gate.reset();
+            this.playbackEnd = 0;
+            this.lastVoice = 0;
+            this.suppressed = 0;
+            this.resetInput();
+            signal.throwIfAborted();
+            if (speechEnd)
+                this.report({ event: 'speech_to_ready', ms: Math.round(audible - speechEnd) });
             this.update({ playing: true });
             this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
         };
@@ -199,8 +235,13 @@ export class RealtimeAudio {
             this.meter?.disconnect();
             this.meter = undefined;
             this.reading = undefined;
-            if (played) this.echoUntil = audio.currentTime + 0.3 + (audio.outputLatency || 0);
-            if (this.active()) this.update({ reading: false, playing: false, tail: played });
+            if (!this.active()) return;
+            if (played) {
+                this.playbackEnd = performance.now();
+                this.report({ event: 'playback_end', ms: Math.round(this.playbackEnd - audible) });
+                this.gate.tail(this.bridge ? 0 : (audio.outputLatency || 0) * 1000);
+            }
+            this.update({ reading: false, playing: false, tail: this.gate.guarded });
         }
     }
 
@@ -227,11 +268,15 @@ export class RealtimeAudio {
         this.input?.getAudioTracks().forEach((track) => {
             track.enabled = mic;
         });
-        this.pcm = new RealtimePcm();
-        this.discardReplies = this.clock.depth;
+        this.window.clear();
+        this.lastCapture = 0;
+        this.resetInput();
+        if (this.abort.signal.aborted) return;
+        this.gate.reset();
+        this.lastVoice = this.playbackEnd = 0;
         this.micLevel = 0;
         this.lastFinal = undefined;
-        this.overlapQuietMs = 180;
+        this.resumeQuiet = 180;
         this.update({ mic, speaking: false, transcript: undefined, note: undefined });
     }
 
@@ -249,6 +294,10 @@ export class RealtimeAudio {
         if (this.abort.signal.aborted) return;
         this.readId = undefined;
         this.abort.abort();
+        this.window.clear();
+        this.gate.reset();
+        this.pcm = new RealtimePcm();
+        this.reply = '';
         clearTimeout(this.watchdog);
         if (this.node) {
             this.node.port.onmessage = this.node.onprocessorerror = null;
@@ -382,32 +431,13 @@ export class RealtimeAudio {
         return Math.sqrt(sum / samples.length);
     }
 
-    // The local post-AEC detector can stop speech, never authorize a turn. Keep
-    // overlap and the speaker tail out of the recognizer even when barging in.
-    private interrupt(level: number, ms: number) {
-        if (this.state.playing && this.meter) {
-            this.meter.getFloatTimeDomainData(this.output);
-            this.outputLevel = Math.max(
-                this.rms(this.output),
-                this.outputLevel * Math.exp(-ms / 400)
-            );
-        }
-        const threshold = this.state.playing ? Math.max(0.045, this.outputLevel * 1.1) : 0.018;
-        if (level < threshold || (this.state.playing && !this.prefs.barge)) {
-            this.interruptMs = 0;
-            return;
-        }
-        this.interruptMs += ms;
-        const delay =
-            this.prefs.sensitivity === 'Quick'
-                ? 60
-                : this.prefs.sensitivity === 'Gentle'
-                  ? 160
-                  : 100;
-        if (this.interruptMs < delay) return;
-        if (this.reading && !this.reading.signal.aborted)
-            this.report({ event: 'interruption', count: 1 });
-        this.stopReading();
+    private resetInput() {
+        this.pcm = new RealtimePcm();
+        this.discardReplies = this.window.depth;
+        this.quietAfter = undefined;
+        this.onset = 0;
+        // Reset even if playback or mute is shorter than one complete frame.
+        this.enqueue(silence, true);
     }
 
     private capture(data: Float32Array, rate: number) {
@@ -424,44 +454,109 @@ export class RealtimeAudio {
                 this.pcm.push(data, rate, (pcm) => this.enqueue(pcm, true));
                 return;
             }
+            const now = performance.now();
+            if (this.lastCapture && now - this.lastCapture > 120)
+                this.report({ event: 'capture_gap', ms: Math.round(now - this.lastCapture) });
+            this.lastCapture = now;
             const level = this.rms(data);
             this.micLevel = Math.max(this.micLevel * 0.9, level);
             const elapsed = (1000 * data.length) / rate;
-            this.interrupt(level, elapsed);
-            const echo = !!this.state.playing || this.audio!.currentTime < this.echoUntil;
-            // Learn quiet room noise only before playback. A steady mic offset must
-            // not hold the gate shut, and overlapping speech cannot raise the floor.
-            if (!echo && !this.overlapQuietMs && !this.state.speaking && level < 0.012) {
-                this.ambient += (level - this.ambient) * (1 - Math.exp(-elapsed / 240));
+            if (this.resumeQuiet > 0) {
+                this.resumeQuiet =
+                    level >= this.gate.threshold ? 180 : Math.max(0, this.resumeQuiet - elapsed);
+                this.pcm.push(data.fill(0), rate, (pcm) => this.enqueue(pcm, true));
+                return;
             }
-            // A negation may have been lost to echo cancellation. Discard the entire
-            // overlapping utterance, not just its prefix, until a fresh quiet gap.
-            const threshold = Math.min(0.016, Math.max(0.004, this.ambient * 1.6));
-            if ((echo || this.overlapQuietMs > 0) && level >= threshold) {
-                this.overlapQuietMs = 820;
-            } else if (this.overlapQuietMs > 0) {
-                this.overlapQuietMs = Math.max(0, this.overlapQuietMs - elapsed);
+            if (this.state.playing && this.meter) {
+                this.meter.getFloatTimeDomainData(this.output);
+                this.outputLevel = Math.max(
+                    this.rms(this.output),
+                    this.outputLevel * Math.exp(-elapsed / 180)
+                );
             }
-            const muted = echo || this.overlapQuietMs > 0;
-            // Zero samples before resampling too: a 133 ms frame can straddle the tail.
-            if (muted) data.fill(0);
-            else if (this.state.tail) this.update({ tail: false });
-            this.pcm.push(data, rate, (pcm) => this.enqueue(pcm, muted));
+            const delay =
+                this.prefs.sensitivity === 'Quick'
+                    ? 60
+                    : this.prefs.sensitivity === 'Gentle'
+                      ? 160
+                      : 100;
+            const step = this.gate.step(
+                data,
+                elapsed,
+                level,
+                !!this.state.playing,
+                this.outputLevel,
+                delay,
+                this.prefs.barge
+            );
+            if (!step.pass) {
+                this.suppressed++;
+                this.pcm.push(new Float32Array(data.length), rate, (pcm) =>
+                    this.enqueue(pcm, true)
+                );
+                return;
+            }
+            if (step.prefix) {
+                if (this.reading && !this.reading.signal.aborted) {
+                    this.report({ event: 'interruption', count: 1 });
+                    this.stopReading();
+                }
+                this.report({
+                    event: 'overlap',
+                    ms: Math.round(step.detectionMs ?? 0),
+                    count: step.prefix.length
+                });
+                this.pcm = new RealtimePcm();
+                this.lastFinal = undefined;
+            }
+            if (this.playbackEnd) {
+                this.report({
+                    event: 'mic_ready',
+                    ms: Math.round(now - this.playbackEnd),
+                    count: this.suppressed
+                });
+                this.playbackEnd = 0;
+                this.update({ tail: false });
+            }
+            if (level >= this.gate.threshold) {
+                this.lastVoice = now;
+                if (!this.state.playing && !this.gate.overlap) this.stopReadingOnSpeech(elapsed);
+            } else this.onset = 0;
+            // Wait for an idle recognition result captured *after* the quiet interval,
+            // even on a phone that always has several replies in flight.
+            if (step.quiet) this.quietAfter ??= this.window.nextSequence;
+            else this.quietAfter = undefined;
+            for (const chunk of step.prefix ?? [data])
+                this.pcm.push(chunk, rate, (pcm) => this.enqueue(pcm, false));
         } catch {
             this.stop(interrupted);
         }
     }
 
-    private enqueue(pcm: string, muted: boolean) {
-        const seq = this.clock.push(performance.now());
-        if (seq === undefined) {
-            // A missing word could change the meaning of an automatic submission.
-            this.report({ event: 'overrun', count: 1 });
-            this.stop('Audio fell behind. Check the connection and start again.');
-            return;
-        }
+    private onset = 0;
+    private stopReadingOnSpeech(ms: number) {
+        this.onset += ms;
+        if (this.onset >= 80) this.stopReading();
+    }
+    private transmit = (seq: number, pcm: string, muted: boolean) => {
         if (muted) this.mutedFrames.add(seq);
         this.link!.send({ seq, pcm: muted ? silence : pcm, muted });
+    };
+    private overrun() {
+        this.report({ event: 'overrun', count: 1 });
+        this.stop('Audio stalled. Start live audio again.');
+    }
+    private enqueue(pcm: string, muted: boolean) {
+        if (this.abort.signal.aborted) return;
+        const now = performance.now();
+        const queued = this.window.queued;
+        if (!this.window.push(pcm, muted, now, this.transmit)) return this.overrun();
+        if (!queued && this.window.queued)
+            this.report({
+                event: 'audio_backlog',
+                count: this.window.clock.depth,
+                ms: Math.round(now - this.window.clock.oldest!)
+            });
     }
 
     private receive(frame: Frame) {
@@ -477,27 +572,39 @@ export class RealtimeAudio {
             )
         )
             throw Error();
-        const elapsed = this.clock.receive(frame.seq, performance.now());
+        const now = performance.now();
+        if (this.lastAck && now - this.lastAck > 400)
+            this.report({
+                event: 'ack_gap',
+                ms: Math.round(now - this.lastAck),
+                count: this.window.depth
+            });
+        this.lastAck = now;
+        const sample = this.window.receive(frame.seq, now, this.transmit);
+        if (!sample) return this.overrun();
+        const { elapsed, recovered } = sample;
+        if (recovered)
+            this.report({ event: 'audio_recovered', count: recovered, ms: Math.round(elapsed) });
         const muted =
             this.mutedFrames.delete(frame.seq) || this.discardReplies > 0 || !this.state.mic;
         if (this.discardReplies > 0) this.discardReplies--;
         if (frame.seq % 38 === 0) {
             this.report({ event: 'roundtrip', ms: Math.round(elapsed) });
-            this.report({ event: 'jitter', ms: Math.round(this.clock.jitter) });
+            this.report({ event: 'jitter', ms: Math.round(this.window.clock.jitter) });
         }
         const update: Partial<LiveAudio> = {
             frames: frame.seq + 1,
             late: this.state.late + Number(elapsed > frameMs),
             roundTripMs: Math.round(elapsed),
             engineMs: Math.round(frame.ms),
-            jitterMs: Math.round(this.clock.jitter),
-            buffered: this.clock.depth,
+            jitterMs: Math.round(this.window.clock.jitter),
+            buffered: this.window.depth,
             level: Math.min(
                 1,
                 Math.max(this.micLevel, this.state.playing ? this.outputLevel : 0) * 6
             )
         };
-        if (!muted && !this.state.playing && this.audio!.currentTime >= this.echoUntil) {
+        if (!muted && !this.state.playing && !this.gate.guarded) {
             const final = frame.final?.trim();
             const partial = frame.partial?.trim();
             update.speaking = frame.speaking;
@@ -507,20 +614,34 @@ export class RealtimeAudio {
                 update.note = 'Speech skipped. Try a shorter phrase.';
             } else if (final) {
                 update.transcript = update.note = undefined;
-                if (final !== this.lastFinal) {
+                const overlap = this.gate.overlap;
+                this.gate.finish();
+                if (overlap && matchesPlayback(final, this.reply)) {
+                    this.report({ event: 'echo_skipped', count: 1 });
+                    update.speaking = false;
+                } else if (final !== this.lastFinal) {
                     this.stopReading();
                     this.lastFinal = final;
                     update.speaking = false;
                     update.readError = false;
                     const id = crypto.randomUUID();
                     if (!this.state.muted) this.readId = id;
-                    this.submit(this, id, final);
+                    this.speechEnd = this.lastVoice;
+                    this.lastVoice = 0;
+                    this.submit(this, id, final, overlap);
                 }
             } else if (frame.speaking || partial) {
                 this.stopReading();
                 this.lastFinal = undefined;
                 update.note = undefined;
                 if (partial) update.transcript = partial;
+            } else if (
+                this.quietAfter !== undefined &&
+                frame.seq >= this.quietAfter &&
+                this.gate.overlap
+            ) {
+                this.gate.finish();
+                this.resetInput();
             }
         }
         this.update(update);

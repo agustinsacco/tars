@@ -300,6 +300,34 @@ describe('companion over a paired HTTP session', () => {
         await turn('Tell me about penguins');
         expect(runCompanion.mock.calls.at(-1)?.[7]?.memories).not.toContain(address);
     });
+    it('never authorizes a lookup or a style review from an interruption', async () => {
+        const { home, api, runCompanion } = await paired();
+        openMemoryLedger(home).remember(
+            { principal: 'owner' },
+            { kind: 'fact', value: 'Home address: 123 Example Way, Toronto' }
+        );
+        for (const text of [
+            'What is my address?',
+            'Set humor to 80%',
+            'Read my calendar today',
+            'Send that email'
+        ]) {
+            const id = randomUUID();
+            await api('turns', {
+                id,
+                text,
+                voice: { transcript: text, instructions: '', live: true, overlap: true }
+            });
+            const response = await vi.waitFor(async () => {
+                const result = await api('turns/' + id);
+                expect(result.state).toBe('done');
+                return result;
+            });
+            expect(response.text).toMatch(/repeat|couldn’t process/i);
+            expect(response.tools).toBeUndefined();
+        }
+        expect(runCompanion).not.toHaveBeenCalled();
+    });
     it('shares typed style settings, but only proposes changes from automatic speech', async () => {
         const { api, turn, runCompanion } = await paired();
         expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(

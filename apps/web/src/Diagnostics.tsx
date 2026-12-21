@@ -88,6 +88,16 @@ export function Diagnostics() {
             'speech',
             'usage',
             'overrun',
+            'audio_backlog',
+            'audio_recovered',
+            'capture_gap',
+            'ack_gap',
+            'playback_end',
+            'mic_ready',
+            'overlap',
+            'speech_to_ready',
+            'echo_skipped',
+            'interruption',
             'drop',
             'disconnect',
             'failure',
@@ -98,6 +108,9 @@ export function Diagnostics() {
             const ms = group.flatMap((r) => (r.ms != null ? [r.ms] : [])).sort((a, b) => a - b);
             summary[stage] = {
                 events: group.length,
+                maxCount: group.some((r) => r.count != null)
+                    ? Math.max(...group.map((r) => r.count ?? 0))
+                    : undefined,
                 medianMs: ms[Math.floor(ms.length / 2)],
                 p95Ms: ms[Math.ceil(ms.length * 0.95) - 1],
                 maxMs: ms.at(-1)

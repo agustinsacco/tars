@@ -9,6 +9,8 @@ export interface VoiceHandoff {
     transcript: string;
     instructions: string;
     live?: boolean;
+    /** Playback overlap may have clipped a word. Conversation only, never tool authority. */
+    overlap?: true;
 }
 
 /**

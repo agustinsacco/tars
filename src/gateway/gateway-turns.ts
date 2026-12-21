@@ -316,6 +316,8 @@ export class GatewayTurns {
             throw new GatewayError(400, 'Voice turns cannot include attachments');
         const isPrivate = input.private === true;
         const liveVoice = input.voice?.live === true;
+        if (input.voice?.overlap && !liveVoice)
+            throw new GatewayError(400, 'Overlap requires live voice');
         if (liveVoice && (isPrivate || input.attachments || input.voice!.instructions))
             throw new GatewayError(
                 400,
@@ -324,7 +326,8 @@ export class GatewayTurns {
         const voice: VoiceHandoff | undefined = input.voice && {
             transcript: input.voice.transcript,
             instructions: input.voice.instructions,
-            ...(liveVoice && { live: true })
+            ...(liveVoice && { live: true }),
+            ...(input.voice.overlap && { overlap: true as const })
         };
         const attachmentBytes = input.attachments ? validateAttachments(input.attachments) : 0;
         const attachments =
@@ -337,6 +340,7 @@ export class GatewayTurns {
                 text,
                 // Legacy digests stay valid: the live marker is only added when true.
                 ...(voice ? [voice.instructions, ...(liveVoice ? [true] : [])] : []),
+                ...(voice?.overlap ? ['overlap'] : []),
                 ...attachments.map(({ name, mime, data }) => [name, mime, sha256Hex(data)])
             ])
         );

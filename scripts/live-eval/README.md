@@ -1,5 +1,7 @@
 # Synthetic Live evaluation
 
+See [Live turn-taking experiments](turn-taking.md) for reset, bilingual recognition, interruption, playback and answer-format trials.
+
 Start with the [1.61.0 benchmark plan, recipe and comparison](1.61.0.md) and [machine-readable results](1.61.0.json). See the [1.62.0 Stark acceleration comparison](1.62.0-acceleration.md) for matched Vulkan and ROCm trials, recognition, and speech timing. Save later runs as new snapshots. All three original splits are now regression data.
 
 Use a disposable, owner-only test directory. Never point these scripts at a production socket, account, home or recording. The cases are synthetic, not transcripts. The evaluation is not part of the npm installation.

@@ -320,6 +320,11 @@ class Lane:
     def _begin(self):
         self.stream = self.recognizer.create_stream()
         self.stream.set_option('language', self.language)
+        # A reset (including playback suppression) can leave the decoder without
+        # left context. Supply only missing pre-roll, never prior microphone audio.
+        # Do not count synthetic samples as elapsed speech or endpoint silence.
+        for _ in range(PRE_ROLL_FRAMES - len(self.pre_roll)):
+            self._feed(bytes(FRAME_BYTES))
         self.samples = 0
         for pcm in self.pre_roll:
             self._feed(pcm)
