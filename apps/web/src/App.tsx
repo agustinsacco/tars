@@ -354,8 +354,16 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         )}
                     </>
                 );
+            case 'compute':
             case 'live':
-                return privateMode ? null : <LiveSetup studio={() => open('studio')} />;
+                return privateMode ? null : (
+                    <LiveSetup
+                        screen={
+                            preview ? (section === 'compute' ? 'compute' : 'listening') : 'both'
+                        }
+                        open={open}
+                    />
+                );
             case 'intelligence':
                 return privateMode ? null : <LiveIntelligence open={open} />;
             case 'diagnostics':
@@ -613,7 +621,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         privateMode={privateMode}
                         actions={() => open('actions')}
                         sound={() => open('sound')}
-                        setup={() => open('live')}
+                        setup={() => open(preview ? 'compute' : 'live')}
                         summary={summary}
                         peek={peek}
                     />
@@ -692,7 +700,10 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     close={close}
                     title={typeof panel === 'string' ? sections[panel] : panel.title}
                 >
-                    {(panel === 'studio' || panel === 'speech' || panel === 'live') && (
+                    {(panel === 'studio' ||
+                        panel === 'speech' ||
+                        panel === 'live' ||
+                        panel === 'compute') && (
                         <button className="chip" onClick={() => open('sound')}>
                             <Icon name="back" /> {sections.sound}
                         </button>

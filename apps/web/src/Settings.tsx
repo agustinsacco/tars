@@ -25,6 +25,7 @@ export const sections = {
     persona: preview ? 'Assistant' : 'How I respond',
     sound: preview ? 'Voice' : 'Voice & touch',
     live: preview ? 'Listening & recognition' : 'Live voice',
+    compute: 'Voice infrastructure',
     intelligence: preview ? 'Intelligence' : 'Live intelligence',
     studio: preview ? 'Voice Studio' : 'Core voice',
     speech: 'Speech service',
@@ -404,12 +405,18 @@ export function Sound({
         <>
             <div className="eyebrow">Saved on host · All devices</div>
             <div className="cell">
+                <Row
+                    icon="mic"
+                    title={sections.studio}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Edit tone, pitch, delivery, pace, accent & texture' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
+                    onClick={() => open('studio')}
+                />
                 {!privateMode && (
                     <Row
                         icon="wave"
                         title={sections.live}
                         signal={ready}
-                        detail={`${ready ? `Ready · ${language}` : reason} · Language, pause, Gemma & service`}
+                        detail={`${ready ? `Ready · ${language}` : reason} · ${preview ? 'Language & pause before sending' : 'Language, pause, Gemma & service'}`}
                         onClick={() => open('live')}
                     />
                 )}
@@ -421,15 +428,21 @@ export function Sound({
                         onClick={() => open('intelligence')}
                     />
                 )}
-                <Row
-                    icon="mic"
-                    title={sections.studio}
-                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Preview and save the voice for spoken replies' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
-                    onClick={() => open('studio')}
-                />
             </div>
+            {preview && !privateMode && (
+                <div className="cell">
+                    <Row
+                        icon="host"
+                        title={sections.compute}
+                        detail="Gemma compute device, memory, downloads & services"
+                        onClick={() => open('compute')}
+                    />
+                </div>
+            )}
             <div className="eyebrow label">This device · Playback</div>
-            <small>Changes apply without saving the next time you start audio here.</small>
+            <small>
+                Changes save automatically here. They apply the next time you start audio.
+            </small>
             <div className="cell">
                 {!preview && (
                     <Row

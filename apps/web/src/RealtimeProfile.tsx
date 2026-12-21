@@ -68,7 +68,13 @@ function guidance(problem?: string) {
     }
 }
 
-export function LiveSetup({ studio }: { studio: () => void }) {
+export function LiveSetup({
+    screen,
+    open
+}: {
+    screen: 'listening' | 'compute' | 'both';
+    open: (section: 'studio' | 'compute' | 'speech' | 'live') => void;
+}) {
     const { api, online } = useConnection();
     const cache = useQueryClient();
     const [backendChoice, setBackend] = useState<LiveSetupView['backend']>();
@@ -153,7 +159,9 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                         <h3>{status(view)}</h3>
                         {view.supported && (
                             <p className="sub">
-                                {view.installed && `Gemma: ${devices[view.backend]} · `}
+                                {view.installed &&
+                                    screen !== 'listening' &&
+                                    `Gemma: ${devices[view.backend]} · `}
                                 {view.enabled ? 'Starts at login' : 'Auto-start off'}
                             </p>
                         )}
@@ -168,7 +176,7 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                         }}
                     />
                 </div>
-                {view.supported && (
+                {view.supported && screen !== 'listening' && (
                     <small>
                         Host · {gib(view.availableMiB)} RAM available · {gib(view.freeMiB)} disk
                         free. Live needs 10 GiB of available RAM at startup.
@@ -206,100 +214,100 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                     )
                 )}
             </div>
-            {view.supported && (
-                <>
-                    <div className="card stack">
-                        <div className="eyebrow">Next Live session · All devices</div>
-                        <h3>Speech to text</h3>
-                        <p className="sub">
-                            Nemotron 3.5 transcribes speech on the host CPU. Choose the language you
-                            speak, or use automatic detection if you switch languages.
-                        </p>
-                        <label className="field">
-                            Recognition language
-                            <select
-                                disabled={locked}
-                                value={language}
-                                onChange={(e) =>
-                                    setLanguage(e.target.value as LiveSetupView['language'])
-                                }
-                            >
-                                <option value="auto">Detect automatically</option>
-                                <option value="en">English</option>
-                                <option value="es">Spanish</option>
-                            </select>
-                        </label>
-                        <label className="stack live-pause">
-                            <span className="between">
-                                Pause before sending <b className="mono signal">{pauseMs} ms</b>
-                            </span>
-                            <input
-                                type="range"
-                                aria-label="Pause before sending"
-                                aria-valuetext={`${pauseMs} milliseconds`}
-                                aria-describedby="live-pause-hint"
-                                min={480}
-                                max={1500}
-                                step={1}
-                                value={pauseMs}
-                                disabled={locked}
-                                onChange={(e) => setPause(e.target.valueAsNumber)}
-                            />
-                        </label>
-                        <div className="seg" role="group" aria-label="Pause presets">
-                            {pauses.map(([label, ms]) => (
-                                <button
-                                    key={ms}
-                                    className={pauseMs === ms ? 'sel' : ''}
-                                    aria-pressed={pauseMs === ms}
-                                    disabled={locked}
-                                    onClick={() => setPause(ms)}
-                                >
-                                    {label}
-                                    <span className="mono">{ms} ms</span>
-                                </button>
-                            ))}
-                        </div>
-                        <small id="live-pause-hint">
-                            Set how much silence ends your turn (480–1500 ms). Shorter pauses feel
-                            faster but can cut off corrections. Unfinished phrases can take longer,
-                            especially with Adaptive pause in{' '}
-                            {preview ? 'Intelligence' : 'Live intelligence'}.
-                        </small>
-                        <div className="flex">
-                            {changed && (
-                                <button
-                                    className="soft"
-                                    disabled={locked}
-                                    onClick={() => {
-                                        setLanguage(undefined);
-                                        setPause(undefined);
-                                    }}
-                                >
-                                    Discard
-                                </button>
-                            )}
+            {view.supported && screen !== 'compute' && (
+                <div className="card stack">
+                    <div className="eyebrow">Next Live session · All devices</div>
+                    <h3>Speech to text</h3>
+                    <p className="sub">
+                        Nemotron 3.5 transcribes speech on the host CPU. Choose the language you
+                        speak, or use automatic detection if you switch languages.
+                    </p>
+                    <label className="field">
+                        Recognition language
+                        <select
+                            disabled={locked}
+                            value={language}
+                            onChange={(e) =>
+                                setLanguage(e.target.value as LiveSetupView['language'])
+                            }
+                        >
+                            <option value="auto">Detect automatically</option>
+                            <option value="en">English</option>
+                            <option value="es">Spanish</option>
+                        </select>
+                    </label>
+                    <label className="stack live-pause">
+                        <span className="between">
+                            Pause before sending <b className="mono signal">{pauseMs} ms</b>
+                        </span>
+                        <input
+                            type="range"
+                            aria-label="Pause before sending"
+                            aria-valuetext={`${pauseMs} milliseconds`}
+                            aria-describedby="live-pause-hint"
+                            min={480}
+                            max={1500}
+                            step={1}
+                            value={pauseMs}
+                            disabled={locked}
+                            onChange={(e) => setPause(e.target.valueAsNumber)}
+                        />
+                    </label>
+                    <div className="seg" role="group" aria-label="Pause presets">
+                        {pauses.map(([label, ms]) => (
                             <button
-                                className="soft grow"
-                                disabled={locked || !changed}
-                                onClick={() =>
-                                    write.mutate({ action: 'configure', language, pauseMs })
-                                }
+                                key={ms}
+                                className={pauseMs === ms ? 'sel' : ''}
+                                aria-pressed={pauseMs === ms}
+                                disabled={locked}
+                                onClick={() => setPause(ms)}
                             >
-                                Save recognition
+                                {label}
+                                <span className="mono">{ms} ms</span>
                             </button>
-                        </div>
-                        {write.error && write.variables.action === 'configure' && (
-                            <small role="alert">
-                                Couldn’t confirm recognition settings. Reopen this screen to check.
-                            </small>
-                        )}
-                        {!changed && write.isSuccess && write.variables.action === 'configure' && (
-                            <small role="status">
-                                Saved for the next Live session. No restart needed.
-                            </small>
-                        )}
+                        ))}
                     </div>
+                    <small id="live-pause-hint">
+                        Set how much silence ends your turn (480–1500 ms). Shorter pauses feel
+                        faster but can cut off corrections. Unfinished phrases can take longer,
+                        especially with Adaptive pause in{' '}
+                        {preview ? 'Intelligence' : 'Live intelligence'}.
+                    </small>
+                    <div className="flex">
+                        {changed && (
+                            <button
+                                className="soft"
+                                disabled={locked}
+                                onClick={() => {
+                                    setLanguage(undefined);
+                                    setPause(undefined);
+                                }}
+                            >
+                                Discard
+                            </button>
+                        )}
+                        <button
+                            className="soft grow"
+                            disabled={locked || !changed}
+                            onClick={() => write.mutate({ action: 'configure', language, pauseMs })}
+                        >
+                            Save recognition
+                        </button>
+                    </div>
+                    {write.error && write.variables.action === 'configure' && (
+                        <small role="alert">
+                            Couldn’t confirm recognition settings. Reopen this screen to check.
+                        </small>
+                    )}
+                    {!changed && write.isSuccess && write.variables.action === 'configure' && (
+                        <small role="status">
+                            Saved for the next Live session. No restart needed.
+                        </small>
+                    )}
+                </div>
+            )}
+            {view.supported && screen !== 'listening' && (
+                <>
                     <div className="card stack">
                         <div className="eyebrow">Host · All devices</div>
                         <h3>Local replies</h3>
@@ -388,8 +396,8 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                             <h3>Live service · {devices[view.backend]}</h3>
                             <small>
                                 End Live audio on all devices first. Start and Stop don’t change
-                                startup at login. Restart reloads the models on the current device.
-                                Disable stops Live and turns off automatic startup without removing
+                                startup at login. Restart reloads the models on the host. Disable
+                                stops Live and turns off automatic startup without removing
                                 downloads.
                             </small>
                             <div className="live-actions">
@@ -432,6 +440,30 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                 </>
             )}
             <div className="cell">
+                {screen === 'listening' && (
+                    <Row
+                        icon="host"
+                        title="Voice infrastructure"
+                        detail="Gemma compute device, downloads & services"
+                        onClick={() => open('compute')}
+                    />
+                )}
+                {screen === 'compute' && (
+                    <>
+                        <Row
+                            icon="wave"
+                            title="Listening & recognition"
+                            detail="Nemotron on CPU · Language & pause"
+                            onClick={() => open('live')}
+                        />
+                        <Row
+                            icon="host"
+                            title="Speech service"
+                            detail="Dictation, Classic recognition & Piper fallback"
+                            onClick={() => open('speech')}
+                        />
+                    </>
+                )}
                 <Row
                     icon="mic"
                     title="Voice Studio"
@@ -440,7 +472,7 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                             ? 'Choose the voice for spoken replies'
                             : 'Choose the voice shared by Live and Classic'
                     }
-                    onClick={studio}
+                    onClick={() => open('studio')}
                 />
             </div>
         </section>

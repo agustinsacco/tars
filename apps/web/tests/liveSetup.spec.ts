@@ -242,11 +242,11 @@ test('recognition presets edit only the next session, even while selecting an un
     page
 }) => {
     await page.setViewportSize({ width: 320, height: 600 });
-    const { panel, writes, click } = await setup(
-        page,
-        { ...ready, backends: ['cpu'], pauseMs: 913 },
-        true
-    );
+    const { panel, writes, click } = await setup(page, {
+        ...ready,
+        backends: ['cpu'],
+        pauseMs: 913
+    });
     await expect(panel).toContainText('Next Live session · All devices');
     await expect(panel).toContainText('Nemotron 3.5 transcribes speech on the host CPU');
     await expect(panel).toContainText('Gemma 4 E4B runs through llama.cpp');
@@ -295,6 +295,25 @@ test('recognition failure keeps the draft without triggering service actions or 
     await click('Discard');
     await expect(panel.getByRole('slider')).toHaveValue('820');
     expect(writes).toEqual([{ action: 'configure', language: 'auto', pauseMs: 590 }]);
+});
+
+test('preview separates listening from host infrastructure without changing settings', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const { panel, writes } = await setup(page, ready, true);
+    await expect(panel.getByLabel('Recognition language')).toBeVisible();
+    await expect(panel.getByLabel('Gemma compute device')).toHaveCount(0);
+    await panel.getByText('Voice infrastructure', { exact: true }).click();
+    await expect(panel.getByLabel('Gemma compute device')).toBeVisible();
+    await expect(panel.getByLabel('Recognition language')).toHaveCount(0);
+    await expect(panel.getByText('Speech service', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Restart service')).toBeVisible();
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.getByRole('dialog').getByRole('button', { name: 'Voice', exact: true }).click();
+    await page.getByText('Voice infrastructure', { exact: true }).click();
+    await expect(panel.getByLabel('Gemma compute device')).toBeVisible();
+    expect(writes).toEqual([]);
 });
 
 test('Voice explains interruption and speed and keeps those controls local', async ({ page }) => {
