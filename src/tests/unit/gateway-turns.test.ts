@@ -13,9 +13,11 @@ import {
 } from '../../gateway/gateway-turns.js';
 import {
     GatewayError,
+    MAX_TOOL_ACTIVITY,
     type Attachment,
     type GatewayRun,
-    type LiveTurn
+    type LiveTurn,
+    type VoiceHandoff
 } from '../../gateway/gateway-types.js';
 
 // 2x2 red images with metadata preceding the JPEG frame.
@@ -64,15 +66,16 @@ interface Deferred {
     signal: AbortSignal;
     text: string;
     isPrivate: boolean;
+    voice?: VoiceHandoff;
     live?: LiveTurn;
 }
 
 /** A run whose calls stay pending until the test settles them or, unless stubborn, abort. */
 function controllableRun(stubborn = false): { run: GatewayRun; calls: Deferred[] } {
     const calls: Deferred[] = [];
-    const run: GatewayRun = (text, signal, isPrivate, _effect, _voice, live) =>
+    const run: GatewayRun = (text, signal, isPrivate, _effect, voice, live) =>
         new Promise<string>((resolve, reject) => {
-            calls.push({ resolve, reject, signal, text, isPrivate, live });
+            calls.push({ resolve, reject, signal, text, isPrivate, voice, live });
             if (!stubborn) signal.addEventListener('abort', () => reject(signal.reason));
         });
     return { run, calls };
@@ -547,5 +550,183 @@ describe('GatewayTurns', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         expect(secondRun).not.toHaveBeenCalled();
         calls[0].resolve('stale');
+    });
+
+    it('shows tool cards to the sender while running and stores settled cards with the turn', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, store, phone, laptop, home } = setup(run);
+        const id = 'turn-tools';
+        turns.submit(phone, { id, text: 'What is on my calendar?' });
+        await until(() => calls.length === 1);
+        const live = calls[0].live!;
+        const memory = live.tool!('memory');
+        const calendar = live.tool!('calendar');
+        live.tool!('read_secret_file')('done', 'Found results');
+        memory('done', 'Found results');
+        memory('failed', 'Unavailable');
+        calendar('done', `raw provider error at ${home}`);
+        live.tool!('mail');
+        expect(turns.view(phone, id).tools).toEqual([
+            {
+                name: 'memory',
+                label: 'Memory',
+                state: 'done',
+                elapsedMs: expect.any(Number),
+                summary: 'Found results'
+            },
+            { name: 'calendar', label: 'Calendar', state: 'done', elapsedMs: expect.any(Number) },
+            { name: 'mail', label: 'Mail headers', state: 'running', elapsedMs: expect.any(Number) }
+        ]);
+        expect(turns.view(laptop, id).tools).toBeUndefined();
+        calls[0].resolve('You have one event.');
+        await until(() => turns.view(phone, id).state === 'done');
+        const settled = [
+            { name: 'memory', label: 'Memory', state: 'done', summary: 'Found results' },
+            { name: 'calendar', label: 'Calendar', state: 'done' },
+            { name: 'mail', label: 'Mail headers', state: 'cancelled' }
+        ].map((tool) => ({ ...tool, elapsedMs: expect.any(Number) }));
+        expect(turns.view(laptop, id).tools).toEqual(settled);
+        expect(store.listHistory(5).map((message) => message.tools)).toEqual([undefined, settled]);
+        const disk = gatewayBytes(home);
+        for (const leaked of ['read_secret_file', 'raw provider error', 'Mail headers'])
+            expect(disk).not.toContain(leaked);
+    });
+
+    it('bounds cards, ignores them after the turn ends and marks cards cut off by a cancel', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone } = setup(run);
+        turns.submit(phone, { id: 'turn-many', text: 'many' });
+        await until(() => calls.length === 1);
+        for (let i = 0; i < MAX_TOOL_ACTIVITY + 3; i++) calls[0].live!.tool!('skills')('done');
+        calls[0].resolve('ok');
+        await until(() => turns.view(phone, 'turn-many').state === 'done');
+        calls[0].live!.tool!('memory')('done');
+        expect(turns.view(phone, 'turn-many').tools).toHaveLength(MAX_TOOL_ACTIVITY);
+
+        turns.submit(phone, { id: 'turn-cut', text: 'slow' });
+        await until(() => calls.length === 2);
+        const finish = calls[1].live!.tool!('workers');
+        await turns.cancel(phone, 'turn-cut');
+        finish('done', 'Found results');
+        expect(turns.view(phone, 'turn-cut')).toMatchObject({
+            state: 'cancelled',
+            tools: [{ name: 'workers', state: 'cancelled' }]
+        });
+    });
+
+    it('offers no tool cards or recent context to private and attachment turns', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, store, phone } = setup(run);
+        turns.submit(phone, { id: 'turn-hidden', text: 'secret', private: true });
+        turns.submit(phone, { id: 'turn-file', text: 'file', attachments: [document] });
+        await until(() => calls.length === 1);
+        expect(calls[0].live!.tool).toBeUndefined();
+        expect(calls[0].live!.recent).toBeUndefined();
+        calls[0].resolve('private');
+        await until(() => calls.length === 2);
+        expect(calls[1].live!.tool).toBeUndefined();
+        expect(calls[1].live!.recent).toBeUndefined();
+        calls[1].resolve('file reply');
+        await until(() => turns.view(phone, 'turn-file').state === 'done');
+        expect(store.updateTurn('turn-file', 'done', 'x')).toBe(false);
+        expect(store.listHistory(5).every((message) => !message.tools)).toBe(true);
+    });
+
+    it('gives the running turn only earlier completed shared messages, bounded', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone, laptop } = setup(run);
+        const finish = async (index: number, id: string, reply: string, ok = true) => {
+            await until(() => calls.length > index);
+            if (ok) calls[index].resolve(reply);
+            else calls[index].reject(new Error('provider failure'));
+            await until(() => !['queued', 'running'].includes(turns.view(phone, id).state));
+        };
+        turns.submit(phone, { id: 'turn-rec1', text: 'one' });
+        await finish(0, 'turn-rec1', 'reply one');
+        turns.submit(phone, { id: 'turn-rec2', text: 'two' });
+        await finish(1, 'turn-rec2', 'x'.repeat(5000));
+        turns.submit(phone, { id: 'turn-rec3', text: 'with file', attachments: [document] });
+        await finish(2, 'turn-rec3', 'file reply');
+        turns.submit(phone, { id: 'turn-rec4', text: 'failed' });
+        await finish(3, 'turn-rec4', '', false);
+        turns.submit(phone, { id: 'turn-rec5', text: 'hidden', private: true });
+        await finish(4, 'turn-rec5', 'private reply');
+        turns.submit(laptop, { id: 'turn-rec6', text: 'three' });
+        await until(() => calls.length === 6);
+        turns.submit(phone, { id: 'turn-rec7', text: 'four' });
+        turns.submit(phone, { id: 'turn-rec8', text: 'later' });
+        calls[5].resolve('reply three');
+        await until(() => calls.length === 7);
+        const recent = calls[6].live!.recent!();
+        expect(recent.map(({ role, text }) => [role, text.slice(0, 11)])).toEqual([
+            ['user', 'one'],
+            ['assistant', 'reply one'],
+            ['user', 'two'],
+            ['assistant', 'xxxxxxxxxxx'],
+            ['user', 'three'],
+            ['assistant', 'reply three']
+        ]);
+        expect(recent[3].text).toHaveLength(1000);
+        calls[6].resolve('reply four');
+        await until(() => calls.length === 8);
+        expect(calls[7].live!.recent!().map(({ text }) => text.slice(0, 11))).toEqual([
+            'two',
+            'xxxxxxxxxxx',
+            'three',
+            'reply three',
+            'four',
+            'reply four'
+        ]);
+        calls[7].resolve('done');
+        await until(() => turns.view(phone, 'turn-rec8').state === 'done');
+        expect(calls[7].live!.recent!()).toEqual([]);
+    });
+
+    it('admits live voice only for shared plain transcripts and keeps legacy digests', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, store, phone } = setup(run);
+        const voice = (live?: boolean, instructions = '') => ({
+            transcript: 'hello',
+            instructions,
+            ...(live !== undefined && { live })
+        });
+        const submit = (input: Partial<Parameters<typeof turns.submit>[1]>) =>
+            statusOf(
+                capture(() => turns.submit(phone, { id: 'turn-voice', text: 'hello', ...input }))
+            );
+        expect(submit({ voice: voice(true), private: true })).toBe(400);
+        expect(submit({ voice: voice(true, 'Be brief') })).toBe(400);
+        expect(submit({ voice: voice(true), attachments: [document] })).toBe(400);
+        turns.submit(phone, { id: 'turn-legacy', text: 'hello', voice: voice() });
+        turns.submit(phone, { id: 'turn-false', text: 'hello', voice: voice(false) });
+        turns.submit(phone, { id: 'turn-voice', text: 'hello', voice: voice(true) });
+        const legacy = (_id: string) =>
+            hmacHex(store.macKey(), JSON.stringify([phone, false, 'hello', '']));
+        expect(store.findTurn('turn-legacy')!.requestMac).toBe(legacy('turn-legacy'));
+        expect(store.findTurn('turn-false')!.requestMac).toBe(legacy('turn-false'));
+        expect(store.findTurn('turn-voice')!.requestMac).not.toBe(legacy('turn-voice'));
+        expect(submit({ voice: voice() })).toBe(409);
+        expect(
+            turns.submit(phone, { id: 'turn-voice', text: 'hello', voice: voice(true) })
+        ).toMatchObject({
+            created: false
+        });
+        expect(submit({ voice: voice(false) })).toBe(409);
+        expect(
+            statusOf(
+                capture(() =>
+                    turns.submit(phone, { id: 'turn-legacy', text: 'hello', voice: voice(true) })
+                )
+            )
+        ).toBe(409);
+        await until(() => calls.length === 1);
+        expect(calls[0].voice).toEqual({ transcript: 'hello', instructions: '' });
+        calls[0].resolve('one');
+        await until(() => calls.length === 2);
+        expect(calls[1].voice).toEqual({ transcript: 'hello', instructions: '' });
+        calls[1].resolve('two');
+        await until(() => calls.length === 3);
+        expect(calls[2].voice).toEqual({ transcript: 'hello', instructions: '', live: true });
+        calls[2].resolve('three');
     });
 });

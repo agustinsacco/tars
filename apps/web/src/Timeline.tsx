@@ -5,6 +5,7 @@ import { useConnection, type Message } from './api';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
 import { CopyButton, Markdown } from './Markdown';
+import { ToolActivity } from './ToolActivity';
 import { IconButton, Loading, Problem } from './ui';
 
 interface TimelineProps {
@@ -48,6 +49,7 @@ const Entry = memo(function Entry({
                     <ChatIcon name="quote" />
                 </button>
             </header>
+            {!mine && <ToolActivity tools={message.tools} />}
             {mine ? (
                 <div className="chatText">{message.text}</div>
             ) : (
@@ -98,7 +100,9 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
     }
     if (!query) for (const message of chat.messages) messages.set(message.id, message);
     const canPage = !privateMode && (pages.data ? pages.hasNextPage : !query && first);
-    const live = !query && chat.id && chat.status.data?.id === chat.id && chat.status.data.partial;
+    const running = !query && chat.id && chat.status.data?.id === chat.id ? chat.status.data : null;
+    const live = running?.state === 'running' ? running.partial : undefined;
+    const tools = running?.state === 'running' ? running.tools : undefined;
     const list = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const pinned = useRef(true);
@@ -139,7 +143,7 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
     }, [chat.id]);
     useLayoutEffect(() => {
         if (pinned.current && !anchor.current) latest();
-    }, [messages.size, live]);
+    }, [messages.size, live, tools?.length]);
 
     let day = '';
     const today = calendar.format(new Date());
@@ -212,14 +216,15 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                             </Fragment>
                         );
                     })}
-                    {live && (
+                    {(live || !!tools?.length) && (
                         <article className="chatEntry chatLive" aria-busy="true">
                             <header className="flex">
                                 <img alt="" src={logo} />
                                 <b>{name}</b>
                                 <span className="dot" />
                             </header>
-                            <Markdown text={live} />
+                            <ToolActivity tools={tools} />
+                            {live && <Markdown text={live} />}
                         </article>
                     )}
                 </div>

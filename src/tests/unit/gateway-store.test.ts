@@ -235,4 +235,61 @@ describe('GatewayStore', () => {
         });
         expect(store.findTurn('running-1')).toMatchObject({ state: 'failed', result: null });
     });
+
+    it('adds tool cards as a separate table without a schema bump and tolerates bad rows', () => {
+        const home = tempHome();
+        const original = openStore(home);
+        const { deviceId } = enroll(original);
+        const turn = (id: string, isPrivate = false) =>
+            original.admitTurn({ id, deviceId, isPrivate, requestMac: id, text: id });
+        turn('before-tools');
+        original.close();
+        // A database written by the previous release has no tool table.
+        const db = new DatabaseSync(gatewayDatabasePath(home));
+        db.exec('DROP TABLE turn_tools');
+        db.close();
+        const store = openStore(home);
+        const card = { name: 'calendar', state: 'done', elapsedMs: 12 } as const;
+        for (const id of ['before-tools', 'secret-tools', 'failed-tools', 'bad-tools']) {
+            if (id !== 'before-tools')
+                store.admitTurn({
+                    id,
+                    deviceId,
+                    isPrivate: id === 'secret-tools',
+                    requestMac: id,
+                    text: id
+                });
+            store.updateTurn(id, 'running', null);
+        }
+        expect(store.updateTurn('before-tools', 'done', 'reply', [card])).toBe(true);
+        expect(store.updateTurn('secret-tools', 'done', 'whisper', [card])).toBe(true);
+        expect(store.updateTurn('failed-tools', 'failed', 'notice', [card])).toBe(true);
+        // Invalid cards never block the state change.
+        expect(
+            store.updateTurn('bad-tools', 'done', 'ok', [
+                { name: 'shell' as 'calendar', state: 'done', elapsedMs: 1 }
+            ])
+        ).toBe(true);
+        expect(store.turnTools('before-tools')).toEqual([{ ...card, label: 'Calendar' }]);
+        expect(store.turnTools('secret-tools')).toBeUndefined();
+        expect(store.turnTools('failed-tools')).toEqual([{ ...card, label: 'Calendar' }]);
+        expect(store.turnTools('bad-tools')).toBeUndefined();
+        expect(store.findTurn('bad-tools')!.state).toBe('done');
+        store.close();
+        const raw = new DatabaseSync(gatewayDatabasePath(home));
+        expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
+        raw.prepare("UPDATE turn_tools SET tools='not json' WHERE turn_id='failed-tools'").run();
+        raw.close();
+        const reopened = openStore(home);
+        expect(reopened.turnTools('failed-tools')).toBeUndefined();
+        expect(
+            reopened.listHistory(10).map(({ role, text, tools }) => [role, text, tools])
+        ).toEqual([
+            ['user', 'before-tools', undefined],
+            ['user', 'failed-tools', undefined],
+            ['user', 'bad-tools', undefined],
+            ['assistant', 'reply', [{ ...card, label: 'Calendar' }]],
+            ['assistant', 'ok', undefined]
+        ]);
+    });
 });

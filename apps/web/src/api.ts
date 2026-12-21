@@ -47,8 +47,19 @@ export interface Attachment {
     mime: string;
     data: string;
 }
+/** Host-sanitized tool card: fixed name, label and outcome summary only. */
+export interface ToolCard {
+    name: 'memory' | 'calendar' | 'mail' | 'workers' | 'skills';
+    label: string;
+    state: 'running' | 'done' | 'failed' | 'cancelled';
+    /** Final duration, or the time so far when the turn was read while running. */
+    elapsedMs: number;
+    summary?: string;
+}
 export interface Message {
     files?: Pick<Attachment, 'name' | 'mime'>[];
+    /** Tool cards of the turn, on shared assistant messages only. */
+    tools?: ToolCard[];
     id: string;
     role: 'user' | 'assistant';
     text: string;
@@ -66,6 +77,7 @@ export interface Turn {
     };
     partial?: string;
     activity?: string;
+    tools?: ToolCard[];
     id: string;
     state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
     text: string;

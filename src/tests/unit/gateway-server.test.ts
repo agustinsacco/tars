@@ -293,6 +293,49 @@ describe('GatewayServer', () => {
         expect((await send(port, '/v2/turns', { token })).status).toBe(405);
     });
 
+    it('validates live voice strictly and returns settled tool cards in turns and history', async () => {
+        const run = vi.fn<GatewayRun>(async (text, _signal, _private, _effect, _voice, live) => {
+            live?.tool?.('calendar')('done', 'Found results');
+            return `echo: ${text}`;
+        });
+        const { port, home } = await startGateway({ run });
+        const { token } = await pair(port, home);
+        const post = (body: unknown) => send(port, '/v2/turns', { method: 'POST', token, body });
+        const voice = { transcript: 'hello', instructions: '', live: true };
+        for (const body of [
+            { id: 'turn-live-1', text: 'hello', voice: { ...voice, live: 'yes' } },
+            { id: 'turn-live-1', text: 'hello', voice: { ...voice, extra: 1 } },
+            { id: 'turn-live-1', text: 'hello', voice, private: true },
+            { id: 'turn-live-1', text: 'hello', voice: { ...voice, instructions: 'Be brief' } }
+        ])
+            expect((await post(body)).status).toBe(400);
+        expect(run).not.toHaveBeenCalled();
+        expect((await post({ id: 'turn-live-1', text: 'hello', voice })).status).toBe(202);
+        const done = await waitForTurn(port, token, 'turn-live-1', 'done');
+        expect(run.mock.calls[0][4]).toEqual(voice);
+        const card = {
+            name: 'calendar',
+            label: 'Calendar',
+            state: 'done',
+            elapsedMs: expect.any(Number),
+            summary: 'Found results'
+        };
+        expect(done).toEqual({
+            id: 'turn-live-1',
+            state: 'done',
+            text: 'echo: hello',
+            tools: [card]
+        });
+        expect((await send(port, '/v2/history', { token })).json().messages).toEqual([
+            expect.not.objectContaining({ tools: expect.anything() }),
+            expect.objectContaining({ role: 'assistant', tools: [card] })
+        ]);
+        expect(
+            (await post({ id: 'turn-live-1', text: 'hello', voice: { ...voice, live: false } }))
+                .status
+        ).toBe(409);
+    });
+
     it('only expands the JSON limit for authenticated attachment turns', async () => {
         const { port, home, run, handle } = await startGateway();
         const { token } = await pair(port, home);

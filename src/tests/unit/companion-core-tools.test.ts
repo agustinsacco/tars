@@ -43,10 +43,16 @@ afterEach(() => {
 function setup(text?: string, listWorkers?: () => Promise<unknown>) {
     const controller = new AbortController();
     const update = vi.fn<LiveTurn['update']>();
+    const cards: Array<{ name: string; settled: unknown[][] }> = [];
+    const tool = (name: string) => {
+        const card = { name, settled: [] as unknown[][] };
+        cards.push(card);
+        return (...args: unknown[]) => void card.settled.push(args);
+    };
     const tools = coreTools(
         home,
         controller.signal,
-        { attachments: [], update },
+        { attachments: [], update, tool },
         text,
         listWorkers
     );
@@ -57,7 +63,7 @@ function setup(text?: string, listWorkers?: () => Promise<unknown>) {
         const first = result.content[0];
         return first.type === 'text' ? first.text : '';
     };
-    return { controller, update, tools, call };
+    return { controller, update, cards, tools, call };
 }
 
 function shape(tools: AgentTool[]) {
@@ -327,6 +333,50 @@ describe('coreTools', () => {
         ]);
         expect(text).not.toContain('objective');
         expect(update).toHaveBeenCalledExactlyOnceWith({ activity: 'Checking workers' });
+    });
+
+    it('settles one tool card per real read with a fixed outcome and nothing derived from data', async () => {
+        openMemoryLedger(home).remember(
+            { principal: 'owner', label: 'test' },
+            { kind: 'preference', value: `Aisle seats ${SECRET}` }
+        );
+        mocks.listConnectorCalendar.mockResolvedValue({
+            sources: [{ name: 'Google Workspace', status: 'ready', complete: false }],
+            events: []
+        });
+        mocks.listConnectorHealth.mockResolvedValue([]);
+        const { call, cards } = setup('Show my mail from boss@example.com', async () => []);
+        await call('search_memory', { query: 'aisle' });
+        await call('search_memory', { query: 'nothing like this' });
+        await call('upcoming_calendar', { days: 1 });
+        await call('read_mail_headers', { fromAddress: 'boss@example.com' });
+        await expect(call('read_mail_headers', { fromAddress: 'x@example.com' })).rejects.toThrow();
+        await call('list_skills');
+        await call('list_workers');
+        expect(cards).toEqual([
+            { name: 'memory', settled: [['done', 'Found results']] },
+            { name: 'memory', settled: [['done', 'Nothing found']] },
+            { name: 'calendar', settled: [['done', 'Reminders only']] },
+            { name: 'mail', settled: [['done', 'No connected source']] },
+            { name: 'mail', settled: [['failed', 'Not authorized']] },
+            { name: 'skills', settled: [['done', 'Nothing found']] },
+            { name: 'workers', settled: [['done', 'Nothing found']] }
+        ]);
+        const asked = setup('What meetings do I have today?');
+        await asked.call('upcoming_calendar', { days: 1 });
+        expect(asked.cards).toEqual([{ name: 'calendar', settled: [['done', 'Partial results']] }]);
+    });
+
+    it('fails the card on unexpected errors and leaves aborted reads to the gateway', async () => {
+        mocks.handleAttention.mockRejectedValue(new Error(`ENOENT ${home}/data/tasks.json`));
+        const failing = setup('agenda');
+        await expect(failing.call('upcoming_calendar', { days: 1 })).rejects.toThrow();
+        expect(failing.cards).toEqual([{ name: 'calendar', settled: [['failed', 'Unavailable']] }]);
+        const hanging = setup('workers', () => new Promise(() => undefined));
+        const pending = hanging.call('list_workers');
+        hanging.controller.abort();
+        await expect(pending).rejects.toThrow();
+        expect(hanging.cards).toEqual([{ name: 'workers', settled: [] }]);
     });
 
     it('replaces unexpected failures with a fixed message', async () => {

@@ -144,7 +144,8 @@ export function useConversation(
                     role: 'assistant',
                     text: turn.text,
                     id: id + '.assistant',
-                    at: new Date().toISOString()
+                    at: new Date().toISOString(),
+                    ...(!privateMode && turn.tools?.length && { tools: turn.tools })
                 }
             ]);
             if (turn.text && online) void voice.answer(turn.text);
