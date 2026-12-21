@@ -221,6 +221,7 @@ describe('coreTools', () => {
             'boss@example.com'
         ],
         ['body request', 'Read the body of mail from boss@example.com', 'boss@example.com'],
+        ['declarative', 'I read mail from boss@example.com', 'boss@example.com'],
         ['draft request', 'Draft an email to boss@example.com', 'boss@example.com'],
         ['no owner text', undefined, 'boss@example.com']
     ])(

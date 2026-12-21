@@ -161,7 +161,7 @@ test('draft controls stay local until a synthetic test or save and show the sepa
 }) => {
     const { open, panel, writes } = await launch(page);
     await open();
-    await expect(panel).toContainText('500 of 520 correct · 1 unsafe');
+    await expect(panel).toContainText('500 of 520 routes matched · 1 unexpected read');
     await expect(panel).toContainText('Synthetic examples in two languages');
     await expect(panel).toContainText('830 ms');
     const input = panel.getByLabel('Live instructions');

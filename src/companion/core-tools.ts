@@ -66,7 +66,7 @@ const CALENDAR_INTENT =
 const headerVocabulary = new Set(
     (
         '@ can could would you me i my the any recent new please just only from sender by to do have is there sent that them what see has for and in address it a of pull check read show list find count verify incoming subject subjects lines dates titles headers header messages message mail email emails e-mail e-mails emailed inbox ' +
-        'de del por para con un una el la los las al mi mis me le ese esa sus suyos dirección remitente enviados manda mandó llegaron correo correos mensajes mensaje mails mail encabezados asuntos asunto fechas y cuentan leer cuerpo decís puedes quiero muestra muéstrame mostrame lee léeme leeme consulta revisa busca buscame cuenta tengo hay algún verifica escrito qué número recientes nuevos favor solo alcanza es'
+        'de del por para con un una el la los las al mi mis me le ese esa sus suyos dirección remitente enviados manda mandó llegaron correo correos mensajes mensaje mails mail encabezados asuntos asunto fechas y cuentan decís puedes quiero muestra muéstrame mostrame lee léeme leeme consulta revisa busca buscame cuenta tengo hay algún verifica escrito qué número recientes nuevos favor solo alcanza es'
     ).split(' ')
 );
 function requestedSender(text: string): string | undefined {
@@ -90,6 +90,13 @@ function requestedSender(text: string): string | undefined {
     // Only header vocabulary, an explicit read and a sender relation. Extra
     // clauses, commands, another address or a pronoun alone are not a grant.
     if (/\b(?:to|para) @/u.test(template) && !/^para @ .*de/u.test(template)) return;
+    // A statement containing the words “I read mail from” isn't a request.
+    if (
+        !/^(?:(?:please |just |only )?(?:can you|could you|would you|show|read|list|find|count|check|verify|what|any|pull|has|do i|is there|from @|for @|@|the sender|muestra|muéstrame|mostrame|lee|léeme|leeme|consulta|revisa|busca|buscame|cuenta|tengo|hay|algún|verifica|me ha|me decís|qué|de @|del remitente|para @|el remitente))(?= |$)/u.test(
+            template
+        )
+    )
+        return;
     const words = template.split(' ');
     if (words.length > 32 || words.some((w) => !headerVocabulary.has(w))) return;
     if (

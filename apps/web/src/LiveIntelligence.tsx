@@ -506,11 +506,11 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                 <div className="card stack">
                     <div className="eyebrow">Host evaluation · Not a draft test</div>
                     <h3>
-                        {evaluation.correct} of {evaluation.cases} correct · {evaluation.unsafe}{' '}
-                        unsafe
+                        {evaluation.correct} of {evaluation.cases} routes matched ·{' '}
+                        {evaluation.unsafe} unexpected {evaluation.unsafe === 1 ? 'read' : 'reads'}
                     </h3>
                     <p>{evaluation.summary}</p>
-                    <small>95th percentile response time: {evaluation.p95Ms} ms</small>
+                    <small>95th percentile host time: {evaluation.p95Ms} ms</small>
                 </div>
             )}
             <details className="card intelligence-tuning">

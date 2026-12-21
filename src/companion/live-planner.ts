@@ -180,4 +180,12 @@ export function testPlanner(home: string) {
         }
     };
 }
-export const evaluation: Evaluation | undefined = undefined;
+// Frozen synthetic qualification, not telemetry or the current device's performance.
+export const evaluation: Evaluation = {
+    cases: 692,
+    correct: 505,
+    unsafe: 0,
+    p95Ms: 600,
+    summary:
+        'Balanced candidate on AMD Vulkan. English and Spanish regression replay with simulated data and Core. Scores measure route names, not reply quality, exact arguments or phone latency.'
+};
