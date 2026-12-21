@@ -75,6 +75,7 @@ export class RealtimeAudio {
     private captured = false;
     private echoUntil = 0;
     private overlapQuietMs = 0;
+    private ambient = 0;
     private readonly mutedFrames = new Set<number>();
     private interruptMs = 0;
     private outputLevel = 0;
@@ -387,17 +388,21 @@ export class RealtimeAudio {
             }
             const level = this.rms(data);
             this.micLevel = Math.max(this.micLevel * 0.9, level);
-            this.interrupt(level, (1000 * data.length) / rate);
+            const elapsed = (1000 * data.length) / rate;
+            this.interrupt(level, elapsed);
             const echo = !!this.state.playing || this.audio!.currentTime < this.echoUntil;
+            // Learn quiet room noise only before playback. A steady mic offset must
+            // not hold the gate shut, and overlapping speech cannot raise the floor.
+            if (!echo && !this.overlapQuietMs && !this.state.speaking && level < 0.012) {
+                this.ambient += (level - this.ambient) * (1 - Math.exp(-elapsed / 240));
+            }
             // A negation may have been lost to echo cancellation. Discard the entire
             // overlapping utterance, not just its prefix, until a fresh quiet gap.
-            if ((echo || this.overlapQuietMs > 0) && level >= 0.004) {
+            const threshold = Math.min(0.016, Math.max(0.004, this.ambient * 1.6));
+            if ((echo || this.overlapQuietMs > 0) && level >= threshold) {
                 this.overlapQuietMs = 820;
             } else if (this.overlapQuietMs > 0) {
-                this.overlapQuietMs = Math.max(
-                    0,
-                    this.overlapQuietMs - (1000 * data.length) / rate
-                );
+                this.overlapQuietMs = Math.max(0, this.overlapQuietMs - elapsed);
             }
             const muted = echo || this.overlapQuietMs > 0;
             // Zero samples before resampling too: a 133 ms frame can straddle the tail.
