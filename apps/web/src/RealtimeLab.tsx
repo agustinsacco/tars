@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, type Turn, useConnection } from './api';
+import { preview, ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
 import { ToolActivity } from './ToolActivity';
@@ -325,15 +325,19 @@ export function RealtimeTalk({
     }, [live, online, result, session, latest?.request]);
     const heading = !live
         ? 'Connecting…'
-        : audio.playing
-          ? 'Speaking'
-          : audio.tail
-            ? 'Resuming…'
-            : audio.reading
-              ? 'Preparing reply'
-              : audio.speaking
-                ? 'Hearing you'
-                : 'Listening';
+        : !audio.mic && !audio.playing
+          ? 'Mic muted'
+          : preview && core.pending && !audio.playing && !audio.speaking
+            ? core.activity
+            : audio.playing
+              ? 'Speaking'
+              : audio.tail
+                ? 'Resuming…'
+                : audio.reading
+                  ? 'Preparing reply'
+                  : audio.speaking
+                    ? 'Hearing you'
+                    : 'Listening';
     return (
         <section aria-label="Live Talk" className="scroll stack realtime-talk">
             <div className="between realtime-bar">
@@ -342,6 +346,17 @@ export function RealtimeTalk({
                     {audio.mic ? 'Mic on' : 'Mic off'} ·{' '}
                     {live ? 'Live' : active ? 'Opening' : 'Stopped'}
                 </div>
+                {preview && active && (
+                    <button
+                        className="chip"
+                        onClick={() => {
+                            session.current?.stop();
+                            setShow(false);
+                        }}
+                    >
+                        <Icon name="edit" /> Type
+                    </button>
+                )}
                 {active ? (
                     <button
                         autoFocus
@@ -352,7 +367,7 @@ export function RealtimeTalk({
                     </button>
                 ) : (
                     <button className="chip" onClick={() => setShow(false)}>
-                        <Icon name="back" /> Back to Talk
+                        <Icon name="back" /> {preview ? 'Back to chat' : 'Back to Talk'}
                     </button>
                 )}
             </div>
@@ -368,9 +383,11 @@ export function RealtimeTalk({
                             <div className="eyebrow">Personal · Read only</div>
                             <h2 aria-live="polite">{heading}</h2>
                             <p className="sub">
-                                {audio.muted
-                                    ? 'Replies muted · Mic stays on'
-                                    : 'Saved to conversation'}
+                                {!audio.mic
+                                    ? 'No microphone audio is sent'
+                                    : audio.muted
+                                      ? 'Replies muted · Mic stays on'
+                                      : 'Saved to conversation'}
                             </p>
                         </div>
                     </div>
@@ -382,15 +399,27 @@ export function RealtimeTalk({
                                 </div>
                             ) : (
                                 <p className="sub">
-                                    {audio.note ||
-                                        (audio.playing
-                                            ? barge
-                                                ? 'Speak to interrupt. Continue when the mic is listening.'
-                                                : 'Wait for the voice to stop before speaking.'
-                                            : 'Pause to send. You can ask a follow-up while waiting.')}
+                                    {!audio.mic
+                                        ? 'Unmute to continue speaking.'
+                                        : audio.note ||
+                                          (audio.playing
+                                              ? barge
+                                                  ? 'Speak to interrupt. Continue when the mic is listening.'
+                                                  : 'Wait for the voice to stop before speaking.'
+                                              : 'Pause to send. You can ask a follow-up while waiting.')}
                                 </p>
                             )}
                             <div className="flex wrap">
+                                {preview && (
+                                    <button
+                                        className="chip grow"
+                                        aria-pressed={!audio.mic}
+                                        onClick={() => session.current?.toggleMicrophone()}
+                                    >
+                                        <Icon name={audio.mic ? 'mute' : 'mic'} />
+                                        {audio.mic ? 'Mute mic' : 'Unmute mic'}
+                                    </button>
+                                )}
                                 <button
                                     className="chip grow"
                                     aria-pressed={audio.muted}
@@ -498,15 +527,17 @@ export function RealtimeTalk({
                                 : status.reason}
                         </p>
                     )}
-                    <button
-                        className="soft"
-                        onClick={() => {
-                            setShow(false);
-                            classic();
-                        }}
-                    >
-                        Switch to Classic
-                    </button>
+                    {!preview && (
+                        <button
+                            className="soft"
+                            onClick={() => {
+                                setShow(false);
+                                classic();
+                            }}
+                        >
+                            Switch to Classic
+                        </button>
+                    )}
                 </>
             )}
             {live && audio.frames > 0 && (

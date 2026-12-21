@@ -1,5 +1,13 @@
 # Tars companion
 
+## Development preview
+
+Open `/dev/` on the same paired HTTPS origin. The orange DEV badge identifies the conversation-first interface. Use the same tab for a tab-only pairing. The preview is **not a sandbox**: it shares the host, authorized accounts, conversation, preferences and personal draft. Avoid editing a draft in two tabs. Return to `/` for the regular layout. There is no separate API, authentication bypass, server process or hot reload.
+
+For a checkout with this change, the gateway's existing app-shell fallback serves `/dev/`. To stage it separately on a compatible older host, run `npm run build:dev --prefix apps/web` from the repository root. Optionally set `VITE_PREVIEW_VERSION` to the verified target version before building. This is a build label, not version discovery. Serve the generated `apps/web/dist/dev/index.html`, `assets/`, `capture.js` and `tars-192.png` under the installed web root's `dev/` directory. Keep the host index unchanged. Publish immutable assets before switching the preview index. Do not expose Vite, change allowed origins or point the preview at another server. Normal builds replace the output directory.
+
+The preview keeps microphone consent next to the composer. Selecting the mic starts streaming only in a ready personal session. Use **Type** to stop audio and return to the draft. **Mute mic** sends silence; **Mute replies** affects playback only. Private voice uses a separate tool-free path. When personal streaming is unavailable, check **Voice** or explicitly choose the fallback in **Advanced**. The **Updates** section links to release notes and signed Android downloads. The native update checker still requires the signed app.
+
 Build from this directory in a checkout (the mark comes from `site/public/logo.png`):
 
 ```sh

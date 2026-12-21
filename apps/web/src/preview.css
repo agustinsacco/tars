@@ -1,0 +1,106 @@
+.devMode .devBadge {
+    border: 1px solid #ff8a365c;
+    border-radius: 5px;
+    background: #26190f;
+    padding: 3px 6px;
+    color: #ffad6d;
+    font: 600 10px/1.25 var(--code);
+    letter-spacing: 0.12em;
+}
+.devMode .attentionToggle,
+.devMode .railToggle {
+    display: none;
+}
+.devMode.hideAttention .aside,
+.devMode.hideRail .sidebar {
+    display: none;
+}
+.devMode.hideRail .railToggle svg {
+    transform: rotate(180deg);
+}
+@media (min-width: 700px) {
+    .devMode .railToggle {
+        display: inline-flex;
+    }
+}
+@media (min-width: 961px) {
+    .devMode .attentionToggle {
+        display: inline-flex;
+    }
+}
+.devMode .previewHeader {
+    gap: 10px;
+}
+.devMode .chatTimeline,
+.devMode .dock.chatDock {
+    --measure: 820px;
+}
+.devMode .voiceNotice {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: #babac3;
+}
+.devMode .voiceNotice svg {
+    color: var(--signal);
+    flex: none;
+}
+.devMode .realtime-talk {
+    width: 100%;
+    max-width: 820px;
+    margin: auto;
+}
+.devMode .realtime-voice {
+    background: radial-gradient(ellipse at 50% 34%, #ff853513, transparent 62%);
+    text-align: center;
+    border-color: #ffffff10;
+}
+.devMode .realtime-identity {
+    flex-direction: column;
+    justify-content: center;
+    gap: 18px;
+    min-height: clamp(196px, 40dvh, 460px);
+    border-bottom: 0;
+}
+.devMode .realtime-identity img {
+    width: clamp(96px, 22dvh, 220px);
+    filter: drop-shadow(0 12px 28px #fc843523);
+}
+.devMode .realtime-identity h2 {
+    font-size: clamp(26px, 4vw, 38px);
+    overflow-wrap: anywhere;
+}
+.devMode .realtime-voice .chip {
+    justify-content: center;
+}
+.devMode .realtime-talk .realtime-bar {
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.devMode .realtime-bar .eyebrow {
+    margin-right: auto;
+}
+.devMode a.chip {
+    text-decoration: none;
+    color: #ffc28c;
+}
+@media (max-width: 480px) {
+    .devMode .voiceNotice {
+        font-size: 11px;
+        gap: 6px;
+    }
+    .devMode .previewHeader {
+        gap: 5px;
+    }
+    .devMode .realtime-bar .eyebrow {
+        font-size: 10px;
+        letter-spacing: 0.04em;
+    }
+    .devMode .realtime-bar .chip {
+        font-size: 12px;
+        padding-inline: 9px;
+    }
+}

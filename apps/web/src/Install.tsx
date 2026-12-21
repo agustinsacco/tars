@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { mobile } from './api';
+import { mobile, preview } from './api';
 
 interface InstallPrompt extends Event {
     prompt(): Promise<unknown>;
@@ -9,7 +9,7 @@ const Install = createContext<(() => void) | null>(null);
 export function InstallProvider({ children }: { children: ReactNode }) {
     const [prompt, setPrompt] = useState<InstallPrompt>();
     useEffect(() => {
-        if (mobile || !window.isSecureContext) return;
+        if (preview || mobile || !window.isSecureContext) return;
         if (import.meta.env.PROD && 'serviceWorker' in navigator) {
             // Let updates activate normally, never reload a live conversation.
             void navigator.serviceWorker

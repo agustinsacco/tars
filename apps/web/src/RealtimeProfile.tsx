@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useConnection } from './api';
+import { preview, useConnection } from './api';
 import { IconButton, Row, Tile } from './ui';
 import './RealtimeProfile.css';
 
@@ -339,7 +339,11 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                 <Row
                     icon="mic"
                     title="Voice Studio"
-                    detail="Choose the voice shared by Live and Classic"
+                    detail={
+                        preview
+                            ? 'Choose the voice for spoken replies'
+                            : 'Choose the voice shared by Live and Classic'
+                    }
                     onClick={studio}
                 />
             </div>

@@ -18,7 +18,11 @@ declare global {
     }
 }
 
-async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old app' = 'live') {
+async function open(
+    page: Page,
+    mode: 'live' | 'unavailable' | 'old host' | 'old app' = 'live',
+    preview = false
+) {
     // Use Chromium's real AudioContext, worklet, capture clock and playback, substituting only
     // the microphone with a generated tone. No hardware or recorded voice is required.
     await page.addInitScript((oldApp) => {
@@ -98,7 +102,9 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
     let ticket: string | undefined;
     await page.routeWebSocket('**/v2/realtime/socket', (socket) => {
         expect(socket.protocols()).toEqual([]);
-        expect(socket.url()).toBe(page.url().replace('http:', 'ws:') + 'v2/realtime/socket');
+        expect(socket.url()).toBe(
+            new URL('/v2/realtime/socket', page.url()).href.replace('http:', 'ws:')
+        );
         let received = false;
         let ready = false;
         socket.onMessage(async (raw) => {
@@ -184,10 +190,82 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         }
         return route.fulfill({ status: 404, json: {} });
     });
-    await page.goto('/');
-    await expect(button(page, 'Conversation')).toBeVisible();
+    await page.goto(preview ? '/dev/' : '/');
+    await expect(button(page, preview ? 'Start voice conversation' : 'Conversation')).toBeVisible();
     return host;
 }
+
+test('dev conversation starts only on a mic tap and returns to the same chat', async ({ page }) => {
+    const host = await open(page, 'live', true);
+    await expect(page.getByText('DEV', { exact: true })).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Talk mode' })).toHaveCount(0);
+    await expect(page.getByText('Classic', { exact: true })).toHaveCount(0);
+    const mic = button(page, 'Start voice conversation');
+    await expect(mic).toHaveAccessibleDescription(/Mic streams to your host/);
+    expect(host.starts).toEqual([]);
+    await page.getByRole('textbox', { name: 'Message Tars' }).fill('Unsent personal draft');
+    await mic.click();
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
+    await button(page, 'Mute mic').click();
+    await expect.poll(() => page.evaluate(() => window.talkMic.track?.enabled)).toBe(false);
+    const mark = host.frames.length;
+    await expect.poll(() => host.frames.length).toBeGreaterThan(mark + 3);
+    for (const frame of host.frames.slice(mark + 2)) {
+        expect(frame.muted).toBe(true);
+        expect(Buffer.from(frame.pcm, 'base64').every((x) => x === 0)).toBe(true);
+    }
+    await button(page, 'Unmute mic').click();
+    await expect.poll(() => page.evaluate(() => window.talkMic.track?.enabled)).toBe(true);
+    expect(host.starts).toEqual([{ consent: true, stream: 2 }]);
+    await button(page, 'Type').click();
+    await expect(mic).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message Tars' })).toHaveValue(
+        'Unsent personal draft'
+    );
+    expect(host.sends).toEqual([]);
+    await expect.poll(() => stopped(page)).toBe('ended');
+    await expect.poll(() => host.stops.length).toBe(1);
+    await button(page, 'Settings').click();
+    await page.getByText('Updates', { exact: true }).click();
+    await expect(page.getByRole('link', { name: /Android downloads/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /Latest release/ })).toBeVisible();
+    expect(host.starts).toHaveLength(1);
+});
+
+test('dev phone layout has a single voice entry and keeps fallback under Advanced', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 375, height: 760 });
+    const host = await open(page, 'unavailable', true);
+    await expect(button(page, 'Voice settings')).toBeVisible();
+    await expect(page.getByText('Classic', { exact: true })).toHaveCount(0);
+    await expect(button(page, 'Start voice conversation')).toBeInViewport();
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Voice' });
+    await expect(panel.getByText('Voice Studio', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Listening & recognition')).toBeVisible();
+    await expect(panel.getByText(/Classic/)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.getByText('Advanced', { exact: true }).click();
+    await expect(page.getByText('Classic fallback')).toBeVisible();
+    expect(host.starts).toEqual([]);
+});
+
+test('dev desktop can collapse and restore both side panels', async ({ page }) => {
+    await page.setViewportSize({ width: 1380, height: 820 });
+    await open(page, 'live', true);
+    for (const [label, panel] of [
+        ['Navigation', '.sidebar'],
+        ['Attention panel', '.aside']
+    ]) {
+        await button(page, label).click();
+        await expect(page.locator(panel)).toBeHidden();
+        await expect(button(page, 'Start voice conversation')).toBeInViewport();
+        await button(page, label).click();
+        await expect(page.locator(panel)).toBeVisible();
+    }
+});
 
 const stopped = (page: Page) => page.evaluate(() => window.talkMic.track?.readyState);
 const released = 'ended';

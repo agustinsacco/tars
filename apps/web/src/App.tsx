@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { mobile, useConnection, useSnapshot, type Item } from './api';
+import { preview, mobile, useConnection, useSnapshot, type Item } from './api';
 import { Brand, Icon, IconButton, Loading, Row, Sheet, Tile } from './ui';
 import {
     Browser,
     Devices,
     Preferences,
     SettingsView,
+    Updates,
     Sound,
     Speech,
     sections,
@@ -25,7 +26,12 @@ import { readWorkspace, speakingSpeeds, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
 
-const tabs = { talk: 'Talk', plan: 'Calendar', inbox: 'Inbox', settings: 'Settings' };
+const tabs = {
+    talk: preview ? 'Chat' : 'Talk',
+    plan: 'Calendar',
+    inbox: 'Inbox',
+    settings: 'Settings'
+};
 type Tab = keyof typeof tabs;
 function preferences(): AudioPrefs {
     try {
@@ -58,6 +64,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
         [showChat, setShowChat] = useState(workspace.chat || !!workspace.pending),
         [panel, setPanel] = useState<Section | Item>();
     const [classic, setClassic] = useState(false);
+    const [hideRail, setHideRail] = useState(false),
+        [hideAttention, setHideAttention] = useState(false);
     const core = useRealtimeCore(!privateMode);
     const chat = useConversation(privateMode, prefs, () => setShowChat(true), workspace);
     useEffect(() => {
@@ -183,15 +191,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
             case 'actions':
                 return (
                     <div className="cell">
-                        <Row
-                            icon="talk"
-                            title="Conversation"
-                            detail={privateMode ? 'Private transcript' : 'Review messages'}
-                            onClick={() => {
-                                close();
-                                setShowChat(true);
-                            }}
-                        />
+                        {!preview && (
+                            <Row
+                                icon="talk"
+                                title="Conversation"
+                                detail={privateMode ? 'Private transcript' : 'Review messages'}
+                                onClick={() => {
+                                    close();
+                                    setShowChat(true);
+                                }}
+                            />
+                        )}
                         <Row
                             icon="mic"
                             title="Dictate a message"
@@ -265,6 +275,32 @@ export function App({ reconnect }: { reconnect: () => void }) {
                             Review paired devices
                         </button>
                     </>
+                );
+            case 'updates':
+                return <Updates />;
+            case 'advanced':
+                return (
+                    <div className="cell">
+                        <Row
+                            icon="star"
+                            title={sections.models}
+                            detail={settings.data?.model}
+                            onClick={() => open('models')}
+                        />
+                        <Row
+                            icon="host"
+                            title="Speech services"
+                            detail="Recognition, installation and fallback voice"
+                            onClick={() => open('speech')}
+                        />
+                        <Row
+                            icon="mic"
+                            title="Classic fallback"
+                            detail="Start hands-free audio directly with Core"
+                            disabled={!!chat.id || !online}
+                            onClick={() => begin('dialogue')}
+                        />
+                    </div>
                 );
             case 'sound':
                 return (
@@ -461,7 +497,17 @@ export function App({ reconnect }: { reconnect: () => void }) {
         }
     }
     return (
-        <div className={mobile ? 'device nativeFrame' : 'device'}>
+        <div
+            className={[
+                'device',
+                mobile && 'nativeFrame',
+                preview && 'devMode',
+                hideRail && 'hideRail',
+                hideAttention && 'hideAttention'
+            ]
+                .filter(Boolean)
+                .join(' ')}
+        >
             <aside className="sidebar">
                 <Brand />
                 {navigation}
@@ -490,7 +536,22 @@ export function App({ reconnect }: { reconnect: () => void }) {
             </aside>
             <main className="screen">
                 <header className="between appbar">
-                    {showChat && tab === 'talk' && !chat.stage ? (
+                    {preview ? (
+                        <div className="flex previewHeader">
+                            <button
+                                className="icon railToggle"
+                                onClick={() => setHideRail(!hideRail)}
+                                aria-label="Navigation"
+                                aria-expanded={!hideRail}
+                            >
+                                <Icon name="back" />
+                            </button>
+                            <Brand />
+                            <span className="devBadge" title="Development preview · real host">
+                                DEV
+                            </span>
+                        </div>
+                    ) : showChat && tab === 'talk' && !chat.stage ? (
                         <IconButton
                             name="back"
                             label="Back to Talk"
@@ -505,6 +566,16 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         </>
                     )}
                     <div className="flex">
+                        {preview && (
+                            <button
+                                className="icon attentionToggle"
+                                onClick={() => setHideAttention(!hideAttention)}
+                                aria-label="Attention panel"
+                                aria-expanded={!hideAttention}
+                            >
+                                <Icon name="pulse" />
+                            </button>
+                        )}
                         <button className="pill" onClick={() => open('host')}>
                             <i className={`dot ${online ? '' : 'off'}`} />
                             <span className="truncate">{online ? host.host : 'Offline'}</span>
@@ -537,7 +608,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         setClassic={setClassic}
                         openHome={() => setShowChat(false)}
                         openChat={() => setShowChat(true)}
-                        showChat={showChat}
+                        showChat={preview || showChat}
                         name={name}
                         privateMode={privateMode}
                         actions={() => open('actions')}
@@ -598,9 +669,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 <div className="eyebrow label">Your assistant</div>
                 <Row
                     icon="star"
-                    title="Conversation model"
-                    detail={settings.data?.model}
-                    onClick={() => open('models')}
+                    title={preview ? 'Voice' : 'Conversation model'}
+                    detail={preview ? 'Voice, speed & listening' : settings.data?.model}
+                    onClick={() => open(preview ? 'sound' : 'models')}
                 />
                 <Row
                     icon="link"
@@ -623,7 +694,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 >
                     {(panel === 'studio' || panel === 'speech' || panel === 'live') && (
                         <button className="chip" onClick={() => open('sound')}>
-                            <Icon name="back" /> Voice &amp; touch
+                            <Icon name="back" /> {sections.sound}
                         </button>
                     )}
                     {typeof panel === 'string' ? (
