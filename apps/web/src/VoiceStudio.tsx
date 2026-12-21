@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, native, useConnection } from './api';
 import { ChatIcon } from './ChatIcon';
 import { playStudioPreview } from './stream';
+import { relay, StudioDesign } from './StudioDesign';
 import { Icon, IconButton, Loading, Problem, Row, Tile } from './ui';
 import './VoiceStudio.css';
 
@@ -46,6 +47,7 @@ const designs = [
             'A warm, low voice. Speak at a measured pace with gentle pauses between ideas.',
         seed: 42
     },
+    relay,
     {
         name: 'Spark',
         tone: 'Bright · brisk',
@@ -173,7 +175,7 @@ function readRecipe(model: Model, text: string): StudioProfile | undefined {
 function usePreview(online: boolean) {
     const { api } = useConnection();
     const current = useRef<AbortController | null>(null);
-    const [playing, setPlaying] = useState(false);
+    const [source, setSource] = useState<string>();
     const [error, setError] = useState<Error | null>(null);
     function stop() {
         current.current?.abort();
@@ -198,7 +200,7 @@ function usePreview(online: boolean) {
             stop();
         };
     }, [online]);
-    async function play(profile: StudioProfile, text: string) {
+    async function play(profile: StudioProfile, text: string, source = 'draft') {
         if (current.current || !online || !navigator.onLine) return;
         const controller = new AbortController();
         current.current = controller;
@@ -206,11 +208,11 @@ function usePreview(online: boolean) {
             if (current.current !== controller) return;
             current.current = null;
             native({ type: 'audio', active: false });
-            setPlaying(false);
+            setSource(undefined);
         }
         controller.signal.addEventListener('abort', release, { once: true });
         setError(null);
-        setPlaying(true);
+        setSource(source);
         native({ type: 'audio', active: true });
         try {
             await playStudioPreview(api, profile, text, controller.signal);
@@ -221,7 +223,7 @@ function usePreview(online: boolean) {
             release();
         }
     }
-    return { play, stop, playing, error };
+    return { play, stop, playing: !!source, source, error };
 }
 
 function useStudioStatus() {
@@ -537,6 +539,7 @@ function StudioPanel({
                         Preview text
                         <textarea
                             maxLength={240}
+                            autoComplete="off"
                             rows={2}
                             disabled={busy}
                             value={text}
@@ -571,7 +574,12 @@ function StudioPanel({
                             if (!event.currentTarget.open) setEditingDescription(false);
                         }}
                     >
-                        <summary>Voice recipe · Edit, copy or paste</summary>
+                        <summary>
+                            Voice recipe ·{' '}
+                            {id === 'design'
+                                ? 'Tone, pace, accent, copy & paste'
+                                : 'Edit, copy or paste'}
+                        </summary>
                         <div className="stack">
                             {controls.includes('instructions') &&
                                 !design &&
@@ -609,6 +617,15 @@ function StudioPanel({
                             />
                         </div>
                     </details>
+                    <StudioComparison
+                        key={`compare-${id}`}
+                        model={model}
+                        voice={voice}
+                        text={text.trim()}
+                        busy={busy}
+                        preview={preview}
+                        recall={recall}
+                    />
                 </>
             )}
             <Problem error={change.error} />
@@ -653,6 +670,154 @@ function StudioPanel({
     );
 }
 
+const letters = ['A', 'B', 'C', 'D', 'E'];
+interface Variation {
+    letter: string;
+    label: string;
+    profile: StudioProfile;
+}
+
+function StudioComparison({
+    model,
+    voice,
+    text,
+    busy,
+    preview,
+    recall
+}: {
+    model: Model;
+    voice: StudioProfile;
+    text: string;
+    busy: boolean;
+    preview: ReturnType<typeof usePreview>;
+    recall: (voice: StudioProfile) => void;
+}) {
+    const [variations, setVariations] = useState<Variation[]>([]);
+    const [phrase, setPhrase] = useState('');
+    const next = letters.find((letter) => !variations.some((v) => v.letter === letter));
+    const included = variations.find((v) => sameVoice(v.profile, voice));
+    function add() {
+        if (!next) return;
+        if (!variations.length) setPhrase(text);
+        setVariations([
+            ...variations,
+            { letter: next, label: voiceName(model, voice), profile: voice }
+        ]);
+    }
+    return (
+        <section className="studio-compare stack" aria-label="Compare voices">
+            <div className="between">
+                <h3>Compare voices</h3>
+                <span className="mono" role="status">
+                    {variations.length}/{letters.length}
+                </span>
+            </div>
+            <p className="sub">
+                Replay generates fresh audio with the same phrase. Use your favorite as a draft,
+                then Save voice to keep it. Switching models or leaving clears this list.
+            </p>
+            {!!variations.length && phrase !== text && (
+                <div className="stack">
+                    <p className="sub">Still comparing with “{phrase}”</p>
+                    <button
+                        type="button"
+                        className="chip"
+                        disabled={busy || !text}
+                        onClick={() => setPhrase(text)}
+                    >
+                        Use current preview text for all
+                    </button>
+                </div>
+            )}
+            <button
+                type="button"
+                className="soft"
+                disabled={
+                    busy ||
+                    !next ||
+                    !!included ||
+                    !validVoice(model, voice) ||
+                    (!variations.length && !text)
+                }
+                onClick={add}
+            >
+                {included
+                    ? `Draft is ${included.letter}`
+                    : next
+                      ? `Add draft as ${next}`
+                      : 'Remove a variation to add another'}
+            </button>
+            {variations.map((variation) => {
+                const { letter, label, profile } = variation;
+                const playing = preview.source === letter;
+                const available = validVoice(model, profile);
+                return (
+                    <div className="studio-variation" key={letter}>
+                        <div className="flex">
+                            <b className="mono">{letter}</b>
+                            <label className="field grow">
+                                <input
+                                    aria-label={`Label for ${letter}`}
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    maxLength={32}
+                                    value={label}
+                                    placeholder={voiceName(model, profile)}
+                                    disabled={busy}
+                                    onChange={(event) =>
+                                        setVariations(
+                                            variations.map((v) =>
+                                                v === variation
+                                                    ? { ...v, label: event.target.value }
+                                                    : v
+                                            )
+                                        )
+                                    }
+                                />
+                            </label>
+                            <IconButton
+                                name="x"
+                                label={`Remove ${letter}`}
+                                disabled={busy}
+                                onClick={() =>
+                                    setVariations(variations.filter((v) => v !== variation))
+                                }
+                            />
+                        </div>
+                        {model.controls.includes('seed') && (
+                            <small className="mono">Seed {profile.seed}</small>
+                        )}
+                        <div className="studio-actions">
+                            <button
+                                type="button"
+                                className="chip"
+                                disabled={!playing && (busy || !available)}
+                                onClick={() =>
+                                    playing
+                                        ? preview.stop()
+                                        : void preview.play(profile, phrase, letter)
+                                }
+                            >
+                                <Icon name={playing ? 'stop' : 'wave'} />
+                                {playing ? 'Stop' : 'Replay'} {letter}
+                            </button>
+                            <button
+                                type="button"
+                                className="chip"
+                                aria-pressed={included === variation}
+                                disabled={busy || !available}
+                                onClick={() => recall(profile)}
+                            >
+                                <Icon name="star" /> Use {letter} as draft
+                            </button>
+                        </div>
+                    </div>
+                );
+            })}
+        </section>
+    );
+}
+
 function VoiceLibrary({
     choices,
     voice,
@@ -684,7 +849,7 @@ function VoiceLibrary({
             <div className="studio-library">
                 {choices.map(({ name, tone, profile: preset }) => {
                     const selected = sameVoice(preset, voice);
-                    const playing = selected && preview.playing;
+                    const playing = selected && preview.source === 'draft';
                     return (
                         <div className="studio-choice" key={name}>
                             <button
@@ -758,11 +923,19 @@ function VoiceFields({
                     </select>
                 </label>
             )}
+            {model.id === 'design' && controls.includes('instructions') && !hidden && (
+                <StudioDesign
+                    instructions={voice.instructions}
+                    edit={editDescription}
+                    disabled={disabled}
+                />
+            )}
             {controls.includes('instructions') && !hidden && (
                 <label className="field">
                     Voice description
                     <textarea
                         aria-label="Voice description"
+                        rows={model.id === 'design' ? 6 : undefined}
                         autoComplete="off"
                         spellCheck={false}
                         required
