@@ -265,7 +265,7 @@ describe('companion over a paired HTTP session', () => {
 
     it('shares typed style settings, but only proposes changes from automatic speech', async () => {
         const { api, turn, runCompanion } = await paired();
-        expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(
+        expect((await turn('TARS, set your humor level to twenty-five percent.'))?.text).toContain(
             '25%'
         );
         expect((await api('settings')).personality.humor).toBe(25);
