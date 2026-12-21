@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.63.0](https://github.com/agustinsacco/tars/compare/v1.62.0...v1.63.0) (2026-12-21)
+
+
+### Features
+
+* unify Companion voice controls, personality, routing and private voice auditions ([#224](https://github.com/agustinsacco/tars/issues/224)) ([6af4651](https://github.com/agustinsacco/tars/commit/6af465111b9f3477367fbe176e2c6c3a2d819da7))
+
 ## [1.62.0](https://github.com/agustinsacco/tars/compare/v1.61.0...v1.62.0) (2026-12-21)
 
 
