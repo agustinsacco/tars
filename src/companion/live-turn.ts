@@ -665,6 +665,13 @@ const greeting =
     /^(?:(?:hi|hey|hello|good (?:morning|afternoon|evening)|hola|buenas(?: tardes| noches)?|buenos d[ií]as)(?: there| tars)?(?: |$))?(?:how are you(?: doing)?(?: today)?|how's it going|what's up|c[oó]mo est[aá]s|qu[eé] tal|c[oó]mo te va)?(?: tars)?$/u;
 
 function greetingReply(answer: string, es: boolean) {
+    // A social greeting is not a request for a data-processing status report.
+    if (
+        /\b(?:processing data|processing requests|data processing|procesando datos)\b/iu.test(
+            answer
+        )
+    )
+        return es ? '¡Todo bien! ¿Y tú?' : 'Going well. How about you?';
     // Keep the model's own greeting, but drop a stock offer of assistance.
     const offer =
         /(?:^|\s)(?:how (?:can|may|could) i (?:help|assist|be of (?:help|assistance))|what can i (?:do for you|help you with)|¿?(?:en qu[eé]|c[oó]mo) (?:te |le )?(?:puedo|podr[ií]a) ayudar(?:te|le)?|¿?qu[eé] puedo hacer por ti)\b/iu;
@@ -946,7 +953,9 @@ export async function liveReply(
         settings.core !== 'off'
     )
         return deep();
-    const isGreeting = greeting.test(s);
+    const isGreeting = greeting.test(
+        s.replace(/^(?:so |hey )?(?:bro|buddy|man) /u, '').replace(/ (?:bro|buddy|man)$/u, '')
+    );
     const chat = async () => {
         signal.throwIfAborted();
         live?.trace?.('live_answer');
@@ -973,7 +982,10 @@ export async function liveReply(
         );
         if (reply.calls.length) return clarifyRead();
         const answer = unverified(reply.text);
-        return isGreeting ? greetingReply(answer, es) : answer;
+        if (isGreeting) return greetingReply(answer, es);
+        // Retry rejected general knowledge once, with no tools or implicit read.
+        if (answer === clarify && general && !personal && settings.core !== 'off') return deep();
+        return answer;
     };
     const personal =
         sensitive.test(s) ||
@@ -981,9 +993,17 @@ export async function liveReply(
         /\b(?:my|mine|mi|mis|mí|tus|your tools)\b/u.test(s);
     try {
         if (isGreeting) return await chat();
+        if (
+            settings.core === 'first' &&
+            !personal &&
+            !negative.test(s) &&
+            !extraNegative.test(s) &&
+            !writes.test(s)
+        )
+            return await deep();
+        if (general) return await chat();
         live?.trace?.('live_plan');
         live?.update({ activity: 'Understanding speech' });
-        if (general) return await chat();
         const proposals = await plan(home, settings, history, text, signal).catch(
             async (error: unknown) => {
                 signal.throwIfAborted();
@@ -1014,7 +1034,9 @@ export async function liveReply(
                 return clarifyRead();
             if (
                 settings.core !== 'off' &&
-                (first.name === 'core' || (settings.core === 'frequent' && s.length > 75))
+                (first.name === 'core' ||
+                    settings.core === 'first' ||
+                    (settings.core === 'frequent' && s.length > 75))
             )
                 return await deep();
             return await chat();

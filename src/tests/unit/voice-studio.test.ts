@@ -147,6 +147,14 @@ describe('local voice providers', () => {
             input: 'Read me'
         });
         expect(gufoRequest(design, 'Read me')).not.toHaveProperty('voice');
+        const reference = registry.validate({
+            ...fallbackProfile,
+            engine: 'base',
+            speaker: 'local'
+        });
+        expect(gufoRequest(reference, 'Test')).toMatchObject({ voice: 'local', input: 'Test' });
+        expect(gufoRequest(reference, 'Test')).not.toHaveProperty('reference_audio');
+        expect(() => registry.validate({ ...reference, speaker: 'ryan' })).toThrow();
         expect(() => registry.validate({ ...custom, speaker: 'unknown' })).toThrow();
     });
 });

@@ -232,6 +232,55 @@ test('dev conversation starts only on a mic tap and returns to the same chat', a
     expect(host.starts).toHaveLength(1);
 });
 
+test('spoken personality changes require one explicit review and patch only the named trait', async ({
+    page
+}) => {
+    const host = await open(page, 'live', true);
+    const writes: unknown[] = [];
+    await page.route('**/v2/settings', (route) => {
+        if (route.request().method() === 'PATCH') writes.push(route.request().postDataJSON());
+        return route.fulfill({
+            json: {
+                name: 'TARS',
+                tone: 'Dry',
+                detail: 'Short',
+                zone: 'UTC',
+                personality: {
+                    humor: 75,
+                    sarcasm: 60,
+                    warmth: 70,
+                    directness: 90,
+                    formality: 10,
+                    initiative: 60,
+                    verbosity: 30
+                }
+            }
+        });
+    });
+    await button(page, 'Start voice conversation').click();
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
+    host.replies.push({ final: 'Set humor to 75%' });
+    await expect.poll(() => host.sends.length).toBe(1);
+    Object.assign(host.turn, {
+        state: 'done',
+        text: 'Set humor to 75%? Confirm on screen. Nothing changed yet.'
+    });
+    const apply = button(page, 'Apply humor · 75% on all devices');
+    await expect(apply).toBeVisible();
+    expect(writes).toEqual([]);
+    await apply.click();
+    await expect(page.getByText('Saved humor at 75% for voice and text.')).toBeVisible();
+    expect(writes).toEqual([{ personality: { humor: 75 } }]);
+    await button(page, 'Type').click();
+    await button(page, 'Settings').click();
+    await page.getByText('Assistant', { exact: true }).first().click();
+    await expect(page.getByRole('slider')).toHaveCount(7);
+    await page.getByRole('slider', { name: 'Humor', exact: true }).press('Home');
+    await expect(page.getByRole('slider', { name: 'Sarcasm' })).toBeDisabled();
+    await button(page, 'Use TARS defaults').click();
+    await expect(page.getByRole('slider', { name: 'Humor', exact: true })).toHaveValue('75');
+});
+
 test('dev phone layout has a single voice entry and keeps fallback under Advanced', async ({
     page
 }) => {

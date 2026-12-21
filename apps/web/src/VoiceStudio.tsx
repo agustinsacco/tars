@@ -83,6 +83,7 @@ const speakerTones = new Map([
 ]);
 
 function speakerName(speaker: string) {
+    if (speaker === 'local') return 'Local reference';
     return speaker.replaceAll('_', ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
@@ -430,7 +431,8 @@ function StudioPanel({
             {piper &&
                 runtime.supported &&
                 catalog.map((item) => {
-                    if (item.id !== 'custom' && item.id !== 'design') return null;
+                    if (item.id !== 'custom' && item.id !== 'design' && item.id !== 'base')
+                        return null;
                     const voices = presets(item);
                     if (!voices.length) return null;
                     return (
@@ -438,10 +440,14 @@ function StudioPanel({
                             key={item.id}
                             icon={item.id === 'design' ? 'edit' : 'mic'}
                             title={item.label}
-                            detail={`${voices.length} ${item.id === 'design' ? 'starting points' : 'speakers'} · ${voices
-                                .slice(0, 3)
-                                .map((v) => v.name)
-                                .join(', ')}…`}
+                            detail={
+                                item.id === 'base'
+                                    ? 'Use a recording on the host'
+                                    : `${voices.length} ${item.id === 'design' ? 'starting points' : 'speakers'} · ${voices
+                                          .slice(0, 3)
+                                          .map((v) => v.name)
+                                          .join(', ')}…`
+                            }
                             disabled={busy}
                             onClick={() => selectModel(item.id)}
                         />

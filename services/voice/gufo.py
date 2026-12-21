@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gufo_models import MODELS, prepare, present, VerificationError
@@ -25,6 +26,11 @@ LABEL = 'io.tars.voice.gufo'
 HOST, PORT = '127.0.0.1', 17839
 SERVE = ['gufo', 'serve', '--host', HOST, '--port', str(PORT), 'tts', '--model', '/models',
          '--served-model-name', 'tars-voice', '--log-level', 'error']
+def serve_args(engine):
+    # Never accept client-provided paths, URLs, transcripts or additional mounts.
+    return SERVE + (['--voice', 'local=/reference.wav'] if engine == 'base' else [])
+
+
 MIN_MIB = 8192
 PROGRESS = {
     'queued': 'Starting local voice operation…',
@@ -35,6 +41,7 @@ PROGRESS = {
     'start': 'Loading Qwen3-TTS on the GPU…',
 }
 ERRORS = {
+    'reference': 'Provide a private mono 24 kHz PCM16 reference.wav (2–12 seconds) in voice/gufo-v1 on the host.',
     'private': 'Check ownership and permissions (0700) of the private voice folders.',
     'interrupted': 'The last voice operation was interrupted. Retry it.',
     'pull': 'Check rootless Podman, free space and access to the public Gufo image on GHCR.',
@@ -108,7 +115,7 @@ def ready(pid, engine):
         body = response.read(8193)
         if len(body) > 8192:
             return False
-        expected = 'ryan' if engine == 'custom' else 'voice-design'
+        expected = {'custom': 'ryan', 'design': 'voice-design', 'base': 'local'}[engine]
         return any(item['id'] == expected and item['model'] == 'tars-voice'
                    for item in json.loads(body)['data'])
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError):
@@ -178,7 +185,7 @@ class Gufo:
         config = info['Config']
         label = config['Labels'].get(LABEL)
         engine = next((key for key in MODELS if label == f'{self.owner}:{key}'), None)
-        if info['Id'] != cid or info['Image'] != IMAGE_ID or not engine or config['Cmd'] != SERVE:
+        if info['Id'] != cid or info['Image'] != IMAGE_ID or not engine or config['Cmd'] != serve_args(engine):
             raise Failure('conflict')
         return cid, engine, info['State']['Pid'] if info['State']['Running'] else 0
 
@@ -192,9 +199,27 @@ class Gufo:
                 raise Failure('stop')
             time.sleep(0.1)
 
+    def reference_mount(self):
+        path = self.root / 'reference.wav'
+        try:
+            info = path.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 600000):
+                raise Failure('reference')
+            with wave.open(str(path), 'rb') as audio:
+                n = audio.getnframes()
+                if (audio.getnchannels() != 1 or audio.getsampwidth() != 2
+                        or audio.getframerate() != 24000 or not 48000 <= n <= 288000
+                        or audio.getcomptype() != 'NONE' or len(audio.readframes(n)) != n * 2):
+                    raise Failure('reference')
+        except (OSError, EOFError, wave.Error) as exc:
+            raise Failure('reference') from exc
+        return ['-v', f'{path}:/reference.wav:ro']
+
     def load(self, engine, device):
         self.save('verify')
         old = self.container()
+        reference = self.reference_mount() if engine == 'base' else []
         if engine != 'piper':
             if old and old[1] == engine and ready(old[2], engine):
                 return
@@ -223,7 +248,7 @@ class Gufo:
                '--pull=never', '--log-driver=none', '--http-proxy=false', '--network', 'host',
                '--userns=keep-id:uid=1000,gid=1000', '--group-add', 'keep-groups', '--cap-drop=all',
                '--security-opt=no-new-privileges', '--device', '/dev/kfd', '--device', device, *memlock,
-               '-v', f'{self.root / engine}:/models:ro', IMAGE, *SERVE, timeout=45)
+               '-v', f'{self.root / engine}:/models:ro', *reference, IMAGE, *serve_args(engine), timeout=45)
         deadline = time.monotonic() + 150
         while True:
             current = self.container()

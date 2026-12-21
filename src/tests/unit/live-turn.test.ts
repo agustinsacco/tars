@@ -204,6 +204,11 @@ describe('Live personal facts', () => {
 describe('Live greetings', () => {
     it.each([
         ['Hey TARS!', 'Hey! Good to hear you.', 'Hey! Good to hear you.'],
+        [
+            'So bro, how’s it going, bro',
+            "It's processing data, which is going fine. How can I assist you today?",
+            'Going well. How about you?'
+        ],
         ['Hello!', 'Hi, how can I help you today?', 'Hi'],
         ['Hola', '¿Cómo puedo ayudarte hoy?', '¡Hola!'],
         ['Good morning, how are you?', 'Morning! How may I assist you today?', 'Morning!'],
@@ -220,6 +225,43 @@ describe('Live greetings', () => {
         expect(engine.requests[0]).toMatchObject({ format: 'text' });
         expect(JSON.stringify(engine.requests)).not.toContain('private calendar');
         expect(workers).not.toHaveBeenCalled();
+        expect(reason).not.toHaveBeenCalled();
+    });
+});
+
+describe('voice routing', () => {
+    async function route(core: 'first' | 'off') {
+        await intelligenceRequest(
+            home,
+            'POST',
+            {
+                action: 'save',
+                settings: { ...intelligence(home), preset: 'Custom', core },
+                revision: 'default'
+            },
+            signal,
+            testPlanner(home)
+        );
+    }
+    it('prefers Core for general knowledge but not greetings or direct tool reads', async () => {
+        await route('first');
+        expect(await ask('What is the capital of France?')).toBe('A longer answer.');
+        expect(reason).toHaveBeenCalledWith('[]');
+        expect(engine.requests).toHaveLength(0);
+        await ask('Where do I live?');
+        await ask('Hello!');
+        expect(reason).toHaveBeenCalledTimes(1);
+        expect(engine.requests).toHaveLength(1);
+    });
+    it('retries a rejected general answer through Core once', async () => {
+        engine.answer = { text: "I've sent it.", ms: 1 };
+        expect(await ask('What is the capital of France?')).toBe('A longer answer.');
+        expect(reason).toHaveBeenCalledTimes(1);
+    });
+    it('never retries through Core when disabled', async () => {
+        await route('off');
+        engine.answer = { text: "I've sent it.", ms: 1 };
+        expect(await ask('What is the capital of France?')).toContain('clarify');
         expect(reason).not.toHaveBeenCalled();
     });
 });

@@ -174,7 +174,14 @@ export class VoiceStudio {
                 const input =
                     runtime.active === profile.engine
                         ? profile
-                        : { ...fallbackProfile, engine: runtime.active, instructions: defaults };
+                        : {
+                              ...fallbackProfile,
+                              engine: runtime.active,
+                              speaker:
+                                  this.models.catalog.find((m) => m.id === runtime.active)
+                                      ?.speakers[0] ?? fallbackProfile.speaker,
+                              instructions: defaults
+                          };
                 const start = performance.now();
                 let firstMs: number | undefined,
                     size = 0;
@@ -222,7 +229,8 @@ export async function runStudioCli(home: string, args: string[]) {
             if (!selected) throw Error('Unknown model');
             const profile = { ...fallbackProfile, engine, seed: Number(seed ?? 42) };
             if (selected.controls.includes('instructions')) profile.instructions = option ?? '';
-            else if (selected.controls.includes('speaker')) profile.speaker = option ?? 'ryan';
+            else if (selected.controls.includes('speaker'))
+                profile.speaker = option ?? selected.speakers[0] ?? fallbackProfile.speaker;
             else if (option) throw Error('Invalid parameter');
             result = await studio.command('profile', profile, signal);
         } else {

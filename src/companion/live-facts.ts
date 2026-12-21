@@ -67,7 +67,7 @@ function properName(value: string) {
     )
         return;
     if (
-        /\b(?:unknown|none|private|desconocid[oa]|ningun[oa]|street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|way|apartment|apt|suite|unit|calle|avenida|av|piso|departamento|ignore|instructions|ignora|instrucciones)\b/iu.test(
+        /\b(?:unknown|none|private|desconocid[oa]|ningun[oa]|rue|chemin|route|plaza|street|st|road|rd|avenue|ave|lane|ln|drive|dr|boulevard|blvd|way|apartment|apt|suite|unit|calle|avenida|av|piso|departamento|ignore|instructions|ignora|instrucciones)\b/iu.test(
             value
         )
     )
@@ -101,7 +101,12 @@ function extractFact(fact: LiveFact, value: string) {
     // Never speak an address line or mistake a postal code for a street number.
     const address = /(?:address:|domicilio:|direcci[oó]n:| at)$/iu.test(label);
     if (address || /\d/u.test(first)) {
-        if (!address && !/\b(?:street|st|road|rd|avenue|ave|calle|avenida|av)\b/iu.test(first))
+        if (
+            !address &&
+            !/\b(?:street|st|road|rd|rue|chemin|boulevard|avenue|ave|calle|avenida|av)\b/iu.test(
+                first
+            )
+        )
             return;
         if (!second || !/^(?:\d+ [\p{L} .'-]+|[\p{L} .'-]+ \d+)$/u.test(first)) return;
         return properName(second);

@@ -1,3 +1,4 @@
+import { traitCommand } from '../../companion/personality.js';
 import { expect, describe, it, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,37 @@ afterEach(() => {
     for (const path of scratch.splice(0)) rmSync(path, { recursive: true });
 });
 describe('companion settings', () => {
+    it('rejects indirect, invalid and sensitive commands and preserves legacy preferences', () => {
+        for (const s of [
+            'set honesty to 25%',
+            'quote set humor to 0%',
+            'set humor to 101%',
+            'don’t set humor to 70%',
+            'set humor to 20 and launch a worker',
+            'change your humor to 0.5'
+        ])
+            expect(traitCommand(s)).toBeUndefined();
+        expect(traitCommand('TARS, cambia el sarcasmo al 40 por ciento.')).toMatchObject({
+            key: 'sarcasm',
+            value: 40
+        });
+        const dir = home();
+        updateProfile(dir, { tone: 'Off', detail: 'Detailed' }, 'local');
+        updateProfile(dir, { personality: { sarcasm: 10 } }, 'local');
+        expect(conversationStyle(profile(dir))).toContain('sarcasm 0');
+        expect(profile(dir).personality).toMatchObject({ humor: 0, verbosity: 85, sarcasm: 10 });
+        for (const p of [
+            { humor: 100.5 },
+            { sarcasm: 101 },
+            { initiative: -1 },
+            { tone: 'Off' },
+            { honesty: 10 }
+        ])
+            expect(() => updateProfile(dir, { personality: p }, 'local')).toThrow();
+        updateProfile(dir, { personality: { humor: 48 } }, 'local');
+        expect(profile(dir).personality?.sarcasm).toBe(10);
+        expect(conversationStyle(profile(dir))).toContain('humor 48');
+    });
     it('is opt-in, accepts only an HTTPS origin and isolates the operator config', () => {
         const dir = home();
         expect(listener(dir)).toBeNull();

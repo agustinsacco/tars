@@ -263,6 +263,26 @@ describe('companion over a paired HTTP session', () => {
         expect(JSON.stringify(history)).not.toContain(attachment.data);
     });
 
+    it('shares typed style settings, but only proposes changes from automatic speech', async () => {
+        const { api, turn, runCompanion } = await paired();
+        expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(
+            '25%'
+        );
+        expect((await api('settings')).personality.humor).toBe(25);
+        const id = randomUUID(),
+            text = 'Set humor to 80%';
+        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
+        await vi.waitFor(async () =>
+            expect((await api('turns/' + id)).text).toContain('Confirm on screen')
+        );
+        expect((await api('settings')).personality.humor).toBe(25);
+        expect(runCompanion).not.toHaveBeenCalled();
+        await api('settings', { personality: { humor: 80 } }, 'PATCH');
+        await turn('How are you?');
+        expect(runCompanion.mock.calls.at(-1)?.[3]).toContain('humor 80');
+        await turn('Set warmth to 5%', true);
+        expect((await api('settings')).personality.warmth).toBe(70);
+    });
     it('manages settings and existing reminders by voice without granting model authority', async () => {
         const { api, turn, runCompanion } = await paired();
         await turn('Keep your answers brief.');
