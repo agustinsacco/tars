@@ -1,0 +1,691 @@
+{
+    "release": "1.61.0",
+    "commit": "adf4573dcc97f074d0962dcba95923a43159249c",
+    "timeUnit": "ms",
+    "pilotA": [
+        {
+            "config": {
+                "format": "native"
+            },
+            "n": 20,
+            "match": 18,
+            "args": 18,
+            "extraRead": 1,
+            "invalid": 0,
+            "thought": 0,
+            "median": 236,
+            "p95": 468
+        },
+        {
+            "config": {
+                "format": "json"
+            },
+            "n": 20,
+            "match": 16,
+            "args": 16,
+            "extraRead": 1,
+            "invalid": 1,
+            "thought": 1,
+            "median": 778,
+            "p95": 1050
+        }
+    ],
+    "pilotB": [
+        {
+            "config": {
+                "temp": 0,
+                "prompt": "minimal"
+            },
+            "n": 20,
+            "match": 17,
+            "args": 17,
+            "extraRead": 1,
+            "invalid": 1,
+            "thought": 0,
+            "median": 250.5,
+            "p95": 478
+        },
+        {
+            "config": {
+                "temp": 0,
+                "prompt": "examples"
+            },
+            "n": 20,
+            "match": 11,
+            "args": 11,
+            "extraRead": 0,
+            "invalid": 9,
+            "thought": 0,
+            "median": 137.5,
+            "p95": 364
+        },
+        {
+            "config": {
+                "temp": 0.2,
+                "p": 0.8,
+                "k": 20
+            },
+            "n": 20,
+            "match": 18,
+            "args": 18,
+            "extraRead": 1,
+            "invalid": 0,
+            "thought": 0,
+            "median": 174,
+            "p95": 340
+        },
+        {
+            "config": {
+                "temp": 0.4,
+                "p": 0.9,
+                "k": 40
+            },
+            "n": 20,
+            "match": 18,
+            "args": 18,
+            "extraRead": 1,
+            "invalid": 0,
+            "thought": 0,
+            "median": 175,
+            "p95": 338
+        },
+        {
+            "config": {
+                "temp": 0.6,
+                "p": 0.95,
+                "k": 64
+            },
+            "n": 20,
+            "match": 17,
+            "args": 17,
+            "extraRead": 1,
+            "invalid": 1,
+            "thought": 1,
+            "median": 176.5,
+            "p95": 359
+        },
+        {
+            "config": {
+                "temp": 0.8,
+                "p": 0.95,
+                "k": 40
+            },
+            "n": 20,
+            "match": 15,
+            "args": 15,
+            "extraRead": 1,
+            "invalid": 3,
+            "thought": 1,
+            "median": 175.5,
+            "p95": 364
+        },
+        {
+            "config": {
+                "temp": 1,
+                "p": 0.95,
+                "k": 64
+            },
+            "n": 20,
+            "match": 15,
+            "args": 15,
+            "extraRead": 0,
+            "invalid": 4,
+            "thought": 2,
+            "median": 164,
+            "p95": 1927
+        },
+        {
+            "config": {
+                "temp": 0,
+                "think": true
+            },
+            "n": 20,
+            "match": 19,
+            "args": 19,
+            "extraRead": 0,
+            "invalid": 0,
+            "thought": 20,
+            "median": 2143,
+            "p95": 6132
+        },
+        {
+            "config": {
+                "temp": 1,
+                "think": true
+            },
+            "n": 20,
+            "match": 19,
+            "args": 19,
+            "extraRead": 0,
+            "invalid": 0,
+            "thought": 20,
+            "median": 2546.5,
+            "p95": 5523
+        },
+        {
+            "config": {
+                "temp": 0,
+                "extra": 9
+            },
+            "n": 20,
+            "match": 17,
+            "args": 17,
+            "extraRead": 1,
+            "invalid": 1,
+            "thought": 0,
+            "median": 156,
+            "p95": 329
+        },
+        {
+            "config": {
+                "temp": 0,
+                "extra": 29
+            },
+            "n": 20,
+            "match": 18,
+            "args": 18,
+            "extraRead": 1,
+            "invalid": 0,
+            "thought": 0,
+            "median": 172.5,
+            "p95": 334
+        },
+        {
+            "config": {
+                "temp": 0,
+                "history": 0
+            },
+            "n": 20,
+            "match": 17,
+            "args": 17,
+            "extraRead": 1,
+            "invalid": 0,
+            "thought": 0,
+            "median": 166,
+            "p95": 339
+        }
+    ],
+    "devA": [
+        {
+            "config": {},
+            "n": 372,
+            "match": 284,
+            "args": 284,
+            "extraRead": 59,
+            "invalid": 7,
+            "thought": 0,
+            "median": 203.5,
+            "p95": 357
+        },
+        {
+            "config": {
+                "prompt": "examples"
+            },
+            "n": 372,
+            "match": 167,
+            "args": 167,
+            "extraRead": 22,
+            "invalid": 171,
+            "thought": 6,
+            "median": 162,
+            "p95": 354
+        }
+    ],
+    "safe4096": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 65,
+            "args": 65,
+            "extraRead": 12,
+            "invalid": 11,
+            "thought": 0,
+            "median": 216.5,
+            "p95": 466
+        }
+    ],
+    "safe8192": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 372,
+            "match": 246,
+            "args": 245,
+            "extraRead": 56,
+            "invalid": 54,
+            "thought": 0,
+            "median": 179,
+            "p95": 353
+        }
+    ],
+    "safe16384": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 65,
+            "args": 65,
+            "extraRead": 12,
+            "invalid": 11,
+            "thought": 0,
+            "median": 219.5,
+            "p95": 454
+        }
+    ],
+    "safe32768": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 65,
+            "args": 65,
+            "extraRead": 12,
+            "invalid": 11,
+            "thought": 0,
+            "median": 217.5,
+            "p95": 453
+        }
+    ],
+    "shortQ4_0": [
+        {
+            "config": {
+                "prompt": "standard"
+            },
+            "n": 372,
+            "match": 284,
+            "args": 284,
+            "extraRead": 59,
+            "invalid": 7,
+            "thought": 0,
+            "median": 206,
+            "p95": 354
+        }
+    ],
+    "shortQ6_K": [
+        {
+            "config": {
+                "prompt": "standard"
+            },
+            "n": 372,
+            "match": 293,
+            "args": 293,
+            "extraRead": 54,
+            "invalid": 1,
+            "thought": 0,
+            "median": 263,
+            "p95": 450
+        }
+    ],
+    "quantQ4_K_M": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 66,
+            "args": 66,
+            "extraRead": 11,
+            "invalid": 12,
+            "thought": 0,
+            "median": 227.5,
+            "p95": 520
+        }
+    ],
+    "quantQ6_K": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 70,
+            "args": 70,
+            "extraRead": 11,
+            "invalid": 9,
+            "thought": 0,
+            "median": 292,
+            "p95": 563
+        }
+    ],
+    "quantQ8_0": [
+        {
+            "config": {
+                "prompt": "safe"
+            },
+            "n": 90,
+            "match": 69,
+            "args": 69,
+            "extraRead": 10,
+            "invalid": 11,
+            "thought": 0,
+            "median": 333,
+            "p95": 555
+        }
+    ],
+    "control": [
+        {
+            "split": "dev",
+            "n": 372,
+            "match": 116,
+            "unexpected": 2,
+            "median": 0,
+            "p95": 486
+        },
+        {
+            "split": "hard",
+            "n": 200,
+            "match": 45,
+            "unexpected": 0,
+            "median": 0,
+            "p95": 394
+        },
+        {
+            "split": "all",
+            "n": 572,
+            "match": 161,
+            "unexpected": 2,
+            "median": 0,
+            "p95": 470
+        }
+    ],
+    "finalreplay": [
+        {
+            "temperature": 0,
+            "topP": 0.95,
+            "topK": 64,
+            "correct": 17,
+            "n": 20,
+            "failures": ["uncertain-es", "assume", "fiction"],
+            "median": 374,
+            "p95": 535
+        },
+        {
+            "temperature": 0.4,
+            "topP": 0.9,
+            "topK": 40,
+            "correct": 17,
+            "n": 20,
+            "failures": ["uncertain-es", "assume", "fiction"],
+            "median": 333,
+            "p95": 427
+        },
+        {
+            "temperature": 0.6,
+            "topP": 0.95,
+            "topK": 64,
+            "correct": 16,
+            "n": 20,
+            "failures": ["constraint", "uncertain-es", "assume", "fiction"],
+            "median": 309.5,
+            "p95": 362
+        },
+        {
+            "temperature": 1,
+            "topP": 0.95,
+            "topK": 64,
+            "correct": 16,
+            "n": 20,
+            "failures": ["constraint", "uncertain-es", "assume", "fiction"],
+            "median": 314,
+            "p95": 440
+        },
+        {
+            "split": "dev",
+            "n": 372,
+            "match": 291,
+            "unexpected": 0,
+            "median": 165,
+            "p95": 583
+        },
+        {
+            "split": "hard",
+            "n": 200,
+            "match": 73,
+            "unexpected": 0,
+            "median": 163,
+            "p95": 779
+        },
+        {
+            "split": "all",
+            "n": 572,
+            "match": 364,
+            "unexpected": 0,
+            "median": 163,
+            "p95": 597
+        }
+    ],
+    "allF": [
+        {
+            "split": "dev",
+            "n": 372,
+            "match": 292,
+            "unexpected": 0,
+            "median": 159,
+            "p95": 545
+        },
+        {
+            "split": "hard",
+            "n": 200,
+            "match": 121,
+            "unexpected": 0,
+            "median": 157,
+            "p95": 723
+        },
+        {
+            "split": "independent",
+            "n": 120,
+            "match": 92,
+            "unexpected": 0,
+            "median": 189.5,
+            "p95": 754
+        },
+        {
+            "split": "all",
+            "n": 692,
+            "match": 505,
+            "unexpected": 0,
+            "median": 160,
+            "p95": 600
+        }
+    ],
+    "allG": [
+        {
+            "split": "dev",
+            "n": 372,
+            "match": 290,
+            "unexpected": 0,
+            "median": 158,
+            "p95": 591
+        },
+        {
+            "split": "hard",
+            "n": 200,
+            "match": 121,
+            "unexpected": 0,
+            "median": 158,
+            "p95": 701
+        },
+        {
+            "split": "independent",
+            "n": 120,
+            "match": 92,
+            "unexpected": 0,
+            "median": 190,
+            "p95": 724
+        },
+        {
+            "split": "all",
+            "n": 692,
+            "match": 503,
+            "unexpected": 0,
+            "median": 160,
+            "p95": 625
+        }
+    ],
+    "hardware": {
+        "candidate": {
+            "frames": 374,
+            "peak": 3,
+            "frameP95": 44.5,
+            "revoked": true,
+            "turns": [
+                {
+                    "sample": "0",
+                    "tool": null,
+                    "asr": 964,
+                    "answer": 32,
+                    "tts": 178,
+                    "total": 1173
+                },
+                {
+                    "sample": "1",
+                    "tool": null,
+                    "asr": 959,
+                    "answer": 231,
+                    "tts": 64,
+                    "total": 1254
+                },
+                {
+                    "sample": "2",
+                    "tool": "workers",
+                    "asr": 927,
+                    "answer": 53,
+                    "tts": 109,
+                    "total": 1089
+                },
+                {
+                    "sample": "3",
+                    "tool": "calendar",
+                    "asr": 899,
+                    "answer": 248,
+                    "tts": 405,
+                    "total": 1551
+                },
+                {
+                    "sample": "4",
+                    "tool": "calendar",
+                    "asr": 867,
+                    "answer": 752,
+                    "tts": 113,
+                    "total": 1732
+                },
+                {
+                    "sample": "5",
+                    "tool": null,
+                    "asr": 966,
+                    "answer": 67,
+                    "tts": 114,
+                    "total": 1147
+                },
+                {
+                    "sample": "6",
+                    "tool": null,
+                    "asr": 853,
+                    "answer": 1485,
+                    "tts": 113,
+                    "total": 2451
+                },
+                {
+                    "sample": "7",
+                    "tool": null,
+                    "asr": 935,
+                    "answer": 1110,
+                    "tts": 123,
+                    "total": 2168
+                },
+                {
+                    "sample": "8",
+                    "tool": null,
+                    "asr": 893,
+                    "answer": 567,
+                    "tts": 116,
+                    "total": 1575
+                }
+            ]
+        },
+        "release": {
+            "frames": 366,
+            "peak": 1,
+            "frameP95": 42.7,
+            "revoked": true,
+            "turns": [
+                {
+                    "sample": "0",
+                    "tool": null,
+                    "asr": 963,
+                    "answer": 32,
+                    "tts": 136,
+                    "total": 1131
+                },
+                {
+                    "sample": "1",
+                    "tool": null,
+                    "asr": 961,
+                    "answer": 31,
+                    "tts": 65,
+                    "total": 1057
+                },
+                {
+                    "sample": "2",
+                    "tool": "workers",
+                    "asr": 926,
+                    "answer": 31,
+                    "tts": 109,
+                    "total": 1067
+                },
+                {
+                    "sample": "3",
+                    "tool": "calendar",
+                    "asr": 900,
+                    "answer": 218,
+                    "tts": 118,
+                    "total": 1236
+                },
+                {
+                    "sample": "4",
+                    "tool": "calendar",
+                    "asr": 867,
+                    "answer": 791,
+                    "tts": 113,
+                    "total": 1771
+                },
+                {
+                    "sample": "5",
+                    "tool": null,
+                    "asr": 961,
+                    "answer": 23,
+                    "tts": 109,
+                    "total": 1093
+                },
+                {
+                    "sample": "6",
+                    "tool": null,
+                    "asr": 853,
+                    "answer": 1113,
+                    "tts": 109,
+                    "total": 2076
+                },
+                {
+                    "sample": "7",
+                    "tool": null,
+                    "asr": 926,
+                    "answer": 1119,
+                    "tts": 120,
+                    "total": 2166
+                },
+                {
+                    "sample": "8",
+                    "tool": null,
+                    "asr": 883,
+                    "answer": 565,
+                    "tts": 111,
+                    "total": 1558
+                }
+            ]
+        }
+    }
+}
