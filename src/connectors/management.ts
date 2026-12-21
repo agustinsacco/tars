@@ -147,7 +147,8 @@ export async function handleAccountManagement(
     home: string,
     method: string,
     path: string,
-    body: unknown
+    body: unknown,
+    signal?: AbortSignal
 ) {
     const connectors = createConnectors(home);
     if (method === 'GET' && path === '/v2/accounts/status') {
@@ -161,6 +162,12 @@ export async function handleAccountManagement(
                 const account = health.accountId ? await store.read(provider) : undefined;
                 return {
                     ...health,
+                    googleMethod:
+                        account?.provider === 'google'
+                            ? account.oauth
+                                ? 'oauth'
+                                : 'gws'
+                            : undefined,
                     registered: Boolean(redirectUri && client?.redirectUri === redirectUri),
                     consented: account?.consented ?? health.operations,
                     pending:
@@ -174,6 +181,24 @@ export async function handleAccountManagement(
     }
     if (method !== 'POST') return undefined;
     switch (path) {
+        case '/v2/accounts/gws': {
+            const { email, operations } = z
+                .strictObject({
+                    provider: z.literal('google'),
+                    email: address,
+                    operations: connectorOperations
+                })
+                .parse(body);
+            // Bound all CLI probes together below the paired client's 15 s deadline.
+            const deadline = AbortSignal.timeout(12000);
+            await connectors.connectGoogle(
+                operations,
+                email,
+                signal ? AbortSignal.any([deadline, signal]) : deadline,
+                'attach'
+            );
+            break;
+        }
         case '/v2/accounts/start':
             return startOAuth(home, start.parse(body));
         case '/v2/accounts/cancel': {

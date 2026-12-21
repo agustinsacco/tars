@@ -63,7 +63,9 @@ Open **Settings → Voice & touch → Live voice**. [Install the local runtime](
 
 Final speech goes straight into the shared conversation. Nearby speech can trigger a read. Use a headset and a quiet location. TARS does not save microphone recordings. Playback and its echo tail suppress recognition. If a correction arrives too late, a read may already have started.
 
-Try “What’s on my calendar tomorrow?”, “How many workers are running?”, “List skills” or “What do you remember about skiing?” Mail headers require an exact sender address and an authorized mailbox. Ask “What can you do?” to hear what is available. A skill is an installed instruction set, not a grant to run it. Ask “And Friday?” after a completed calendar read. A date alone does not authorize a new source. Expand the tool card in Talk or chat for its status and duration. A completed read can have partial results. Live cannot send, change or schedule anything. Use text for changes.
+Try “What’s on my calendar tomorrow?”, “How many workers are running?”, “List skills” or “What do you remember about skiing?” Mail headers require an exact sender address and an authorized mailbox. Ask “What can you do?” to hear what is available. A skill is an installed instruction set, not a grant to run it. Ask “And Friday?” after a completed calendar read. A date alone does not authorize a new source. Expand the tool card in Talk or chat for its status and duration. A completed read can have partial results. For Google, choose **Use Google Workspace CLI** in **Accounts & tools** to verify the dedicated TARS profile, or **Connect Google** for OAuth. Both support the same read grants.
+
+If Core is enabled, Live can pass a mail or calendar change request to Core for review. Core can ask for missing details or propose an unsent message or calendar change using words from the current request. It cannot use tools, resolve contacts or save a draft. No spoken confirmation executes a change. Review and apply it in your mail or calendar app.
 
 ### Live intelligence
 

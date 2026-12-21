@@ -105,16 +105,29 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         }
     }
 
+    // Paired devices can attach the dedicated CLI profile, never replace another
+    // connection or supersede an OAuth flow that started during verification.
+    async function requireVacantGoogle() {
+        const pending = await store.pending('google');
+        if (
+            (await store.read('google')) ||
+            (pending && pending.stage !== 'failed' && pending.expiresAt > runtime.now())
+        )
+            throw new ConnectorError('revoked');
+    }
+
     async function saveNew(
         account: Account,
         previousId: string | undefined,
         signal?: AbortSignal,
-        attemptId?: string
+        attemptId?: string,
+        requireVacant = false
     ): Promise<ConnectorHealth> {
         return store.locked(async () => {
             const current = await store.read(account.provider);
             throwIfCancelled(signal);
             if (current?.id !== previousId) throw new ConnectorError('revoked');
+            if (requireVacant) await requireVacantGoogle();
             if (attemptId) {
                 const flow = await store.pending(account.provider);
                 if (
@@ -124,6 +137,7 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
                 )
                     throw new ConnectorError('revoked');
             }
+            throwIfCancelled(signal);
             await store.write(account);
             await store.setPending(account.provider);
             return health(account.provider, account);
@@ -337,13 +351,15 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         async connectGoogle(
             operations: ConnectorOperation[],
             expectedAddress: string,
-            signal?: AbortSignal
+            signal?: AbortSignal,
+            mode: 'host' | 'attach' = 'host'
         ): Promise<ConnectorHealth> {
             const enabled = connectorOperations.parse(operations);
             const expected = address.parse(expectedAddress).toLowerCase();
+            if (mode === 'attach') await requireVacantGoogle();
             const previous = await store.read('google');
             const account = await googleAccount(enabled, expected, undefined, signal);
-            return saveNew(account, previous?.id, signal);
+            return saveNew(account, previous?.id, signal, undefined, mode === 'attach');
         },
         async connectMicrosoft(
             clientId: string,

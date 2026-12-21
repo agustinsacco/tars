@@ -266,6 +266,48 @@ test('closing discards instructions; private scope has no navigation or intellig
     expect(writes).toEqual([]);
 });
 
+test('offers CLI and OAuth side by side and links only explicitly selected reads', async ({
+    page
+}) => {
+    const { settings } = await launch(page);
+    const requests: unknown[] = [];
+    await page.route('**/v2/accounts/**', (route) => {
+        const req = route.request();
+        if (req.method() === 'POST') {
+            expect(req.url()).toContain('/accounts/gws');
+            requests.push(req.postDataJSON());
+            return route.fulfill({ json: { ok: true } });
+        }
+        return route.fulfill({
+            json: {
+                accounts: [
+                    {
+                        provider: 'google',
+                        registered: true,
+                        status: requests.length ? 'ready' : 'disconnected',
+                        operations: requests.length ? ['mail'] : [],
+                        consented: ['mail'],
+                        ...(requests.length ? { accountId: 'test', googleMethod: 'gws' } : {})
+                    }
+                ]
+            }
+        });
+    });
+    await settings.click();
+    await page.getByText('Accounts & tools', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Connect Google' })).toBeVisible();
+    await page.getByRole('button', { name: 'Use Google Workspace CLI' }).click();
+    await page.getByLabel('Primary email address').fill('owner@example.test');
+    const submit = page.getByRole('button', { name: 'Verify and link CLI account' });
+    await expect(submit).toBeDisabled();
+    await page.getByText('Inbox headers', { exact: true }).click();
+    await submit.click();
+    await expect(page.getByText(/· Google Workspace CLI/)).toBeVisible();
+    expect(requests).toEqual([
+        { provider: 'google', email: 'owner@example.test', operations: ['mail'] }
+    ]);
+});
+
 test('interrupting a pending synthetic test cancels it and resume does not replay it', async ({
     page
 }) => {
