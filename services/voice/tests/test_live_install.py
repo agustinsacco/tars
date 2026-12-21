@@ -121,6 +121,28 @@ class LiveInstallTest(unittest.TestCase):
             self.assertEqual(list(self.voice.glob('.live-stage-*')), [])
             network.assert_not_called()
 
+    def test_resume_rechecks_previous_download_and_recovers_live_progress(self):
+        settings = self.staged_assets()
+        gemma = settings['GEMMA']
+        progress = installer.Progress(self.voice, (gemma,))
+        progress.write('downloading')
+        with installer.operation_lock(self.voice):
+            self.assertEqual(installer.pending_install(self.voice)['stage'], 'downloading')
+        self.assertEqual(installer.pending_install(self.voice), {'problem': 'interrupted'})
+        resume = installer.directory(self.voice / 'live-resume', create=True)
+        saved = resume / gemma.name
+        (self.cache / gemma.name).rename(saved)
+        with patch.multiple(installer, **settings), patch.object(installer.subprocess, 'Popen') as network, \
+                patch.object(installer, 'build_env', side_effect=self.synthetic_env):
+            saved.write_bytes(b'wrong')
+            with self.assertRaisesRegex(installer.LiveProblem, 'asset-verification-failed'):
+                installer.install(self.voice, 'cpu')
+            saved.write_bytes(b'model')
+            installer.install(self.voice, 'cpu')
+            network.assert_not_called()
+            self.assertFalse(saved.exists())
+            self.assertEqual(installer.pending_install(self.voice), {})
+
     def test_archive_rejects_escape_cycle_duplicate_and_missing_files(self):
         seeds = [('release/llama-server', b'exe')]
         cases = [

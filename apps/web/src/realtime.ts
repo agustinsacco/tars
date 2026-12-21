@@ -74,6 +74,7 @@ export class RealtimeAudio {
     private started = 0;
     private captured = false;
     private echoUntil = 0;
+    private overlapQuietMs = 0;
     private readonly mutedFrames = new Set<number>();
     private interruptMs = 0;
     private outputLevel = 0;
@@ -387,7 +388,18 @@ export class RealtimeAudio {
             const level = this.rms(data);
             this.micLevel = Math.max(this.micLevel * 0.9, level);
             this.interrupt(level, (1000 * data.length) / rate);
-            const muted = !!this.state.playing || this.audio!.currentTime < this.echoUntil;
+            const echo = !!this.state.playing || this.audio!.currentTime < this.echoUntil;
+            // A negation may have been lost to echo cancellation. Discard the entire
+            // overlapping utterance, not just its prefix, until a fresh quiet gap.
+            if ((echo || this.overlapQuietMs > 0) && level >= 0.004) {
+                this.overlapQuietMs = 820;
+            } else if (this.overlapQuietMs > 0) {
+                this.overlapQuietMs = Math.max(
+                    0,
+                    this.overlapQuietMs - (1000 * data.length) / rate
+                );
+            }
+            const muted = echo || this.overlapQuietMs > 0;
             // Zero samples before resampling too: a 133 ms frame can straddle the tail.
             if (muted) data.fill(0);
             else if (this.state.tail) this.update({ tail: false });

@@ -21,6 +21,9 @@ const command = z.union([
     z.strictObject({ action: basic })
 ]);
 const status = z.object({
+    stage: z.literal('downloading').optional(),
+    received: z.number().int().nonnegative().optional(),
+    total: z.number().int().nonnegative().optional(),
     installed: z.boolean(),
     backends: z.array(backend).max(2).optional(),
     enabled: z.boolean(),
@@ -32,6 +35,7 @@ const status = z.object({
     problem: z.string().nullish()
 });
 const fallback = {
+    stage: undefined,
     installed: false,
     enabled: false,
     running: false,
@@ -69,9 +73,18 @@ async function invoke(
     const parsed = status.parse(JSON.parse(stdout));
     return {
         ...parsed,
-        problem: parsed.problem
-            ? 'Check the Live service, free space and host requirements.'
-            : undefined
+        problem:
+            parsed.problem === 'interrupted'
+                ? 'interrupted'
+                : parsed.problem === 'low-disk'
+                  ? 'disk'
+                  : parsed.problem === 'low-memory'
+                    ? 'memory'
+                    : parsed.problem === 'unsupported' && parsed.backend === 'vulkan'
+                      ? 'vulkan'
+                      : parsed.problem
+                        ? 'unavailable'
+                        : undefined
     };
 }
 async function inspect(home: string) {
@@ -153,7 +166,9 @@ export async function liveSetup(
         }
     }
     const [info, engine] = await Promise.all([inspect(home), probeEngine(home, signal)]);
-    const task = jobs.get(home) ?? { stage: 'idle' };
+    const task = jobs.get(home) ?? {
+        stage: info.stage ?? (info.problem === 'interrupted' ? 'failed' : 'idle')
+    };
     let bytes = { received: 0, total: 0 };
     if (task.stage === 'downloading') {
         try {

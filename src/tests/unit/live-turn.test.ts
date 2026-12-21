@@ -92,6 +92,15 @@ describe('automatic Live requests', () => {
         expect(await ask('Thanks')).toContain('clarify');
         expect(reason).not.toHaveBeenCalled();
     });
+    it.each(['A reminder was added.', 'It has been sent.', 'Se ha programado tu cita.'])(
+        'rejects unverified outcomes from either model: %s',
+        async (text) => {
+            engine.answer = { text, ms: 4 };
+            expect(await ask('Thanks')).toContain('clarify');
+            reason.mockResolvedValueOnce(text);
+            expect(await ask('Compare the options')).toContain('clarify');
+        }
+    );
     it('answers casual speech and sends reasoning to a tool-free Core', async () => {
         expect(await ask('What is the capital of France?')).toBe('Synthetic reply');
         expect(await ask('Compare these approaches in depth')).toBe('A longer answer.');
@@ -131,14 +140,11 @@ describe('automatic Live requests', () => {
             turn
         );
         expect(runCompanion).toHaveBeenCalledWith(
-            text,
+            JSON.stringify({ recentConversation: [], userTranscript: text }),
             signal,
-            false,
+            true,
             expect.any(String),
-            [],
-            undefined,
-            turn,
-            expect.objectContaining({ mode: 'voice' })
+            []
         );
     });
     it('keeps tool failures honest and aborts without falling through to Core', async () => {

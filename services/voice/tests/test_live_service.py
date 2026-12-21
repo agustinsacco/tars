@@ -106,7 +106,7 @@ class LiveServiceTest(unittest.TestCase):
                 patch.object(service.shutil, 'disk_usage', return_value=type('Disk', (), {'free': 9000 << 20})()), \
                 patch.object(service, 'ctl', return_value=self.props(enabled=True, active=True)) as ctl:
             self.assertEqual(service.status(self.home, 'cpu'),
-                             dict(installed=True, enabled=True, running=True, backend='vulkan', supported=True,
+                             dict(installed=True, backends=['cpu', 'vulkan'], enabled=True, running=True, backend='vulkan', supported=True,
                                   availableMiB=12345, freeMiB=9000))
             ctl.return_value = self.props(fragment='/operator/private')
             self.assertEqual(service.status(self.home, None)['problem'], 'externally-managed-unit')

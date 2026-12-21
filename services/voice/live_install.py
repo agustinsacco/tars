@@ -132,6 +132,23 @@ def operation_lock(voice):
         os.close(fd)
 
 
+def pending_install(voice):
+    path = voice / 'live-progress.json'
+    if not os.path.lexists(path):
+        return {}
+    with owner_read(path, 1024) as source:
+        record = json.load(source)
+    if not isinstance(record, dict) or record.get('stage') != 'downloading':
+        return {}
+    try:
+        with operation_lock(voice):
+            return {'problem': 'interrupted'}
+    except LiveProblem as exc:
+        if str(exc) != 'busy':
+            raise
+        return dict(stage='downloading', received=record.get('received'), total=record.get('total'))
+
+
 class Progress:
     def __init__(self, voice, assets):
         self.path = voice / 'live-progress.json'
@@ -311,6 +328,9 @@ def install(voice, backend):
         directory(cache)
     binary = BINARIES[backend]
     assets = (GEMMA, NEMOTRON, *WHEELS.values(), binary) if fresh else (binary,)
+    # Keep verified network downloads across interrupted attempts. Never alter
+    # operator-supplied live-cache files. Recheck even local copies on retry.
+    resume = directory(voice / 'live-resume', create=True)
     progress = Progress(voice, assets)
     progress.write('downloading')
     try:
@@ -321,7 +341,23 @@ def install(voice, backend):
             staged.mkdir(mode=0o700)
             (staged / 'bin').mkdir(mode=0o700)
             for asset in assets:
-                obtain(asset, cache, downloads, progress)
+                local = os.path.lexists(cache / asset.name)
+                saved = resume / asset.name
+                if not local and os.path.lexists(saved):
+                    with owner_read(saved, asset.size) as stream:
+                        size = 0
+                        digest = sha256()
+                        while block := stream.read1(MIB):
+                            size += len(block)
+                            digest.update(block)
+                            progress.add(len(block))
+                        if size != asset.size or digest.hexdigest() != asset.digest:
+                            raise LiveProblem('asset-verification-failed')
+                        os.link(saved, downloads / asset.name, follow_symlinks=False)
+                else:
+                    path = obtain(asset, cache, downloads, progress)
+                    if not local:
+                        os.link(path, saved)
             progress.write('downloading')
             if fresh:
                 (downloads / GEMMA.name).rename(staged / GEMMA.name)
@@ -337,6 +373,8 @@ def install(voice, backend):
             if os.path.lexists(dest):
                 raise LiveProblem('unsafe-path')
             source.rename(dest)
+            for asset in assets:
+                (resume / asset.name).unlink(missing_ok=True)
     except (ValueError, OSError, EOFError, KeyboardInterrupt, subprocess.SubprocessError, tarfile.TarError):
         progress.write('failed')
         raise

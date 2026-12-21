@@ -20,7 +20,7 @@ const writes =
 const sensitive =
     /\b(?:calendar|agenda|meetings?|reminders?|appointments?|schedule[ds]?|events?|skills?|workers?|jobs?|mail|e-?mails?|messages?|inbox|memory|remember|calendario|reuni[oó]n|reuniones|citas?|trabajadores|habilidades|correo|recuerdas?)\b/iu;
 const personalClaim =
-    /\b(?:i(?:'ve| have| just)? (?:checked|found|scheduled|cancelled|canceled|sent|saved|deleted|updated|booked|read|remember|confirmed|set|called|ran|started|completed|created|changed|added|will)|i'll|you (?:have|are scheduled)|your (?:calendar|appointments?|meetings?|reminders?|email|workers?|skills?)|done|successfully|he (?:enviado|guardado|comprobado)|tienes (?:una?|dos)|tu (?:agenda|calendario))\b/iu;
+    /\b(?:i(?:'ve| have| just)? (?:checked|found|scheduled|cancelled|canceled|sent|saved|deleted|updated|booked|read|remember|confirmed|set|called|ran|started|completed|created|changed|added|will)|i'll|you (?:have|are scheduled)|your (?:calendar|appointments?|meetings?|reminders?|email|workers?|skills?)|(?:was|were|is|are|been|now|just|already) (?:now |just |already )?(?:scheduled|cancelled|canceled|sent|saved|deleted|updated|booked|confirmed|set up|created|changed|added|delivered|completed|rescheduled)|(?:se ha|se han|he) (?:enviado|programado|cancelado|guardado|añadido)|done|successfully|he (?:enviado|guardado|comprobado)|tienes (?:una?|dos)|tu (?:agenda|calendario))\b/iu;
 const clean = (s: string) =>
     s
         .normalize('NFKC')

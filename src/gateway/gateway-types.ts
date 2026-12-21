@@ -90,7 +90,7 @@ export interface LiveTurn {
      * includes file, private or unfinished turns. Ephemeral context: do not log or persist it.
      * Absent on private and attachment turns.
      */
-    recent?: () => Array<{ role: 'user' | 'assistant'; text: string }>;
+    recent?: (liveOnly?: boolean) => Array<{ role: 'user' | 'assistant'; text: string }>;
 }
 
 /**

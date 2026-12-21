@@ -275,6 +275,7 @@ export class GatewayStore {
             CREATE INDEX IF NOT EXISTS messages_time ON messages(at,seq);
             CREATE INDEX IF NOT EXISTS imported_pi_messages_time ON imported_pi_messages(at,seq);
             -- Additive within schema 4: older releases ignore it, so rolling back keeps working.
+            CREATE TABLE IF NOT EXISTS live_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id));
             CREATE TABLE IF NOT EXISTS turn_tools(turn_id TEXT PRIMARY KEY REFERENCES turns(id), tools TEXT NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
@@ -526,6 +527,7 @@ export class GatewayStore {
         requestMac: string;
         text: string;
         files?: HistoryMessage['files'];
+        liveVoice?: boolean;
     }): void {
         const now = this.now();
         this.transaction(() => {
@@ -535,6 +537,8 @@ export class GatewayStore {
                 )
                 .run(input.id, input.deviceId, input.isPrivate ? 1 : 0, input.requestMac, now, now);
             if (!input.isPrivate) {
+                if (input.liveVoice && !input.files?.length)
+                    this.db.prepare('INSERT INTO live_turns(turn_id) VALUES (?)').run(input.id);
                 if (
                     this.db
                         .prepare('SELECT 1 FROM imported_pi_messages WHERE id IN (?,?)')
@@ -608,7 +612,10 @@ export class GatewayStore {
      * up to {@link MAX_RECENT_MESSAGES} messages, oldest first. Turns with files, private, active,
      * failed or cancelled turns and imported messages are never included.
      */
-    recentMessages(id: string): Array<{ role: 'user' | 'assistant'; text: string }> {
+    recentMessages(
+        id: string,
+        liveOnly = false
+    ): Array<{ role: 'user' | 'assistant'; text: string }> {
         return this.db
             .prepare(
                 `WITH earlier AS (
@@ -619,9 +626,10 @@ export class GatewayStore {
                  )
                  SELECT m.role, m.text FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
+                 WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
                  ORDER BY e.seq, m.role='assistant'`
             )
-            .all(`${id}.user`, Math.ceil(MAX_RECENT_MESSAGES / 2))
+            .all(`${id}.user`, Math.ceil(MAX_RECENT_MESSAGES / 2), liveOnly ? 1 : 0)
             .map((raw) => {
                 const { role, text } = RecentRow.parse(raw);
                 return { role, text: boundText(text, MAX_RECENT_MESSAGE_CHARS) };

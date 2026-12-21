@@ -173,7 +173,13 @@ describe('coreTools', () => {
         const start = new Date(Date.now() + DAY).toISOString();
         mocks.listConnectorCalendar.mockResolvedValue({
             sources: [
-                { name: 'Google Workspace', status: 'ready', complete: true, accountId: 'x' }
+                {
+                    name: 'Google Workspace',
+                    status: 'ready',
+                    complete: true,
+                    accountId: 'x',
+                    operations: ['calendar']
+                }
             ],
             events: Array.from({ length: 25 }, (_, i) => ({
                 id: `e${i}`,
@@ -341,7 +347,15 @@ describe('coreTools', () => {
             { kind: 'preference', value: `Aisle seats ${SECRET}` }
         );
         mocks.listConnectorCalendar.mockResolvedValue({
-            sources: [{ name: 'Google Workspace', status: 'ready', complete: false }],
+            sources: [
+                {
+                    name: 'Google Workspace',
+                    status: 'ready',
+                    complete: false,
+                    accountId: 'x',
+                    operations: ['calendar']
+                }
+            ],
             events: []
         });
         mocks.listConnectorHealth.mockResolvedValue([]);

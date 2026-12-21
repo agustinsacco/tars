@@ -10,7 +10,7 @@ const playback = Buffer.alloc(6400, 1).toString('base64');
 declare global {
     interface Window {
         talkMic: {
-            speak: () => void;
+            speak: (seconds?: number) => void;
             track?: MediaStreamTrack;
             frames: number[];
             echo?: boolean;
@@ -26,11 +26,11 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         const input = source.createMediaStreamDestination();
         const talkMic: Window['talkMic'] = {
             frames: [],
-            speak() {
+            speak(seconds = 0.36) {
                 const tone = source.createOscillator();
                 tone.connect(input);
                 tone.start();
-                tone.stop(source.currentTime + 0.36);
+                tone.stop(source.currentTime + seconds);
             }
         };
         const start = AudioBufferSourceNode.prototype.start;
@@ -289,8 +289,12 @@ test('local speech cuts live playback; only post-tail audio can start the next t
     Object.assign(host.turn, { state: 'done', text: 'One long answer' });
     await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
     await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
-    await page.evaluate(() => window.talkMic.speak());
-    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 1500 });
+    const before = host.frames.length;
+    await page.evaluate(() => window.talkMic.speak(1.2));
+    // Live must not submit the tail of a phrase whose leading negation was muted.
+    await expect.poll(() => host.frames.length).toBeGreaterThan(before + 6);
+    expect(host.frames.slice(before + 1).every((f) => f.muted)).toBe(true);
+    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 2500 });
     await expect.poll(() => host.frames.at(-1)?.muted).toBe(false);
     expect(host.diagnostics).toContainEqual({ id: session, event: 'interruption', count: 1 });
     expect(host.sends).toHaveLength(1);

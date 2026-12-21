@@ -115,6 +115,19 @@ async function paired() {
 }
 
 describe('companion over a paired HTTP session', () => {
+    it('keeps automatic Live speech in history without attributing it to Dream', async () => {
+        const { api, committed, turn, runCompanion } = await paired();
+        const id = randomUUID(),
+            text = 'List workers';
+        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
+        await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
+        expect((await api('history')).messages.map((m: { text: string }) => m.text)).toContain(
+            text
+        );
+        expect(committed).not.toHaveBeenCalled();
+        await turn('What about those?');
+        expect(runCompanion.mock.calls[0][7]?.memories).toContain('List workers');
+    });
     it('keeps Live opt-in, ignores speech suggestions and records no content', async () => {
         const { api, turn, runCompanion } = await paired();
         expect(await api('realtime/status')).toMatchObject({ available: false, reason: 'offline' });

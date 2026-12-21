@@ -320,6 +320,7 @@ export class GatewayTurns {
             isPrivate,
             requestMac,
             text,
+            liveVoice,
             files: isPrivate ? undefined : attachments.map(({ name, mime }) => ({ name, mime }))
         });
         this.bufferedAttachmentBytes += attachmentBytes;
@@ -456,10 +457,10 @@ export class GatewayTurns {
             attachments: live.attachments,
             ...(shared && {
                 tool: (name: string) => this.startTool(live, name),
-                recent: () => {
+                recent: (liveOnly = false) => {
                     if (live.state !== 'running' || live.cause) return [];
                     try {
-                        return this.store.recentMessages(live.id);
+                        return this.store.recentMessages(live.id, liveOnly);
                     } catch {
                         return [];
                     }
@@ -602,7 +603,8 @@ export class GatewayTurns {
                     ? undefined
                     : settledTools(live.tools, performance.now());
             this.store.updateTurn(live.id, state, text, tools);
-            if (state === 'done' && !live.isPrivate)
+            // Automatic speech is timeline context, not confirmed owner evidence for Dream.
+            if (state === 'done' && !live.isPrivate && !live.voice?.live)
                 this.options.onCommitted?.(live.id, live.text, text);
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.

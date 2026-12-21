@@ -166,6 +166,7 @@ def status(home, requested):
     voice = home / 'voice'
     backend = requested or 'cpu'
     installed = ()
+    progress = {}
     available = free = 0
     enabled = running = False
     problem = None
@@ -174,6 +175,7 @@ def status(home, requested):
         available = available_memory()
         if os.path.lexists(voice):
             provision.directory(voice)
+            progress = provision.pending_install(voice)
         free = shutil.disk_usage(voice if voice.is_dir() else home).free // provision.MIB
         installed = provision.installed_backends(voice / 'live-v1')
         path = unit_path()
@@ -201,7 +203,8 @@ def status(home, requested):
             if free < required:
                 problem = 'low-disk'
     result = dict(installed=backend in installed, backends=list(installed), enabled=enabled, running=running, backend=backend,
-                  supported=compatible, availableMiB=available, freeMiB=free)
+                  supported=compatible or (backend == 'vulkan' and supported('cpu')), availableMiB=available, freeMiB=free)
+    result.update(progress)
     if problem:
         result['problem'] = problem
     return result

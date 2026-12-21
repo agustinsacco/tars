@@ -242,11 +242,15 @@ export function coreTools(
                 if (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request)) {
                     const data = await listConnectorCalendar(home, { from, to }, active);
                     active.throwIfAborted();
-                    summary = data.sources.some((source) => !source.complete)
-                        ? 'Partial results'
-                        : found(due.length + data.events.length);
+                    const sources = data.sources.filter(
+                        (source) => source.accountId && source.operations.includes('calendar')
+                    );
+                    if (sources.length)
+                        summary = sources.some((source) => !source.complete)
+                            ? 'Partial results'
+                            : found(due.length + data.events.length);
                     result.connected = {
-                        sources: data.sources.map(({ name, status, complete }) => ({
+                        sources: sources.map(({ name, status, complete }) => ({
                             name,
                             status,
                             complete

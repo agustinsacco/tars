@@ -47,6 +47,8 @@ function status(view: LiveSetupView) {
 
 function guidance(problem?: string) {
     switch (problem) {
+        case 'interrupted':
+            return 'Download interrupted. Retry to reuse verified files.';
         case 'disk':
             return 'Free disk space on your host, then try again.';
         case 'memory':
@@ -91,7 +93,8 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                 setLanguage(undefined);
                 setPause(undefined);
             }
-            if ('backend' in action) setBackend(undefined);
+            if ('backend' in action)
+                setBackend((current) => (current === action.backend ? undefined : current));
         },
         onError: () => void cache.invalidateQueries({ queryKey: key })
     });
