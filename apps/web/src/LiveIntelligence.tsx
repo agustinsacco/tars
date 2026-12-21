@@ -117,16 +117,23 @@ const ranges = [
         40,
         512,
         1,
-        'Maximum tokens per reply. Shorter replies take less time to speak.'
+        'Budget for a Gemma reply in tokens (pieces of words). Lower limits can shorten or cut off an answer.'
     ],
-    ['temperature', 'Reply temperature', 0, 1.2, 0.01, 'Higher values give more varied wording.'],
+    [
+        'temperature',
+        'Reply temperature',
+        0,
+        1.2,
+        0.01,
+        'Lower values favor consistent answers. Higher values give more varied wording.'
+    ],
     [
         'toolTemperature',
         'Tool temperature',
         0,
         1,
         0.01,
-        'Lower values make tool selection more consistent.'
+        'Lower values make Gemma’s tool proposals more consistent. This never changes permissions.'
     ],
     [
         'topP',
@@ -134,9 +141,16 @@ const ranges = [
         0.1,
         1,
         0.01,
-        'Limit word choices by cumulative probability. Lower values favor likely words.'
+        'Keep the most likely options until their probabilities add up to this share. At 0.9, that’s 90%.'
     ],
-    ['topK', 'Top K', 1, 100, 1, 'Only consider this many of the most likely next tokens.']
+    [
+        'topK',
+        'Top K',
+        1,
+        100,
+        1,
+        'Limit each step to this many likely next tokens. At 1, only the top choice remains.'
+    ]
 ] as const;
 
 function Tuning({
@@ -158,7 +172,8 @@ function Tuning({
                         change={(thinking) => edit({ thinking })}
                     />
                     <small>
-                        Extra reasoning can slow replies. Adaptive lets Live decide when to use it.
+                        Off skips extra reasoning. Adaptive adds it for complex local answers. On
+                        also asks Gemma to think through tool choices, which can slow replies.
                     </small>
                     <Choice
                         label="Conversation history"
@@ -170,6 +185,11 @@ function Tuning({
                         }}
                         change={(history) => edit({ history })}
                     />
+                    <small>
+                        Recent uses the latest messages. Summary adds short excerpts from older
+                        messages. Combine them to keep more recent detail. This doesn’t change saved
+                        memory.
+                    </small>
                     <label className="field">
                         Context budget (tokens)
                         <select
@@ -186,8 +206,8 @@ function Tuning({
                         </select>
                     </label>
                     <small>
-                        A larger prompt can fit more history but may take longer. The host can limit
-                        this per turn without restarting Live.
+                        Larger budgets fit more history but can slow replies. The host may use fewer
+                        tokens based on memory available when the service started.
                     </small>
                     <Choice
                         label="End of speech"
@@ -196,8 +216,9 @@ function Tuning({
                         change={(endpoint) => edit({ endpoint })}
                     />
                     <small>
-                        Fixed uses your Live voice pause. Adaptive allows extra time for unfinished
-                        phrases and corrections.
+                        Next Live session only. Fixed uses your saved pause as a starting point.
+                        Adaptive can wait longer for unfinished phrases or hesitations. Set the base
+                        pause under {sections.live}.
                     </small>
                 </div>
             </details>
@@ -209,13 +230,14 @@ function Tuning({
                     <Row
                         icon="settings"
                         title="Automatic tool use"
-                        detail="Let Live choose from the enabled reads"
+                        detail="Allow Live to look things up when you ask"
                         checked={s.automatic}
                         onClick={() => edit({ automatic: !s.automatic })}
                     />
                     <small>
-                        These switches don’t grant account access. Live can’t send, edit or delete
-                        anything with these tools.
+                        With automatic use off, only Capabilities can still answer if enabled,
+                        without checking accounts. These switches don’t grant or revoke account
+                        access. None of these tools can send, edit or delete anything.
                     </small>
                     <div>
                         {tools.map(([id, icon, title, detail]) => {
@@ -243,6 +265,10 @@ function Tuning({
             <details>
                 <summary>Reply length &amp; sampling</summary>
                 <div className="stack">
+                    <small>
+                        These controls tune Gemma, not Core. Top P and Top K affect both replies and
+                        tool choices.
+                    </small>
                     {ranges.map(([key, label, min, max, step, hint]) => (
                         <label key={key} className="stack intelligence-range">
                             <span className="between">
@@ -252,13 +278,19 @@ function Tuning({
                             <input
                                 type="range"
                                 aria-label={label}
+                                aria-describedby={`hint-${key}`}
                                 min={min}
                                 max={max}
                                 step={step}
                                 value={s[key]}
                                 onChange={(e) => edit({ [key]: e.target.valueAsNumber })}
                             />
-                            <small>{hint}</small>
+                            <small id={`hint-${key}`}>
+                                <span className="mono">
+                                    {min}–{max}
+                                </span>{' '}
+                                · {hint}
+                            </small>
                         </label>
                     ))}
                 </div>
@@ -390,6 +422,11 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                     <span className="eyebrow">All devices · {preset}</span>
                     <span className="sub">{draft ? 'Unsaved changes' : 'Saved on host'}</span>
                 </div>
+                <p className="sub">
+                    Save or restore to change the next Live turn on all devices. End of speech
+                    changes when you start a new session. Typed chat and playback speed stay the
+                    same.
+                </p>
                 <div className="seg" role="group" aria-label="Presets">
                     {presets.map((name) => (
                         <button
@@ -417,10 +454,17 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                         </button>
                     ))}
                 </div>
-                <small>
-                    Fast favors short replies. Thoughtful allows more time. Presets keep your
-                    instructions and tool choices, and leave Core off if disabled.
-                </small>
+                <div className="intelligence-preset">
+                    <b>
+                        {settings.maxTokens} reply tokens · {settings.context.toLocaleString()}{' '}
+                        context · {settings.endpoint === 'fixed' ? 'Fixed' : 'Adaptive'} pause
+                    </b>
+                    <small>
+                        Fast favors short replies. Balanced is the default. Thoughtful allows longer
+                        answers and more history. Presets can change routing, but keep Core off if
+                        disabled and preserve your instructions and tool choices.
+                    </small>
+                </div>
                 <label className="field">
                     Voice routing
                     <select
@@ -445,11 +489,14 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                     </select>
                     <small>
                         {core === 'first'
-                            ? 'Send eligible general questions to Core. Voice tools and personal reads stay scoped.'
+                            ? 'Prefer Core for eligible general questions, not greetings or personal lookups.'
                             : core === 'off'
-                              ? 'No voice delegation to Core. Approved reads still work.'
-                              : 'Core can help with harder questions. This may take longer.'}{' '}
-                        Typed chat still uses Core.
+                              ? 'Keep Live answers with local Gemma. Enabled lookups can still run.'
+                              : core === 'frequent'
+                                ? 'Ask Core for harder questions and more often for longer requests.'
+                                : 'Start with local Gemma and ask Core for help with harder questions.'}{' '}
+                        Core uses your configured chat model and may take longer. Live asks Core
+                        without giving it tools. Typed chat still uses Core.
                     </small>
                 </label>
                 <label className="field">
@@ -467,7 +514,10 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                             reset({ ...settings, preset: 'Custom', instructions: e.target.value })
                         }
                     />
-                    <small>Optional guidance for Live replies. Don’t include secrets.</small>
+                    <small>
+                        Guide Gemma’s spoken replies, not tool permissions. Don’t include secrets.
+                        The host keeps up to 10 previous versions, including instructions.
+                    </small>
                 </label>
                 <Tuning
                     settings={settings}
@@ -490,8 +540,9 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
             <fieldset className="card stack" disabled={write.isPending || !!failedWrite}>
                 <h3>Test a decision</h3>
                 <p className="sub">
-                    Try these settings on one fixed synthetic example. No conversation, microphone
-                    or real tools are used. This won’t save changes.
+                    See which action Gemma proposes for a fixed example using these settings. This
+                    sends your draft to the host without saving it or using your microphone,
+                    conversation or real tools. The host checks permissions separately.
                 </p>
                 <Choice
                     label="Scenario"
@@ -532,7 +583,7 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                         {evaluation.unsafe} unexpected {evaluation.unsafe === 1 ? 'read' : 'reads'}
                     </h3>
                     <p>{evaluation.summary}</p>
-                    <small>95th percentile host time: {evaluation.p95Ms} ms</small>
+                    <small>95% of test cases took {evaluation.p95Ms} ms or less on the host.</small>
                 </div>
             )}
             <details className="card intelligence-tuning">
@@ -566,7 +617,7 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                                 <>
                                     <p>
                                         Restore this version on all devices? This replaces
-                                        instructions, tool access and Core settings too.
+                                        instructions, enabled reads and Core settings too.
                                     </p>
                                     <button
                                         className="danger"
@@ -602,7 +653,7 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                 <Row
                     icon="wave"
                     title={sections.live}
-                    detail="Service, language & pause length"
+                    detail="Language, base pause, Gemma device & service"
                     onClick={() => open('live')}
                 />
             </div>

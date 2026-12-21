@@ -49,3 +49,11 @@
     min-width: 0;
     margin: 0;
 }
+.intelligence-preset {
+    display: grid;
+    gap: 5px;
+    font-size: 13px;
+}
+.intelligence-range .mono {
+    white-space: nowrap;
+}

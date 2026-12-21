@@ -402,27 +402,34 @@ export function Sound({
     const coreVoice = useCoreVoice();
     return (
         <>
-            <div className="eyebrow">
-                {preview ? 'Conversation' : 'Voice identity'} · All devices
-            </div>
+            <div className="eyebrow">Saved on host · All devices</div>
             <div className="cell">
                 {!privateMode && (
                     <Row
                         icon="wave"
                         title={sections.live}
                         signal={ready}
-                        detail={ready ? `Ready · ${language}` : `${reason} · Setup & service`}
+                        detail={`${ready ? `Ready · ${language}` : reason} · Language, pause, Gemma & service`}
                         onClick={() => open('live')}
+                    />
+                )}
+                {!privateMode && (
+                    <Row
+                        icon="star"
+                        title={sections.intelligence}
+                        detail="How Gemma answers, when to ask Core & which tools can read"
+                        onClick={() => open('intelligence')}
                     />
                 )}
                 <Row
                     icon="mic"
                     title={sections.studio}
-                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Choose and preview your voice' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Preview and save the voice for spoken replies' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
                     onClick={() => open('studio')}
                 />
             </div>
-            <div className="eyebrow label">This device · Audio</div>
+            <div className="eyebrow label">This device · Playback</div>
+            <small>Changes apply without saving the next time you start audio here.</small>
             <div className="cell">
                 {!preview && (
                     <Row
@@ -437,7 +444,7 @@ export function Sound({
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="Cut playback when you start speaking"
+                    detail="Speak over a reply to stop playback. This doesn’t cancel work already underway."
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -445,21 +452,31 @@ export function Sound({
                     <Row
                         icon="pulse"
                         title="Haptic cues"
-                        detail="On supported Android devices"
+                        detail="Vibrate for audio cues on supported Android devices"
                         checked={prefs.haptic}
                         onClick={() => change({ ...prefs, haptic: !prefs.haptic })}
                     />
                 )}
             </div>
             {!privateMode && prefs.barge && (
-                <Select
-                    label={preview ? 'Interruption sensitivity' : 'Live interruption'}
-                    options={['Gentle', 'Balanced', 'Quick']}
-                    value={prefs.sensitivity ?? 'Balanced'}
-                    onChange={(sensitivity) =>
-                        change({ ...prefs, sensitivity: sensitivity as AudioPrefs['sensitivity'] })
-                    }
-                />
+                <>
+                    <Select
+                        label={preview ? 'Interruption sensitivity' : 'Live interruption'}
+                        options={['Gentle', 'Balanced', 'Quick']}
+                        value={prefs.sensitivity ?? 'Balanced'}
+                        onChange={(sensitivity) =>
+                            change({
+                                ...prefs,
+                                sensitivity: sensitivity as AudioPrefs['sensitivity']
+                            })
+                        }
+                    />
+                    <small>
+                        Live listens for sustained sound. Gentle (160 ms) ignores more brief noises.
+                        Balanced (100 ms) is the default. Quick (60 ms) reacts sooner. After you
+                        interrupt, pause and wait for the mic to listen before continuing.
+                    </small>
+                </>
             )}
             <Select
                 label="Speaking speed"
@@ -467,6 +484,10 @@ export function Sound({
                 value={prefs.speed}
                 onChange={(speed) => change({ ...prefs, speed })}
             />
+            <small>
+                Play replies slower or faster (0.75×–1.5×). Normal is 1.0×. This doesn’t change how
+                long TARS waits for you or how fast it prepares an answer.
+            </small>
             {temporarySpeed(prefs.speed) && (
                 <small>This speed is temporary. Update the Android app to save it.</small>
             )}
@@ -475,14 +496,14 @@ export function Sound({
                 <Row
                     icon="mic"
                     title="Test mic"
-                    detail="Up to 30 seconds · No upload"
+                    detail="Check the input level · Up to 30 seconds · No upload"
                     disabled={!online}
                     onClick={() => begin('mic test')}
                 />
                 <Row
                     icon="wave"
                     title="Local clip"
-                    detail="Up to 45 seconds · 10 MB"
+                    detail="Play a file at normal speed · Up to 45 seconds · 10 MB"
                     disabled={!online}
                     onClick={() => file.current?.click()}
                 />
@@ -504,7 +525,7 @@ export function Sound({
                         <Row
                             icon="host"
                             title={sections.speech}
-                            detail="Recognition language, setup & service controls"
+                            detail="Dictation & Classic recognition, setup and service controls"
                             onClick={() => open('speech')}
                         />
                         {!privateMode && (
@@ -519,8 +540,8 @@ export function Sound({
                 </>
             )}
             <p>
-                Talk and dictation send audio to your host. Leaving Talk stops capture. Wake
-                detection is off.
+                Voice conversations and dictation send audio to your host. Leaving{' '}
+                {preview ? 'Chat' : 'Talk'} stops capture. Wake detection is off.
             </p>
         </>
     );
@@ -533,7 +554,7 @@ export function Speech() {
     return (
         <>
             <VoiceManager />
-            <div className="eyebrow">Listening · All devices</div>
+            <div className="eyebrow">Dictation &amp; Classic · All devices</div>
             <fieldset
                 disabled={!online || !settings.data || recognition.isPending}
                 className="recognition"
@@ -555,7 +576,8 @@ export function Speech() {
                 />
                 <p className="sub">
                     Choose one language for faster Whisper transcription, or use automatic detection
-                    if you switch languages. Qwen ASR detects the language automatically.
+                    if you switch languages. Qwen ASR detects the language automatically. Live has
+                    its own recognition settings.
                 </p>
                 <Problem error={recognition.error} />
             </fieldset>

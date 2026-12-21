@@ -17,7 +17,7 @@ const initial: LiveSetupView = {
     total: 0
 };
 const ready = { installed: true, enabled: true, running: true, ready: true };
-async function setup(page: Page, start: Partial<LiveSetupView> = {}) {
+async function setup(page: Page, start: Partial<LiveSetupView> = {}, preview = false) {
     const state = { ...initial, ...start };
     const writes: unknown[] = [];
     let fail = false;
@@ -118,10 +118,14 @@ async function setup(page: Page, start: Partial<LiveSetupView> = {}) {
         }
         return route.fulfill({ json: state });
     });
-    await page.goto('/');
+    await page.goto(preview ? '/dev/' : '/');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByText('Voice & touch').click();
-    await page.getByText('Live voice', { exact: true }).click();
+    await page
+        .getByRole('button', { name: preview ? /^Voice Voice Studio/ : /^Voice & touch/ })
+        .click();
+    await page
+        .getByText(preview ? 'Listening & recognition' : 'Live voice', { exact: true })
+        .click();
     const panel = page.getByRole('region', { name: 'Live setup' });
     await expect(panel).toBeVisible();
     const click = (name: string) => panel.getByRole('button', { name, exact: true }).click();
@@ -145,15 +149,23 @@ test('owner consent authorizes one download, polls progress, and makes Live avai
     expect(writes).toEqual([]);
     const install = panel.getByRole('button', { name: 'Download & enable Live' });
     await expect(install).toBeDisabled();
-    for (const source of ['5 GiB', 'Hugging Face', 'GitHub', 'PyPI'])
+    for (const source of [
+        '5 GiB',
+        '8 GiB of free disk',
+        '10 GiB of available RAM',
+        'Hugging Face',
+        'GitHub',
+        'PyPI'
+    ])
         await expect(panel).toContainText(source);
     const consent = panel.getByRole('checkbox');
     await consent.check();
-    await panel.getByLabel('Compute device').selectOption('vulkan');
+    await panel.getByLabel('Gemma compute device').selectOption('vulkan');
     await expect(consent).not.toBeChecked();
     await consent.check();
     await install.click();
     await expect(panel).toContainText('25%');
+    await expect(panel.getByRole('slider')).toBeDisabled();
     await expect(install).toBeDisabled();
     await expect(consent).not.toBeChecked();
     expect(writes).toEqual([{ action: 'install', consent: true, backend: 'vulkan' }]);
@@ -187,7 +199,7 @@ test('recognition changes, service management, and shared Voice Studio are separ
     await click('Restart service');
     await click('Disable Live');
     await click('Enable & start Live');
-    await panel.getByLabel('Compute device').selectOption('vulkan');
+    await panel.getByLabel('Gemma compute device').selectOption('vulkan');
     await click('Apply device & restart');
     await panel.getByText('Voice Studio').click();
     await expect(page.getByRole('region', { name: 'Voice Studio' })).toBeVisible();
@@ -224,4 +236,83 @@ test('setup failure does not expose host errors, retry automatically, or retain 
     await expect(panel.getByRole('checkbox')).not.toBeChecked();
     await expect(panel).not.toContainText('private');
     await expect(panel.getByRole('button', { name: 'Download & enable Live' })).toBeDisabled();
+});
+
+test('recognition presets edit only the next session, even while selecting an uninstalled Gemma device', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 320, height: 600 });
+    const { panel, writes, click } = await setup(
+        page,
+        { ...ready, backends: ['cpu'], pauseMs: 913 },
+        true
+    );
+    await expect(panel).toContainText('Next Live session · All devices');
+    await expect(panel).toContainText('Nemotron 3.5 transcribes speech on the host CPU');
+    await expect(panel).toContainText('Gemma 4 E4B runs through llama.cpp');
+    await expect(panel).toContainText('Gufo on ROCm');
+    await expect(panel).toContainText('Core uses its own model');
+    const selects = panel.getByRole('combobox');
+    await expect(selects.first()).toHaveAccessibleName('Recognition language');
+    await expect(selects.last()).toHaveAccessibleName('Gemma compute device');
+    await expect(selects.last().locator('option')).toHaveText(['CPU', 'AMD GPU · Vulkan']);
+    await selects.last().selectOption('vulkan');
+    await expect(panel).toContainText('Installed runtimes: CPU.');
+    await expect(panel).toContainText('additional llama.cpp runtime');
+    await expect(panel.getByRole('button', { name: 'Download & enable Live' })).toBeDisabled();
+    await expect(panel).toContainText('Live service · CPU');
+    const pause = panel.getByRole('slider', { name: 'Pause before sending' });
+    await expect(pause).toHaveValue('913');
+    for (const ms of [1200, 820, 590]) {
+        const preset = panel.getByRole('button', { name: new RegExp(`${ms} ms`) });
+        await preset.click();
+        await expect(preset).toHaveAttribute('aria-pressed', 'true');
+        await expect(pause).toHaveValue(String(ms));
+    }
+    await click('Discard');
+    await expect(pause).toHaveValue('913');
+    await panel.getByRole('button', { name: /Quick/ }).click();
+    await selects.first().selectOption('en');
+    expect(writes).toEqual([]);
+    await click('Save recognition');
+    await expect(panel).toContainText('Saved for the next Live session');
+    await expect(selects.last()).toHaveValue('vulkan');
+    await expect(panel.getByRole('checkbox')).not.toBeChecked();
+    expect(writes).toEqual([{ action: 'configure', language: 'en', pauseMs: 590 }]);
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('recognition failure keeps the draft without triggering service actions or retries', async ({
+    page
+}) => {
+    const { writes, panel, click, fail } = await setup(page, ready);
+    await panel.getByRole('button', { name: /Quick/ }).click();
+    fail();
+    await click('Save recognition');
+    await expect(panel.getByRole('alert')).toContainText('Couldn’t confirm recognition settings');
+    await expect(panel.getByRole('slider')).toHaveValue('590');
+    await expect(panel).not.toContainText('private');
+    await click('Discard');
+    await expect(panel.getByRole('slider')).toHaveValue('820');
+    expect(writes).toEqual([{ action: 'configure', language: 'auto', pauseMs: 590 }]);
+});
+
+test('Voice explains interruption and speed and keeps those controls local', async ({ page }) => {
+    const { writes } = await setup(page, ready, true);
+    await page.getByRole('dialog').getByRole('button', { name: 'Voice', exact: true }).click();
+    const voice = page.getByRole('dialog', { name: 'Voice' });
+    await expect(voice).toContainText('Saved on host · All devices');
+    await expect(voice).toContainText('This device · Playback');
+    await expect(voice).toContainText('0.75×–1.5×');
+    await expect(voice).toContainText('doesn’t cancel work');
+    for (const ms of [60, 100, 160]) await expect(voice).toContainText(`${ms} ms`);
+    await voice.getByLabel('Speaking speed').selectOption('1.5×');
+    const sensitivity = voice.getByLabel('Interruption sensitivity');
+    await sensitivity.selectOption('Quick');
+    await voice.getByRole('switch', { name: /Interrupt by speaking/ }).click();
+    await expect(sensitivity).toHaveCount(0);
+    expect(
+        await page.evaluate(() => JSON.parse(localStorage.getItem('tars.audio')!))
+    ).toMatchObject({ barge: false, sensitivity: 'Quick', speed: '1.5×' });
+    expect(writes).toEqual([]);
 });
