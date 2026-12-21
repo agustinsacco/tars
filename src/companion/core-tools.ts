@@ -80,6 +80,9 @@ function requestedSender(text: string): string | undefined {
     const spanish =
         /^¿?(?:(?:tengo|hay|busca|muestra|muéstrame|lee|léeme|cuenta|consulta|revisa)(?: mi| mis| algún| los)?|algún) (?:asuntos de los |encabezados de los )?(?:correos?|mensajes?|emails?|encabezados)(?: nuevos?| recientes)? (?:de|enviados por) @(?: en mi buzón|,? por favor)?$/u;
     if (
+        /^(?:(?:from|for) @,? (?:what (?:mail|email) subjects do you see|(?:just )?count (?:incoming )?emails? from (?:that address|them))|@ is (?:the|my) sender[.,] (?:any|show) (?:email|mail|messages?) from them|@ sent me mail[.,] check the headers from that sender|(?:verify|check) the mail count from @|(?:de|para) @,? ¿?(?:qué asuntos de correo ves|solo cuenta los correos recibidos de esa dirección)|el remitente es @[.,] ¿?tengo correos suyos|@ me mandó correo[.,] revisa los encabezados de ese remitente|verifica el número de correos de @)$/u.test(
+            template
+        ) ||
         from.test(template) ||
         spanish.test(template) ||
         /^(?:has @ emailed me|¿?me ha escrito @ por correo)$/u.test(template)

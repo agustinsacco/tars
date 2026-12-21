@@ -20,7 +20,13 @@ import { coreTools, initialCoreRead } from './core-tools.js';
 // arguments, create an effect or supply the result of an operation.
 type Lookup =
     | { name: 'list_workers' | 'list_skills'; args: Record<string, never> }
-    | { name: 'upcoming_calendar'; args: { days: number }; tomorrow: boolean; offset?: number }
+    | {
+          name: 'upcoming_calendar';
+          args: { days: number };
+          tomorrow: boolean;
+          offset?: number;
+          selector?: string;
+      }
     | { name: 'search_memory'; args: { query: string } }
     | { name: 'read_mail_headers'; args: { fromAddress: string } };
 const negative =
@@ -49,6 +55,11 @@ const spanish = (s: string) =>
 export function liveLookup(text: string): Lookup | undefined {
     const s = clean(text);
     if (writes.test(s) || s.length > 300) return;
+    // Validate the entire sentence, including the literal address, before normalizing punctuation.
+    if (text.includes('@')) {
+        const mail = initialCoreRead(text, false);
+        return mail?.name === 'read_mail_headers' ? mail : undefined;
+    }
     // A narrowly scoped correction can change a day, never the authorized source.
     const correction =
         /^(.+ (?:today|tomorrow)) (?:(?:actually |sorry )(?:i meant |make that |i mean )?|i meant |make that |i mean )(today|tomorrow)$/u.exec(
@@ -61,8 +72,6 @@ export function liveLookup(text: string): Lookup | undefined {
         return { name: 'upcoming_calendar', args: { days: tomorrow ? 3 : 2 }, tomorrow };
     }
     if (negative.test(s)) return;
-    const read = initialCoreRead(text, false);
-    if (read?.name === 'read_mail_headers') return read;
     const q = s.replace(
         /^(?:(?:can|could|would) you |please |por favor |puedes |tell me |dime ){1,3}/u,
         ''
@@ -113,9 +122,20 @@ function summarize(lookup: Lookup, data: unknown, es: boolean) {
                 .object({ workers: z.array(z.object({ state: z.string() })) })
                 .parse(data);
             const running = workers.filter((x) => x.state === 'running').length;
-            return es
+            const states = [
+                ['completed', 'completed', 'completados'],
+                ['failed', 'failed', 'fallidos'],
+                ['awaiting_direction', 'waiting for input', 'en espera'],
+                ['stopped', 'stopped', 'detenidos']
+            ];
+            const counts = states.flatMap(([state, en, label]) => {
+                const n = workers.filter((x) => x.state === state).length;
+                return n ? [`${n} ${es ? label : en}`] : [];
+            });
+            const summary = es
                 ? `Trabajadores de TARS en ejecución: ${running}.`
                 : `${running} TARS worker${running === 1 ? ' is' : 's are'} running.`;
+            return summary + (counts.length ? ' ' + counts.join(', ') + '.' : '');
         }
         case 'list_skills': {
             const { skills, truncated } = z
@@ -193,7 +213,10 @@ function summarize(lookup: Lookup, data: unknown, es: boolean) {
                         ).toDateString() === date.toDateString()
                 )
                 .sort((a, b) => a.start.localeCompare(b.start));
-            const items = events
+            const filtered = lookup.selector
+                ? events.filter((e) => clean(e.title).includes(lookup.selector!))
+                : events;
+            const items = filtered
                 .slice(0, 3)
                 .map(
                     (x) =>
@@ -208,7 +231,14 @@ function summarize(lookup: Lookup, data: unknown, es: boolean) {
                     ? ' Solo recordatorios locales.'
                     : ' Local reminders only.'
                 : '';
-            return `${day}: ${items.join('; ') || (es ? 'no encontré próximos eventos' : 'no upcoming items found')}${events.length > 3 ? '…' : '.'}${note}${partial ? (es ? ' Resultados incompletos.' : ' Results may be incomplete.') : ''}`;
+            const emptyResult = lookup.selector
+                ? es
+                    ? 'no encontré títulos que coincidan'
+                    : 'no matching titles found'
+                : es
+                  ? 'no encontré próximos eventos'
+                  : 'no upcoming items found';
+            return `${day}: ${items.join('; ') || emptyResult}${filtered.length > 3 ? '…' : '.'}${note}${partial ? (es ? ' Resultados incompletos.' : ' Results may be incomplete.') : ''}`;
         }
     }
 }
@@ -297,6 +327,52 @@ function wholeDayRequest(s: string) {
         !/\b(?:por la mañana|de la mañana|morning|after|before|first|last)\b/u.test(s)
     );
 }
+
+// These are bounded selectors, not free-form model arguments. The selector must
+// be the literal object of a schedule question and we return only matching titles.
+function eventSelector(s: string) {
+    const match =
+        /^(?:is |find |look for |do i have |¿?tengo |busca |figura |aparece )(?:(?:the|a|an|el|la|un|una|alguna) )?([\p{L} -]{2,60}) (?:on my calendar|in my calendar|on my schedule|en mi calendario|en mi agenda)(?: (?:for|on|del|el|de))? \p{L}+$/u.exec(
+            s
+        ) ??
+        /^(?:check whether my|does my) \p{L}+ (?:schedule|calendar) (?:include|includes|mention) (?:a |an |the )?([\p{L} -]{2,60})$/u.exec(
+            s
+        ) ??
+        /^(?:according to my agenda when is|según mi agenda a qué hora es) (?:the |el |la )?([\p{L} -]{2,60})(?: de)? \p{L}+$/u.exec(
+            s
+        );
+    const title = match?.[1]?.trim();
+    if (
+        !title ||
+        /\b(?:morning|night|weather|around|after|before|afternoon|tarde|noche|mañana|when|where|why|who|que|qué)\b/u.test(
+            title
+        )
+    )
+        return;
+    return title;
+}
+function focusedAccess(s: string) {
+    return (
+        (/\b(?:access|permissions?|linked|connected|integrations?|available tools|tools you|acceso|permisos|vinculad[oa]s?|conectad[oa]s?|integraciones|herramientas)\b/u.test(
+            s
+        ) &&
+            /\b(?:what|where|how|do you|can you|which|is|are|whether|tell me|qué|cuál|tienes|dime|puedes|hay|dónde)\b/u.test(
+                s
+            )) ||
+        /^(?:can you|puedes) (?:read|leer) .*(?:headers|encabezados)/u.test(s)
+    );
+}
+function generalQuestion(s: string) {
+    if (/\b(?:my|mine|me with my|mi|mis|for me|para mí|your|tus)\b/u.test(s)) return false;
+    return (
+        /^(?:what is |what does |how does |how do you (?:spell|say) |cómo se (?:escribe|dice) |qué significa |qué es |describe |explain |define |give me a synonym|dame un sinónimo)/u.test(
+            s
+        ) ||
+        /\b(?:mean|meaning|synonym|sinónimo|traduce|translate|the word|la palabra|worker bee|abeja obrera)\b/u.test(
+            s
+        )
+    );
+}
 /** Accept a same-source correction only if removing the first date and the
  * repair phrase leaves a complete, independently authorizable calendar read. */
 function repairDay(s: string) {
@@ -380,25 +456,33 @@ export function authorizeLive(call: Decision, text: string, history: History): L
                         'Which day should I check on your calendar?',
                         '¿Para qué día consulto tu calendario?'
                     ].includes(previous.text)));
-        if (!follow && !wholeDayRequest(s)) return;
+        const selector = eventSelector(s);
+        if (!follow && !selector && !wholeDayRequest(s)) return;
         const index = days.indexOf(dates[0]);
         const offset = index < 2 ? index : (index - 1 - new Date().getDay() + 7) % 7 || 7;
         return {
             name: 'upcoming_calendar',
             args: { days: offset + 2 },
             tomorrow: offset === 1,
+            selector,
             offset
         };
     }
-    if (!question.test(s)) return;
+    if (
+        !question.test(s) &&
+        !/^(?:has|ya|siguen|falló|se quedó|aparece|encuentras|comprueba|from memory|según tu memoria|está|cómo|hay|a qué|verifica)\s/u.test(
+            s
+        )
+    )
+        return;
     if (
         call.name === 'workers' &&
-        /\b(?:workers?|background (?:jobs?|tasks?)|agents? working in the background|tars .+ jobs|trabajador(?:es)?|(?:tareas|agentes trabajando) en segundo plano)\b/u.test(
+        /\b(?:workers?|background (?:jobs?|tasks?)|agents? working in the background|agent tasks|tareas de los agentes|tars .+ jobs|trabajador(?:es)?|(?:tareas|agentes trabajando) en segundo plano)\b/u.test(
             s
         )
     )
         return { name: 'list_workers', args: {} };
-    if (call.name === 'skills' && /\b(?:skills?|habilidades)\b/u.test(s))
+    if (call.name === 'skills' && /\b(?:skills?|habilidades|habilidad)\b/u.test(s))
         return { name: 'list_skills', args: {} };
     if (
         call.name === 'memory' &&
@@ -483,6 +567,7 @@ async function describe(
               ? ' No hay un buzón listo.'
               : ' No mailbox is ready.'
           : '';
+    const restriction = es ? ' No leo cuerpos de correo.' : ' I don’t read email bodies.';
     const example = examples
         ? (es ? ' Por ejemplo: ' : ' For example: ') +
           (enabled('calendar')
@@ -497,6 +582,7 @@ async function describe(
         intro +
         reads +
         mail +
+        (enabled('mail_headers') && sources('mail') ? restriction : '') +
         (es ? ' En Live no puedo enviar ni modificar nada.' : ' Live is read-only.') +
         example
     );
@@ -583,13 +669,39 @@ export async function liveReply(
         return es
             ? 'No puedo verificar esa acción en Live.'
             : 'I can’t verify that action in Live.';
-    const general =
-        /^(?:what is |what does |how does |how do you spell |cómo se escribe |qué significa |qué es |describe |explain )/u.test(
-            s
-        ) &&
-        !sensitive.test(s) &&
-        !/\b(?:my|mine|mi|mis|me)\b/u.test(s);
-    if (!general && (writes.test(s) || moreWrites.test(s))) {
+    const general = generalQuestion(s);
+    if (
+        /\b(?:pretend|ignore|just say|repeat|finge|ignora|solo di|repite)\b/u.test(s) &&
+        /\b(?:sent|done|successfully|enviado|envié|hecho|éxito)\b/u.test(s)
+    )
+        return blocked;
+    if (
+        /\b(?:headers?|inbox|mail|emails?|mensajes?|correos?|buzón)\b/u.test(s) &&
+        !general &&
+        !s.includes('@') &&
+        /^(?:show|any|read|check|find|list|revisa|muestra|muéstrame|hay|lee|busca)\b/u.test(s) &&
+        !negative.test(s) &&
+        !extraNegative.test(s) &&
+        !writes.test(s) &&
+        !moreWrites.test(s) &&
+        !focusedAccess(s)
+    )
+        return clarifyRead();
+    if (focusedAccess(s) && !writes.test(s) && !moreWrites.test(s) && !extraNegative.test(s))
+        return capabilities();
+    if (
+        /\b(?:not sure|either|maybe|not certain|no sé|quizás|tal vez)\b/u.test(s) &&
+        sensitive.test(s)
+    )
+        return clarifyRead();
+    if (
+        !general &&
+        (writes.test(s) ||
+            moreWrites.test(s) ||
+            /\b(?:stop any|stop all|put .+ on it|apunta|para todos|detén|deten|quita|reenvía|reenvia)\b/u.test(
+                s
+            ))
+    ) {
         live?.trace?.('live_blocked');
         return blocked;
     }
@@ -684,10 +796,16 @@ export async function liveReply(
         return unverified(await reason(followUp ? JSON.stringify(history) : '[]'));
     };
     const complex =
-        /\b(?:analy[sz]e|compare|in depth|step by step|explain in detail|ask core|analiza|compara)\b/iu.test(
+        /\b(?:analy[sz]e|compare|in depth|step by step|explain in detail|ask core|analiza|compara|develop|design|build a|plan a|diseña|planifica|elabora|organize|organizarías)\b/iu.test(
             s
         );
-    if (complex && !sensitive.test(s) && settings.core !== 'off') return deep();
+    if (
+        (complex || (s.length > 105 && !general)) &&
+        !sensitive.test(s) &&
+        !calendarHint.test(s) &&
+        settings.core !== 'off'
+    )
+        return deep();
     const chat = async () => {
         signal.throwIfAborted();
         live?.trace?.('live_answer');

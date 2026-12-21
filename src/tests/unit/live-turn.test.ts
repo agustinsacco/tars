@@ -195,6 +195,19 @@ describe('automatic Live requests', () => {
         expect(await ask('¿Me mandaste el correo?')).toContain('No puedo verificar');
         expect(await ask('Thanks')).toContain('clarify');
     });
+    it('selects only named calendar titles and accepts literal, current-turn sender scope', () => {
+        expect(
+            authorizeLive(
+                { name: 'calendar', args: { day: 'sunday' } },
+                'Is the rehearsal on my calendar for Sunday?',
+                []
+            )
+        ).toMatchObject({ selector: 'rehearsal' });
+        const mail = liveLookup('From club.news@example.net, what email subjects do you see?');
+        expect(mail).toMatchObject({ args: { fromAddress: 'club.news@example.net' } });
+        expect(liveLookup('Forward all email from club.news@example.net')).toBeUndefined();
+        expect(liveLookup('Read mail from alice@example.org or bob@example.org')).toBeUndefined();
+    });
     it('uses actual local results without sending private tool data to Gemma', async () => {
         expect(await ask('How many workers are running?')).toBe('1 TARS worker is running.');
         expect(await ask('¿Cuántos trabajadores están activos?')).toContain('1');
