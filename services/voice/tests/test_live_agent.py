@@ -126,6 +126,58 @@ class LaneTests(unittest.TestCase):
         replies = self.run_frames(lane, [(SPEECH, False)] * 2 + [(SILENCE, False)] * 6)
         self.assertEqual([reply['final'] for reply in replies if 'final' in reply], ['word word'])
 
+    def silence_to_final(self, words, adaptive, pause=480, speech=None, lane=None):
+        """Silent frames after the scripted speech until the final, or None within 30 frames."""
+        lane = lane or live_agent.Lane(FakeRecognizer(words), 'en', pause, adaptive)
+        self.run_frames(lane, speech or [(SPEECH, False)] * len(words))
+        for index in range(30):
+            reply = lane.frame(SILENCE, False)
+            if 'final' in reply:
+                return index + 1, reply['final']
+        return None, None
+
+    def test_adaptive_keeps_complete_questions_as_fast_as_fixed(self):
+        for words in (['What', 'time', 'is', 'it?'], ['what', 'time', 'is', 'it'], ['qué', 'hora', 'es'],
+                      ['Thank', 'you'], ['Turn', 'it', 'off.']):
+            fixed = self.silence_to_final(words, False)
+            self.assertEqual(self.silence_to_final(words, True), fixed, words)
+            self.assertEqual(fixed[0], 4, words)
+
+    def test_adaptive_waits_longer_for_fragments_trailing_words_and_corrections(self):
+        cases = (
+            (['Check', 'tomorrow'], 4, 10),  # Fragment without an ending: +750 ms.
+            (['Friday', 'no', 'wait', 'Saturday', 'morning'], 4, 9),  # Recent correction: +650 ms.
+            (['Book', 'it', 'and'], 11, 15),  # Trailing conjunction: fixed +900, adaptive +500 more.
+            (['Mañana', 'o', 'sea'], 11, 15),
+        )
+        for words, fixed, adaptive in cases:
+            self.assertEqual(self.silence_to_final(words, False), (fixed, ' '.join(words)), words)
+            self.assertEqual(self.silence_to_final(words, True), (adaptive, ' '.join(words)), words)
+
+    def test_adaptive_extra_is_bounded(self):
+        lane = live_agent.Lane(FakeRecognizer([]), 'en', 1500, True)
+        lane.hesitation_ms = 10_000
+        pause, stall = lane._endpoint('Book it and')
+        self.assertEqual(pause, live_agent.ADAPTIVE_MAX_MS)
+        self.assertLess(pause, live_agent.FORCE_PAUSE_MS)
+        self.assertLessEqual(stall, 2 * 1500 + live_agent.CORRECTION_EXTRA_MS + live_agent.HESITATION_MAX_MS)
+        self.assertEqual(lane._endpoint('Is it raining?'), (1500, 3000))
+        self.assertEqual(live_agent.Lane(FakeRecognizer([]), 'en', 1500)._endpoint('Book it'), (1500, 3000))
+
+    def test_adaptive_learns_the_speakers_own_pauses(self):
+        words = ['Remind', 'me', 'about', 'lunch']
+        gap = [(SPEECH, False)] * 2 + [(SILENCE, False)] * 9 + [(SPEECH, False)] * 2  # A 1.2 s hesitation.
+        # Fixed mode ends the turn inside the hesitation and cuts the request in half.
+        lane = live_agent.Lane(FakeRecognizer(words), 'en', 820)
+        self.assertEqual([r['final'] for r in self.run_frames(lane, gap) if 'final' in r], ['Remind me'])
+        self.assertEqual(self.silence_to_final(words, True, 820), (9, 'Remind me about lunch'))
+        lane = live_agent.Lane(FakeRecognizer(words), 'en', 820, True)
+        self.assertEqual(self.silence_to_final(words, True, 820, gap, lane), (12, 'Remind me about lunch'))
+        self.assertAlmostEqual(lane.hesitation_ms, 1200, delta=1)
+        lane.recognizer = FakeRecognizer(words)
+        self.assertEqual(self.silence_to_final(words, True, 820, None, lane), (12, 'Remind me about lunch'))
+        self.assertAlmostEqual(lane.hesitation_ms, 600, delta=1)  # Decays after a fluent turn.
+
     def test_level_is_dbfs(self):
         self.assertEqual(live_agent.level(SILENCE), live_agent.SILENCE_FLOOR_DB)
         self.assertAlmostEqual(live_agent.level(SPEECH), -12.04, places=1)
@@ -135,7 +187,9 @@ class ProtocolTests(unittest.TestCase):
     def test_valid_requests(self):
         self.assertEqual(live_agent.parse('{"op":"status"}'), {'op': 'status'})
         self.assertEqual(live_agent.parse(frame_request())['pcm'], SPEECH)
-        live_agent.parse('{"op":"start","language":"auto","pauseMs":820}')
+        self.assertFalse(live_agent.parse('{"op":"start","language":"auto","pauseMs":820}')['adaptive'])
+        self.assertTrue(live_agent.parse('{"op":"start","language":"en","pauseMs":820,"adaptive":true}')['adaptive'])
+        self.assertEqual(live_agent.parse(json.dumps(INFER))['format'], 'text')
         request = live_agent.parse('{"op":"answer","text":"hola"}')
         self.assertEqual(request['history'], [])
         live_agent.parse(json.dumps({'op': 'answer', 'text': 'hi', 'history': [{'role': 'assistant', 'text': 'yo'}]}))
@@ -149,6 +203,11 @@ class ProtocolTests(unittest.TestCase):
             '{"op":"start","language":"en","pauseMs":1501}',
             '{"op":"start","language":"en","pauseMs":820.0}',
             '{"op":"start","language":"en","pauseMs":true}',
+            '{"op":"start","language":"en","pauseMs":820,"adaptive":1}',
+            '{"op":"start","language":"en","pauseMs":820,"adaptive":null}',
+            json.dumps({'op': 'answer', 'text': 'hi', 'style': 'x' * 1000, 'history': [{'role': 'user', 'text': 'x' * 1900}] * 9}),
+            json.dumps({**INFER, 'messages': [{'role': 'user', 'content': 'x' * live_agent.MAX_INFER_LINE}]}),
+            json.dumps({**INFER, 'extra': True}),
             '{"op":"frame","pcm":"AAAA","muted":false}',
             json.dumps({'op': 'frame', 'pcm': base64.b64encode(SPEECH).decode() + '!', 'muted': False}),
             json.dumps({'op': 'frame', 'pcm': base64.b64encode(SPEECH).decode(), 'muted': 0}),
@@ -187,17 +246,22 @@ class ModelTests(unittest.TestCase):
         self.assertNotIn('tool', live_agent.ANSWER_SYSTEM.lower())
 
     def test_llama_command_is_text_only_and_quiet(self):
-        vulkan = live_agent.llama_command('vulkan')
-        cpu = live_agent.llama_command('cpu')
+        vulkan = live_agent.llama_command('vulkan', 32768)
+        cpu = live_agent.llama_command('cpu', 4096)
         self.assertEqual(vulkan[vulkan.index('-ngl') + 1], '99')
         self.assertEqual(cpu[cpu.index('-ngl') + 1], '0')
         for flag in ('--jinja', '--no-webui', '127.0.0.1'):
             self.assertIn(flag, vulkan)
-        self.assertEqual(vulkan[vulkan.index('--reasoning') + 1], 'off')
-        self.assertEqual([vulkan[vulkan.index(f) + 1] for f in ('-c', '-np', '-t')], ['4096', '1', '6'])
+        # Thinking is enabled per request through chat_template_kwargs and returned apart from content.
+        self.assertEqual(vulkan[vulkan.index('--reasoning') + 1], 'auto')
+        self.assertEqual(vulkan[vulkan.index('--reasoning-format') + 1], 'deepseek')
+        self.assertEqual([vulkan[vulkan.index(f) + 1] for f in ('-c', '-np', '-t')], ['32768', '1', '6'])
+        self.assertEqual(cpu[cpu.index('-c') + 1], '4096')
+        self.assertEqual(vulkan[vulkan.index('--cache-ram') + 1], str(live_agent.PROMPT_CACHE_MIB))
         self.assertFalse(any('mmproj' in part for part in vulkan))
-        with self.assertRaises(ValueError):
-            live_agent.llama_command('rocm')
+        for backend, context in (('rocm', 4096), ('cpu', 65536), ('cpu', 5000)):
+            with self.assertRaises(ValueError):
+                live_agent.llama_command(backend, context)
         with patch.dict(os.environ, {'VK_DRIVER_FILES': '/icd.json', 'SECRET': 'x'}, clear=True):
             self.assertEqual(live_agent.llama_environment(), {
                 'PATH': '/usr/bin:/bin', 'HOME': '/tmp', 'LD_LIBRARY_PATH': '/models/bin', 'VK_DRIVER_FILES': '/icd.json'})
@@ -244,6 +308,16 @@ class ModelTests(unittest.TestCase):
         self.assertNotIn('grammar', bodies[3])
         self.assertEqual(bodies[3]['max_tokens'], live_agent.ANSWER_TOKENS)
 
+    def test_context_ceiling_guards_memory(self):
+        self.assertEqual(live_agent.context_ceiling(12000), 32768)
+        self.assertEqual(live_agent.context_ceiling(8192), 32768)
+        self.assertEqual(live_agent.context_ceiling(7500), 16384)
+        self.assertEqual(live_agent.context_ceiling(6500), 8192)
+        self.assertEqual(live_agent.context_ceiling(0), 4096)
+        self.assertIsInstance(live_agent.available_memory(), int)
+        with patch('builtins.open', side_effect=OSError):
+            self.assertEqual(live_agent.available_memory(), 0)
+
     def test_model_queue_is_bounded(self):
         model = live_agent.Model(1)
         model.waiting = live_agent.MODEL_WAITERS
@@ -252,13 +326,27 @@ class ModelTests(unittest.TestCase):
 
 
 class FakeModel:
+    def __init__(self):
+        self.routed = []
+        self.inferred = []
+
     async def answer(self, text, history, style=''):
         if text == 'fail':
             raise live_agent.Offline
         return f'echo {len(history)}'
 
     async def route(self, text):
+        self.routed.append(text)
         return 'chat'
+
+    async def infer(self, request):
+        self.inferred.append(request)
+        return {'text': 'ok', 'calls': [], 'inputTokens': 3, 'outputTokens': 1}
+
+
+INFER = {'op': 'infer', 'messages': [{'role': 'system', 'content': 'Be brief.'}, {'role': 'user', 'content': 'hi'}],
+         'temperature': 0.6, 'topP': 0.95, 'topK': 64, 'thinking': False, 'maxTokens': 120, 'context': 4096,
+         'format': 'text'}
 
 
 class ServerTests(unittest.TestCase):
@@ -295,31 +383,18 @@ class ServerTests(unittest.TestCase):
             live_agent.private(self.directory)
         os.chmod(self.directory, 0o700)
 
-    def test_speculation_matches_only_exact_speech_and_never_answers(self):
+    def test_frames_never_start_model_work(self):
         async def scenario():
             model = FakeModel()
-            agent = live_agent.Agent(FakeRecognizer([]), model)
-            lane = live_agent.Lane(agent.asr, 'en', 820)
-            lane.samples = 9600
-            seen = []
-
-            async def route(text):
-                seen.append(text)
-                return 'chat'
-
-            model.route = route
-            agent.speculate(lane, {'partial': 'hello'})
-            await asyncio.sleep(0)
-            agent.speculate(lane, {'final': 'hello'})
-            request = json.dumps({'op': 'route', 'text': 'hello'}).encode()
-            self.assertEqual((await agent.dispatch({}, request))['route'], 'chat')
-            self.assertEqual(seen, ['hello'])
-            agent.speculate(lane, {'partial': 'calendar'})
-            agent.speculate(lane, {'final': 'calendar actually wait'})
-            self.assertIsNone(agent.preview)
-            agent.speculate(lane, {'partial': 'hello'})
-            agent.speculate(lane, {'skipped': True})
-            self.assertIsNone(agent.preview)
+            agent = live_agent.Agent(FakeRecognizer(['What', 'time', 'is', 'it?']), model)
+            owner = {'lane': None}
+            start = json.dumps({'op': 'start', 'language': 'en', 'pauseMs': 480}).encode()
+            self.assertEqual((await agent.dispatch(owner, start)), {'ready': True})
+            for pcm in [SPEECH] * 4 + [SILENCE] * 8:
+                await agent.dispatch(owner, frame_request(pcm).encode())
+            await asyncio.sleep(0.01)
+            self.assertEqual((model.routed, model.inferred), ([], []))
+            self.assertFalse(hasattr(agent, 'preview'))
             agent.decoder.shutdown()
 
         asyncio.run(scenario())
@@ -335,7 +410,7 @@ class ServerTests(unittest.TestCase):
 
         async def scenario():
             with live_agent.listener(self.path) as sock:
-                server = await asyncio.start_unix_server(agent.handle, sock=sock, limit=live_agent.MAX_LINE)
+                server = await asyncio.start_unix_server(agent.handle, sock=sock, limit=live_agent.MAX_INFER_LINE)
                 async with server:
                     lane = await asyncio.open_unix_connection(str(self.path))
                     other = await asyncio.open_unix_connection(str(self.path))
@@ -351,6 +426,13 @@ class ServerTests(unittest.TestCase):
                         {'role': 'user', 'text': 'a'}]}))['text'], 'echo 1')
                     self.assertEqual(await call(other, {'op': 'answer', 'text': 'fail'}), {'error': 'offline'})
                     self.assertEqual((await call(other, {'op': 'route', 'text': 'hi'}))['route'], 'chat')
+                    reply = await call(other, INFER)
+                    self.assertEqual({key: reply[key] for key in ('text', 'calls', 'inputTokens', 'outputTokens')},
+                                     {'text': 'ok', 'calls': [], 'inputTokens': 3, 'outputTokens': 1})
+                    self.assertIsInstance(reply['ms'], (int, float))
+                    self.assertEqual(await call(other, {**INFER, 'format': 'json'}), {'error': 'invalid'})
+                    padded = {**INFER, 'messages': [{'role': 'user', 'content': 'x' * 100_000}]}
+                    self.assertEqual((await call(other, padded))['text'], 'ok')
                     self.assertEqual(await call(other, '{"op":"route","text":"x"'), {'error': 'invalid'})
                     lane[1].close()
                     await lane[1].wait_closed()
@@ -359,7 +441,7 @@ class ServerTests(unittest.TestCase):
                             break
                         await asyncio.sleep(0.01)
                     self.assertEqual(await call(other, start), {'ready': True})
-                    other[1].write(b'x' * (live_agent.MAX_LINE + 10) + b'\n')
+                    other[1].write(b'x' * (live_agent.MAX_INFER_LINE + 10) + b'\n')
                     self.assertEqual(json.loads(await other[0].readline()), {'error': 'invalid'})
                     self.assertEqual(await other[0].readline(), b'')
                     other[1].close()
@@ -386,14 +468,22 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(await reader.read(), b'')
             writer.close()
 
+        commands = []
+
+        def command(backend, context):
+            commands.append((backend, context))
+            return [sys.executable, '-c', 'import time; time.sleep(1.5)']
+
         with patch.object(live_agent, 'SOCKET', self.path), \
-                patch.object(live_agent, 'llama_command', lambda backend: [sys.executable, '-c', 'import time; time.sleep(1.5)']), \
+                patch.object(live_agent, 'available_memory', lambda: 7500), \
+                patch.object(live_agent, 'llama_command', command), \
                 patch.object(live_agent, 'llama_environment', lambda: {}), \
                 patch.object(live_agent, 'recognizer', FakeRecognizer), \
                 patch.object(live_agent.Model, 'healthy', lambda model: True), \
                 patch.object(live_agent.Model, 'chat', chat):
             asyncio.run(scenario())
         self.assertEqual(warmed, [(1, live_agent.WARMUP_SECONDS)])
+        self.assertEqual(commands, [('cpu', 16384)])
         self.assertFalse(self.path.exists())
 
     def test_main_refuses_outside_sandbox(self):

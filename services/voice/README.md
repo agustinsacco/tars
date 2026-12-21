@@ -13,6 +13,8 @@ Use a Linux x86-64 host with Python 3.12, venv, curl, Bubblewrap, user namespace
 3. Run `tars voice realtime configure en 820` to choose English and an 820 ms pause for the next session. Options: `auto`, `en`, `es`; 480–1500 ms. A shorter pause can cut off a correction.
 4. Use `tars voice realtime stop`, `start` or `restart` when nobody is speaking. Use `disable` to stop automatic startup and `enable --yes cpu` or `enable --yes vulkan` for an installed backend. Disabling keeps models and history.
 
+After a package upgrade, restart the managed Live service while idle so it loads the matching Python protocol. Verify `tars voice intelligence test capabilities` after readiness. Live uses a bounded private `infer` operation. The local server renders the model's native tool template. The host validates calls independently and uses fixed summaries from verified results. Context is limited by the configured request budget and the startup memory ceiling. Settings changes do not provision weights or change Core resources.
+
 For upgrades, verify Classic and preserve a rollback copy of the previous package and service. Stop and disable the previous managed realtime unit before enabling Live on a constrained host. The installer does not take over other units, delete old models, or use reference clips from a previous runtime. Verify recognition, tool results, readback, interruption and echo on each device before removing a rollback path.
 
 ## Managed CPU setup (recommended)

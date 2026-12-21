@@ -4,6 +4,8 @@ import { resolveMemoryMode } from '../memory/ledger-bridge.js';
 import logger from '../utils/logger.js';
 import { Diagnostics } from '../gateway/diagnostics.js';
 import { RealtimeSessions } from '../realtime/session.js';
+import { intelligenceRequest } from '../realtime/intelligence.js';
+import { testPlanner, evaluation } from './live-planner.js';
 import { liveReply } from './live-turn.js';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -211,6 +213,17 @@ export function companionRoutes(
         try {
             if (services && path === '/v2/diagnostics')
                 return services.diagnostics.handle(context.deviceId, method, body);
+            if (services && path === '/v2/realtime/intelligence') {
+                if (!context.deviceId) throw new GatewayError(401, 'Unauthorized');
+                return await intelligenceRequest(
+                    home,
+                    method,
+                    body,
+                    signal,
+                    testPlanner(home),
+                    evaluation
+                );
+            }
             if (services && path.startsWith('/v2/realtime/')) {
                 return await services.realtime.handle(method, path, body, context);
             }

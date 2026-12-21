@@ -10,6 +10,7 @@ import {
     type EngineReply,
     probeEngine
 } from './engine.js';
+import { intelligence } from './intelligence.js';
 import { liveSetup } from './management.js';
 import { liveSettings } from '../companion/preferences.js';
 
@@ -320,7 +321,11 @@ export class RealtimeSessions implements GatewayStream {
             if (signal.aborted) throw new EngineFailure('closed');
             const engineLane = new EngineLane(this.home);
             session.attach(engineLane);
-            await engineLane.start(liveSettings(this.home), session.signal);
+            const adaptive = intelligence(this.home).endpoint === 'adaptive';
+            await engineLane.start(
+                { ...liveSettings(this.home), ...(adaptive && { adaptive }) },
+                session.signal
+            );
             if (session.ending) throw new EngineFailure('closed');
             session.ready();
             return { id: session.id };

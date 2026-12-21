@@ -38,6 +38,14 @@ export type CoreStage =
     | 'retry'
     | 'recall'
     | 'direct'
+    | 'live_plan'
+    | 'live_capabilities'
+    | 'live_answer'
+    | 'live_escalate'
+    | 'live_clarify'
+    | 'live_blocked'
+    | 'live_invalid'
+    | 'live_unverified'
     | 'first_text';
 type Source = 'core' | 'gateway' | 'engine' | 'device';
 type EventName =

@@ -23,6 +23,7 @@ export class FakeEngine {
     });
     answer: unknown = { text: 'Synthetic reply', ms: 100 };
     route = 'chat';
+    proposals?: unknown[];
     private server = createServer((socket) => {
         this.clients.add(socket);
         let started = false;
@@ -32,6 +33,10 @@ export class FakeEngine {
             this.clients.delete(socket);
         });
         const lines = createInterface({ input: socket });
+        // The paired browser can stop while a delayed fixture frame is in flight.
+        lines.on('error', (error: NodeJS.ErrnoException) => {
+            if (error.code !== 'EPIPE' && error.code !== 'ECONNRESET') throw error;
+        });
         lines.on('line', (line) => {
             const data = JSON.parse(line);
             this.requests.push(data);
@@ -39,6 +44,18 @@ export class FakeEngine {
                 if (!socket.destroyed) socket.write(JSON.stringify(v) + '\n');
             };
             if (data.op === 'status') return send({ ready: true });
+            if (data.op === 'infer')
+                return send({
+                    ...(data.format === 'native'
+                        ? {
+                              text: '',
+                              calls: this.proposals ?? [{ name: this.route, args: {} }],
+                              ms: 12
+                          }
+                        : { calls: [], ...(this.answer as object) }),
+                    inputTokens: 64,
+                    outputTokens: 8
+                });
             if (data.op === 'route') return send({ route: this.route, ms: 13 });
             if (data.op === 'answer') return send(this.answer);
             if (data.op === 'start') {

@@ -63,7 +63,17 @@ Open **Settings → Voice & touch → Live voice**. [Install the local runtime](
 
 Final speech goes straight into the shared conversation. Nearby speech can trigger a read. Use a headset and a quiet location. TARS does not save microphone recordings. Playback and its echo tail suppress recognition. If a correction arrives too late, a read may already have started.
 
-Try “What’s on my calendar tomorrow?”, “How many workers are running?”, “List skills” or “What do you remember about skiing?” Mail headers require an exact sender address and an authorized mailbox. Expand the tool card in Talk or chat for its status and duration. A completed read can have partial results. Live cannot send, change or schedule anything. Use text for changes.
+Try “What’s on my calendar tomorrow?”, “How many workers are running?”, “List skills” or “What do you remember about skiing?” Mail headers require an exact sender address and an authorized mailbox. Ask “What can you do?” to hear what is available. A skill is an installed instruction set, not a grant to run it. Ask “And Friday?” after a completed calendar read. A date alone does not authorize a new source. Expand the tool card in Talk or chat for its status and duration. A completed read can have partial results. Live cannot send, change or schedule anything. Use text for changes.
+
+### Live intelligence
+
+Open **Live intelligence** in personal settings. Start with Balanced. Fast limits the reply and keeps reasoning local to Gemma. Thoughtful allows longer replies, more history and extra time for incomplete speech. A preset preserves your instructions, tool choices and a disabled Core. Saving applies to the next turn. Start a new Live session for endpoint changes. Restore a previous version to undo a change, including its previous tool choices.
+
+- **Instructions** guide spoken conversation, not authorization. Avoid secrets. The host retains up to ten prior settings versions. Typed messages, Classic and the Voice Studio speaker are separate.
+- **Speaking speed** changes playback. The pause in Live voice changes how long TARS waits for you. A shorter pause can lose corrections. Thinking and longer replies can increase time before playback.
+- **Context** is an upper bound. The host uses a short window of shared file-free turns. Summary uses excerpts from older messages. Hybrid keeps more recent messages intact. Neither changes durable memory.
+- **Automatic tool use** limits reads in Live only. Turning it off does not revoke account grants. The capabilities answer still explains Live without checking accounts. Use Accounts & tools for account access. The host checks a proposed read against the current request before using any tool.
+- **Test** asks the local planner to classify a fixed example with the selected settings. It does not run the tool or change the conversation. A planner mismatch does not imply the host would execute the proposal. Host safety checks run separately.
 
 Gemma handles short conversation. Core handles deeper questions without tools in Live. You can continue speaking while a reply is pending. Interrupting speech or stopping audio does not cancel work. Use the separate cancellation control. Check history after a disconnect rather than repeating a request. Start the microphone again yourself.
 

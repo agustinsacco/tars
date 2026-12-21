@@ -115,6 +115,34 @@ async function paired() {
 }
 
 describe('companion over a paired HTTP session', () => {
+    it('round-trips versioned intelligence over a paired connection without submitting a turn', async () => {
+        const { api, committed, runCompanion } = await paired();
+        const path = 'realtime/intelligence';
+        const { settings, revision } = await api(path);
+        expect(settings.preset).toBe('Balanced');
+        const change = {
+            action: 'save',
+            revision,
+            settings: {
+                ...settings,
+                preset: 'Custom',
+                automatic: false,
+                instructions: 'Synthetic style token.'
+            }
+        };
+        const saved = await api(path, change);
+        expect(saved.settings.automatic).toBe(false);
+        await api(path, change, 'POST', 409);
+        const restored = await api(path, {
+            action: 'restore',
+            target: revision,
+            revision: saved.revision
+        });
+        expect(restored.settings).toEqual(settings);
+        expect(JSON.stringify(await api('diagnostics'))).not.toContain('Synthetic style token.');
+        expect(committed).not.toHaveBeenCalled();
+        expect(runCompanion).not.toHaveBeenCalled();
+    });
     it('keeps automatic Live speech in history without attributing it to Dream', async () => {
         const { api, committed, turn, runCompanion } = await paired();
         const id = randomUUID(),

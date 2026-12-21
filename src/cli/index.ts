@@ -42,10 +42,27 @@ program.command('stop').description('Stop the assistant supervisor').action(stop
 program
     .command('voice [args...]')
     .description(
-        'Manage local speech: status, setup [--yes], start, stop, restart, test, studio, realtime'
+        'Manage local speech: status, setup [--yes], start, stop, restart, test, studio, realtime, intelligence'
     )
     .allowUnknownOption()
     .action(async (args: string[]) => {
+        if (args[0] === 'intelligence') {
+            const { intelligenceCli } = await import('../realtime/intelligence.js');
+            const { testPlanner, evaluation } = await import('../companion/live-planner.js');
+            const home = getTarsHome();
+            process.exitCode = await intelligenceCli(
+                home,
+                args.slice(1),
+                testPlanner(home),
+                evaluation
+            ).catch(() => {
+                console.error(
+                    'Could not manage Live intelligence. Check settings and service status.'
+                );
+                return 1;
+            });
+            return;
+        }
         if (args[0] === 'realtime') {
             const { liveCli } = await import('../realtime/management.js');
             process.exitCode = await liveCli(getTarsHome(), args.slice(1)).catch(() => {

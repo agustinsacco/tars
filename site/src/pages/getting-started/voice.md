@@ -118,6 +118,8 @@ different with other text or a different runtime.
 
 Open **Settings → Voice & touch → Live voice** to download and enable recognition and local replies. Live uses Nemotron for streaming recognition, Gemma for short replies and Core for deeper questions. Voice Studio controls the speaking voice. Set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
 
+In personal settings, open **Live intelligence** to compare Fast, Balanced and Thoughtful. Adjust the reply style, tool preferences and reasoning budget. Run a synthetic test before saving. Restore a previous version if needed. Speaking speed controls playback, not how long TARS waits for a pause. Ask “What tools can you use?” to check availability.
+
 Live saves finalized speech to the shared conversation and can run read-only tools automatically. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. Use text for changes. Stop audio ends listening and playback, not pending work.
 
 On a [supported host](https://github.com/agustinsacco/tars/tree/main/services/voice#live-voice), you can also install from the terminal:

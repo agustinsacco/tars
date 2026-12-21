@@ -189,4 +189,5 @@
         if (document.hidden) interrupt();
     });
     Object.defineProperty(window, '__TARS_MOBILE__', { value: true });
+    Object.defineProperty(window, '__TARS_EXTENDED_SPEED__', { value: true });
 })();

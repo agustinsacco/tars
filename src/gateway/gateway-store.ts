@@ -609,13 +609,14 @@ export class GatewayStore {
     }
     /**
      * Ephemeral context for the turn `id`: the latest completed shared turns admitted before it,
-     * up to {@link MAX_RECENT_MESSAGES} messages, oldest first. Turns with files, private, active,
+     * up to {@link MAX_RECENT_MESSAGES} messages (16 for extended Live history), oldest first. Turns with files, private, active,
      * failed or cancelled turns and imported messages are never included.
      */
     recentMessages(
         id: string,
-        liveOnly = false
-    ): Array<{ role: 'user' | 'assistant'; text: string }> {
+        liveOnly = false,
+        extended = false
+    ): Array<{ role: 'user' | 'assistant'; text: string; calendarRead?: boolean }> {
         return this.db
             .prepare(
                 `WITH earlier AS (
@@ -624,17 +625,28 @@ export class GatewayStore {
                       AND u.seq < (SELECT seq FROM messages WHERE id=?)
                     ORDER BY u.seq DESC LIMIT ?
                  )
-                 SELECT m.role, m.text FROM earlier e JOIN messages m
+                 SELECT m.role, m.text, CASE WHEN m.role='assistant' AND e.turn_id IN (SELECT turn_id FROM live_turns) THEN
+                    (SELECT tools FROM turn_tools WHERE turn_id=e.turn_id) END AS cards FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
                  WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
                  ORDER BY e.seq, m.role='assistant'`
             )
-            .all(`${id}.user`, Math.ceil(MAX_RECENT_MESSAGES / 2), liveOnly ? 1 : 0)
+            .all(`${id}.user`, extended ? 8 : Math.ceil(MAX_RECENT_MESSAGES / 2), liveOnly ? 1 : 0)
             .map((raw) => {
-                const { role, text } = RecentRow.parse(raw);
-                return { role, text: boundText(text, MAX_RECENT_MESSAGE_CHARS) };
+                const { role, text, cards } = RecentRow.extend({
+                    cards: z.string().nullable()
+                }).parse(raw);
+                const verified =
+                    extended &&
+                    cards &&
+                    readTools(cards)?.some((t) => t.name === 'calendar' && t.state === 'done');
+                return {
+                    role,
+                    text: boundText(text, MAX_RECENT_MESSAGE_CHARS),
+                    ...(verified && { calendarRead: true })
+                };
             })
-            .slice(-MAX_RECENT_MESSAGES);
+            .slice(extended ? -16 : -MAX_RECENT_MESSAGES);
     }
     /**
      * Startup recovery: work admitted by a previous process is marked failed, never re-run.

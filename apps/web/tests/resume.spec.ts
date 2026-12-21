@@ -135,3 +135,64 @@ test('Android resumes the saved surface, signals readiness and does not persist 
     expect(events).toContainEqual({ type: 'workspace', value: { draft: 'New draft', chat: true } });
     expect(JSON.stringify(events)).not.toContain('Native secret');
 });
+
+test('speaking speed preserves saved choices and both new limits across web reloads', async ({
+    page
+}) => {
+    await launch(page);
+    await page.addInitScript(() => {
+        if (!localStorage.getItem('tars.audio'))
+            localStorage.setItem('tars.audio', JSON.stringify({ speed: '1.15×' }));
+    });
+    await page.goto('/');
+    const speed = page.getByLabel('Speaking speed');
+    for (const value of ['1.15×', '0.75×', '1.5×']) {
+        if (value !== '1.15×') {
+            await speed.selectOption(value);
+            await page.reload();
+        }
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await page.getByText('Voice & touch').click();
+        await expect(speed).toHaveValue(value);
+    }
+});
+
+for (const extended of [false, true]) {
+    test(`Android ${extended ? 'persists extended speed' : 'keeps the last compatible speed'} without losing other preferences or draft`, async ({
+        page
+    }) => {
+        const writes = await launch(page, true);
+        if (extended)
+            await page.addInitScript(() =>
+                Object.assign(window, { __TARS_EXTENDED_SPEED__: true })
+            );
+        await page.goto('/');
+        await page.getByRole('button', { name: 'Settings', exact: true }).click();
+        await page.getByText('Voice & touch').click();
+        await page.getByRole('switch', { name: /Haptic cues/ }).click();
+        const speed = page.getByLabel('Speaking speed');
+        await speed.selectOption('0.9×');
+        await speed.selectOption('1.5×');
+        await expect(speed).toHaveValue('1.5×');
+        await expect(page.getByText(/This speed is temporary/)).toHaveCount(extended ? 0 : 1);
+        await page.getByRole('switch', { name: /Interrupt by speaking/ }).click();
+        const events = await page.evaluate(
+            () => (window as unknown as { events: { type: string }[] }).events
+        );
+        expect(events.filter(({ type }) => type === 'workspace').at(-1)).toEqual({
+            type: 'workspace',
+            value: {
+                chat: true,
+                draft: 'Saved on Android',
+                audio: {
+                    speed: extended ? '1.5×' : '0.9×',
+                    barge: false,
+                    haptic: false,
+                    sensitivity: 'Balanced'
+                }
+            }
+        });
+        expect(events.some(({ type }) => type === 'logout')).toBe(false);
+        expect(writes).toEqual([]);
+    });
+}

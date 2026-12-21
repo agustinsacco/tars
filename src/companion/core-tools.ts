@@ -63,13 +63,61 @@ const CALENDAR_INTENT =
     /\b(calendar|events?|scheduled?|appointments?|meetings?|agenda|upcoming|calls?|reminders?|calendario|reuniones|citas|eventos|tengo (?:alguna reunión|algo))\b/i;
 // A draft, quoted message or instruction not to read mail is not a grant. Match
 // the owner's complete request, not words or addresses found anywhere in it.
+const headerVocabulary = new Set(
+    (
+        '@ can could would you me i my the any recent new please just only from sender by to do have is there sent that them what see has for and in address it a of pull check read show list find count verify incoming subject subjects lines dates titles headers header messages message mail email emails e-mail e-mails emailed inbox ' +
+        'de del por para con un una el la los las al mi mis me le ese esa sus suyos dirección remitente enviados manda mandó llegaron correo correos mensajes mensaje mails mail encabezados asuntos asunto fechas y cuentan decís puedes quiero muestra muéstrame mostrame lee léeme leeme consulta revisa busca buscame cuenta tengo hay algún verifica escrito qué número recientes nuevos favor solo alcanza es'
+    ).split(' ')
+);
 function requestedSender(text: string): string | undefined {
-    const match =
-        /^(?:(?:can|could|would) you )?(?:please )?(?:show|read|check|find|list)(?: me)?(?: my)?(?: recent)? (?:e-?mails?|mail|messages?) from ([^\s]+@[^\s]+?)[?.!]?$/i.exec(
-            text.trim()
-        );
-    const parsed = address.safeParse(match?.[1]?.toLowerCase());
-    return parsed.success ? parsed.data : undefined;
+    const request = text
+        .trim()
+        .replace(/[?.!]$/u, '')
+        .trim();
+    // The address is a literal slot in a complete request, never synthesized
+    // from an earlier turn, display name, attachment or model output.
+    const addresses = request.match(/[^\s,;<>]+@[^\s,;<>]+/gu);
+    if (addresses?.length !== 1) return;
+    const parsed = address.safeParse(addresses[0].toLowerCase());
+    if (!parsed.success) return;
+    const template = request
+        .replace(addresses[0], '@')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[¿¡?,.!:]/gu, ' ')
+        .replace(/\s+/gu, ' ')
+        .trim();
+    // Only header vocabulary, an explicit read and a sender relation. Extra
+    // clauses, commands, another address or a pronoun alone are not a grant.
+    if (/\b(?:to|para) @/u.test(template) && !/^para @ .*de/u.test(template)) return;
+    // A statement containing the words “I read mail from” isn't a request.
+    if (
+        !/^(?:(?:please |just |only )?(?:can you|could you|would you|show|read|list|find|count|check|verify|what|any|pull|has|do i|is there|from @|for @|@|the sender|muestra|muéstrame|mostrame|lee|léeme|leeme|consulta|revisa|busca|buscame|cuenta|tengo|hay|algún|verifica|me ha|me decís|qué|de @|del remitente|para @|el remitente))(?= |$)/u.test(
+            template
+        )
+    )
+        return;
+    const words = template.split(' ');
+    if (words.length > 32 || words.some((w) => !headerVocabulary.has(w))) return;
+    if (
+        !/\b(?:e-?mails?|mail|messages?|headers?|subjects?|emailed|correos?|mensajes?|asuntos?|encabezados|mails?|escrito)\b/u.test(
+            template
+        )
+    )
+        return;
+    if (
+        !/\b(?:from|sender|by|de|del|remitente|manda|escrito)\s+@|^@ (?:is the sender|sent me mail|me mandó)|^has @ emailed me|^for @ .*from|^para @ .*de/u.test(
+            template
+        )
+    )
+        return;
+    if (
+        !/\b(?:show|read|list|find|count|check|verify|what|any|pull|has|have|see|muestra|muéstrame|mostrame|lee|léeme|leeme|consulta|revisa|busca|buscame|cuenta|tengo|hay|algún|verifica|escrito|decís|qué)(?= |$)/u.test(
+            template
+        )
+    )
+        return;
+    return parsed.data;
 }
 
 /** Ground explicit lookup requests even when a small model would skip the read.
@@ -135,7 +183,9 @@ export function coreTools(
     signal: AbortSignal,
     live?: LiveTurn,
     text?: string,
-    listWorkers?: () => Promise<unknown>
+    listWorkers?: () => Promise<unknown>,
+    // Only the host may supply this bounded, independently validated Live day.
+    liveDay?: number
 ): AgentTool[] {
     const request = text ?? '';
     /**
@@ -207,8 +257,23 @@ export function coreTools(
         execute: (_id, params: Static<typeof CalendarParams>, callSignal) =>
             guarded('calendar', 'Calendar is unavailable.', callSignal, async (active) => {
                 const now = Date.now();
-                const from = new Date(now).toISOString();
-                const to = new Date(now + params.days * DAY).toISOString();
+                const scoped =
+                    liveDay !== undefined &&
+                    Number.isInteger(liveDay) &&
+                    liveDay >= 0 &&
+                    liveDay <= 7;
+                const start = new Date(now),
+                    end = new Date(now);
+                if (scoped) {
+                    if (liveDay) start.setHours(0, 0, 0, 0);
+                    start.setDate(start.getDate() + liveDay);
+                    end.setDate(end.getDate() + liveDay + 1);
+                    end.setHours(0, 0, 0, 0);
+                }
+                const from = start.toISOString();
+                const to = scoped
+                    ? end.toISOString()
+                    : new Date(now + params.days * DAY).toISOString();
                 const { tasks } = (await handleAttention(
                     home,
                     'GET',
@@ -239,7 +304,7 @@ export function coreTools(
                     remindersTruncated: due.length > MAX_REMINDERS
                 };
                 let summary: ToolActivitySummary = 'Reminders only';
-                if (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request)) {
+                if (scoped || (CALENDAR_INTENT.test(request) && !DECLINED_READ.test(request))) {
                     const data = await listConnectorCalendar(home, { from, to }, active);
                     active.throwIfAborted();
                     const sources = data.sources.filter(

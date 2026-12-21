@@ -67,7 +67,7 @@ internal class SessionStore(context: Context) {
         value.optJSONObject("audio")?.let { audio ->
             val speed = audio.optString("speed")
             val sensitivity = audio.optString("sensitivity", "Balanced")
-            if (speed in listOf("0.9×", "1.0×", "1.15×") &&
+            if (speed in listOf("0.75×", "0.9×", "1.0×", "1.15×", "1.25×", "1.5×") &&
                 sensitivity in listOf("Gentle", "Balanced", "Quick")) {
                 data.put("audio", JSONObject().put("speed", speed).put("sensitivity", sensitivity)
                     .put("haptic", audio.optBoolean("haptic", true)).put("barge", audio.optBoolean("barge", true)))

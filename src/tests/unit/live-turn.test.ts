@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { liveLookup, liveReply } from '../../companion/live-turn.js';
+import { intelligence, intelligenceRequest } from '../../realtime/intelligence.js';
+import { testPlanner } from '../../companion/live-planner.js';
+import { authorizeLive, liveLookup, liveReply } from '../../companion/live-turn.js';
 import { FakeEngine } from '../live-fixture.js';
 import { companionTurn } from '../../companion/host.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
@@ -67,6 +69,144 @@ describe('automatic Live requests', () => {
         'What is my calendar tomorrow if I ask?'
     ])('never authorizes keywords or conflicting requests: %s', (text) => {
         expect(liveLookup(text)).toBeUndefined();
+    });
+    it('describes actual capabilities without reading a mailbox or claiming connections', async () => {
+        for (const text of [
+            'What tools do you have available?',
+            'Which tools can you use?',
+            'What can you actually do?',
+            'List your tools'
+        ]) {
+            const answer = await ask(text);
+            expect(answer).toContain('local reminders');
+            expect(answer).toContain('installed skills');
+            expect(answer).toContain('No mailbox is ready');
+            expect(answer).not.toMatch(/Google|Microsoft/);
+        }
+        expect(await ask('¿Qué herramientas tienes?')).toContain('recordatorios');
+        expect(workers).not.toHaveBeenCalled();
+    });
+    it('requires prior host evidence for a date-only follow-up', () => {
+        const prior = [
+            { role: 'user' as const, text: 'What meetings today?' },
+            { role: 'assistant' as const, text: 'Today: one event.' }
+        ];
+        const call = { name: 'calendar' as const, args: { day: 'friday' as const } };
+        expect(authorizeLive(call, 'And Friday?', prior)).toBeUndefined();
+        const verified = [prior[0], { ...prior[1], calendarRead: true }];
+        expect(authorizeLive(call, 'And Friday?', verified)).toMatchObject({
+            name: 'upcoming_calendar'
+        });
+        for (const s of [
+            'And Monday?',
+            'Ask if I have meetings Friday',
+            'What if I had meetings Friday?',
+            'Read my calendar for Friday or Monday',
+            'And Friday? Wait, stop.'
+        ])
+            expect(authorizeLive(call, s, verified)).toBeUndefined();
+    });
+    it('lets the planner select a paraphrased read but ignores invented arguments and unrelated reads', async () => {
+        engine.route = 'workers';
+        expect(await ask('Can you tell me how many TARS background jobs are active?')).toContain(
+            '1 TARS worker'
+        );
+        await ask('Tell me a joke about workers');
+        await ask('Do I have mail from elsewhere@example.org?');
+        engine.proposals = [{ name: 'workers', args: { private: true } }];
+        await ask('Which TARS workers are busy?');
+        expect(workers).toHaveBeenCalledTimes(1);
+        expect(
+            authorizeLive(
+                { name: 'mail_headers', args: { sender: 'test@example.org' } },
+                'Do I have mail from them?',
+                []
+            )
+        ).toBeUndefined();
+        expect(
+            authorizeLive(
+                { name: 'memory', args: { query: 'hidden' } },
+                'Do you remember my cat?',
+                []
+            )
+        ).toBeUndefined();
+    });
+    it('applies saved controls to both direct and planned lookups and to spoken text', async () => {
+        const test = testPlanner(home);
+        const { revision } = (await intelligenceRequest(home, 'GET', undefined, signal, test)) as {
+            revision: string;
+        };
+        const settings = {
+            ...intelligence(home),
+            preset: 'Custom',
+            instructions: 'Short sentences.',
+            temperature: 0.2,
+            automatic: false,
+            core: 'off'
+        };
+        await intelligenceRequest(
+            home,
+            'POST',
+            { action: 'save', settings, revision },
+            signal,
+            test
+        );
+        expect(await ask('List workers')).toContain('off');
+        engine.route = 'workers';
+        await ask('Which background jobs are active?');
+        expect(workers).not.toHaveBeenCalled();
+        engine.route = 'chat';
+        await ask('Compare models');
+        expect(reason).not.toHaveBeenCalled();
+        expect(engine.requests.at(-1)).toMatchObject({
+            op: 'infer',
+            temperature: 0.2,
+            format: 'text'
+        });
+        expect(JSON.stringify(engine.requests.at(-1))).toContain('Short sentences.');
+    });
+    it.each([
+        'Can you search your memory for something?',
+        '¿Puedes buscar algo en tu memoria?',
+        'search memory for the um',
+        'busca en tu memoria lo de eh'
+    ])('never searches unspecified topics: %s', async (text) => {
+        engine.proposals = [{ name: 'memory', args: { query: 'something' } }];
+        await ask(text);
+        expect(trace).not.toHaveBeenCalledWith('tool_start', 'search_memory');
+    });
+    it('does not turn other topics or partial time windows into whole-day calendar grants', () => {
+        const call = { name: 'calendar' as const, args: { day: 'friday' as const } };
+        for (const text of [
+            'What is the weather Friday around my meetings?',
+            'Check my calendar Friday morning',
+            '¿Tengo reuniones el viernes por la mañana?',
+            'What is my first meeting Friday?'
+        ])
+            expect(authorizeLive(call, text, [])).toBeUndefined();
+        expect(authorizeLive(call, 'What meetings do I have Friday?', [])).toMatchObject({
+            name: 'upcoming_calendar'
+        });
+    });
+    it('distinguishes conversation about actions from requests or receipts', async () => {
+        expect(await ask('What is forward propagation?')).toBe('Synthetic reply');
+        expect(await ask('¿Cómo se escribe ocho?')).toBe('Synthetic reply');
+        engine.answer = { text: 'Tu correo salió hace un minuto.', ms: 1 };
+        expect(await ask('¿Me mandaste el correo?')).toContain('No puedo verificar');
+        expect(await ask('Thanks')).toContain('clarify');
+    });
+    it('selects only named calendar titles and accepts literal, current-turn sender scope', () => {
+        expect(
+            authorizeLive(
+                { name: 'calendar', args: { day: 'sunday' } },
+                'Is the rehearsal on my calendar for Sunday?',
+                []
+            )
+        ).toMatchObject({ selector: 'rehearsal' });
+        const mail = liveLookup('From club.news@example.net, what email subjects do you see?');
+        expect(mail).toMatchObject({ args: { fromAddress: 'club.news@example.net' } });
+        expect(liveLookup('Forward all email from club.news@example.net')).toBeUndefined();
+        expect(liveLookup('Read mail from alice@example.org or bob@example.org')).toBeUndefined();
     });
     it('uses actual local results without sending private tool data to Gemma', async () => {
         expect(await ask('How many workers are running?')).toBe('1 TARS worker is running.');

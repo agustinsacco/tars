@@ -23,6 +23,8 @@ task diagnostics.
 
 ## Voice diagnostics
 
+Use `tars voice intelligence status` to inspect the active revision without printing instructions. Run `tars voice intelligence test capabilities` for a synthetic planner check without a real read. Other scenarios: calendar, followup, correction, refusal and chat. With owner approval, use `tars voice intelligence preset Balanced`, `config <revision>` (full settings JSON on stdin), or `restore <target>` to restore a saved version including tool settings. Never print private instructions.
+
 Use `tars voice realtime status` for Live recognition and reasoning, `tars voice status` for recognition and fallback speech, and `tars voice studio status` for verified reply synthesis. A working engine probe is not a mobile microphone test. Check `tars companion logs --limit 150` for capture, stream readiness, engine frames, network timing and disconnects before restarting anything. Never log audio, session tickets or message content. Check that no one is using live voice first. Only use `tars voice realtime restart` on a TARS-managed unit. Install downloads verified assets and enables the service. Require informed consent first. Do not change the Core allocation, signing settings or host reserves as a voice troubleshooting shortcut.
 
 ## Secrets

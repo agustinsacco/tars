@@ -11,7 +11,14 @@ export interface Workspace {
 declare global {
     interface Window {
         __TARS_WORKSPACE__?: Workspace;
+        __TARS_EXTENDED_SPEED__?: boolean;
     }
+}
+
+const legacySpeeds = ['0.9×', '1.0×', '1.15×'];
+export const speakingSpeeds = ['0.75×', ...legacySpeeds, '1.25×', '1.5×'];
+export function temporarySpeed(speed: string) {
+    return mobile && !window.__TARS_EXTENDED_SPEED__ && !legacySpeeds.includes(speed);
 }
 
 function key(deviceId: string) {
@@ -50,6 +57,14 @@ export function writeWorkspace(data: Workspace, deviceId?: string, trusted = fal
     try {
         const value = { ...data, draft: data.draft.slice(0, 32000) };
         if (mobile) {
+            // Older Android versions drop all audio preferences for an unknown speed.
+            if (value.audio && temporarySpeed(value.audio.speed)) {
+                const saved = window.__TARS_WORKSPACE__?.audio?.speed ?? '1.0×';
+                value.audio = {
+                    ...value.audio,
+                    speed: legacySpeeds.includes(saved) ? saved : '1.0×'
+                };
+            }
             window.__TARS_WORKSPACE__ = value;
             window.ReactNativeWebView?.postMessage(JSON.stringify({ type: 'workspace', value }));
         } else if (deviceId) {

@@ -86,11 +86,14 @@ export interface LiveTurn {
      */
     tool?: (name: string) => ToolActivityFinish;
     /**
-     * Up to six earlier completed shared messages, oldest first, bounded in length. Never
+     * Six (extended: sixteen) earlier completed shared messages, oldest first, bounded in length. Never
      * includes file, private or unfinished turns. Ephemeral context: do not log or persist it.
      * Absent on private and attachment turns.
      */
-    recent?: (liveOnly?: boolean) => Array<{ role: 'user' | 'assistant'; text: string }>;
+    recent?: (
+        liveOnly?: boolean,
+        extended?: boolean
+    ) => Array<{ role: 'user' | 'assistant'; text: string; calendarRead?: boolean }>;
 }
 
 /**
