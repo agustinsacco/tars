@@ -38,10 +38,11 @@ interface Intelligence {
     maxTokens: number;
     tools: (typeof tools)[number][0][];
     automatic: boolean;
-    core: 'off' | 'adaptive' | 'frequent';
+    core: 'off' | 'adaptive' | 'frequent' | 'first';
     endpoint: 'fixed' | 'adaptive';
 }
 export interface IntelligenceView {
+    coreFirst?: boolean;
     revision: string;
     settings: Intelligence;
     presets: Record<Preset, Intelligence>;
@@ -197,16 +198,6 @@ function Tuning({
                     <small>
                         Fixed uses your Live voice pause. Adaptive allows extra time for unfinished
                         phrases and corrections.
-                    </small>
-                    <Choice
-                        label="Ask Core for help"
-                        value={s.core}
-                        options={{ off: 'Off', adaptive: 'Adaptive', frequent: 'Frequent' }}
-                        change={(core) => edit({ core })}
-                    />
-                    <small>
-                        Core can handle harder questions, but may take longer and use your
-                        configured provider. Off keeps these replies in Live.
                     </small>
                 </div>
             </details>
@@ -430,6 +421,37 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                     Fast favors short replies. Thoughtful allows more time. Presets keep your
                     instructions and tool choices, and leave Core off if disabled.
                 </small>
+                <label className="field">
+                    Voice routing
+                    <select
+                        aria-label="Ask Core for help"
+                        value={core}
+                        onChange={(e) =>
+                            reset({
+                                ...settings,
+                                preset: 'Custom',
+                                core: e.target.value as Intelligence['core']
+                            })
+                        }
+                    >
+                        <option value="off">Instant · Gemma only</option>
+                        <option value="adaptive">Adaptive · Ask Core when needed</option>
+                        {view.coreFirst && (
+                            <option value="first">Core first · Prefer deeper answers</option>
+                        )}
+                        {(!view.coreFirst || core === 'frequent') && (
+                            <option value="frequent">Frequent · Longer questions</option>
+                        )}
+                    </select>
+                    <small>
+                        {core === 'first'
+                            ? 'Send eligible general questions to Core. Voice tools and personal reads stay scoped.'
+                            : core === 'off'
+                              ? 'No voice delegation to Core. Approved reads still work.'
+                              : 'Core can help with harder questions. This may take longer.'}{' '}
+                        Typed chat still uses Core.
+                    </small>
+                </label>
                 <label className="field">
                     <span className="between">
                         Live instructions <span className="mono">{instructions.length}/800</span>

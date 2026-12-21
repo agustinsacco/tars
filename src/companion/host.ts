@@ -42,7 +42,8 @@ import { finishOAuthReturn, handleAccountManagement } from '../connectors/manage
 import { coreTools, initialCoreRead } from './core-tools.js';
 import { ownerAction } from './owner-actions.js';
 import { directReminder } from './reminders.js';
-import { listener, profile, updateProfile, conversationStyle } from './preferences.js';
+import { traitCommand, reviewStyle } from './personality.js';
+import { listener, personality, profile, updateProfile, conversationStyle } from './preferences.js';
 
 interface HostOptions {
     home: string;
@@ -108,7 +109,9 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
             );
         live?.trace?.('direct');
         // Automatic microphone turns never reach action parsers, even when the model is offline.
-        if (voice?.live)
+        if (voice?.live) {
+            const proposed = traitCommand(text);
+            if (proposed) return reviewStyle(proposed);
             return liveReply(home, text, signal, live, listWorkers, (history, purpose) =>
                 supervisor.runCompanion(
                     // Use an ephemeral inference session: the Pi prefix may contain
@@ -128,6 +131,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
                     []
                 )
             );
+        }
         const action = await ownerAction(home, model, text, signal, effect);
         if (action) return action;
         const reminder = await directReminder(
@@ -248,6 +252,7 @@ export function companionRoutes(
                 ];
                 return {
                     ...settings,
+                    personality: personality(settings),
                     quiet: getAttentionQuietHours(home).enabled,
                     model,
                     models: [model],

@@ -34,6 +34,7 @@ export interface TrustedSession {
 }
 export type WebSession = Session | TrustedSession;
 export interface Settings {
+    personality?: import('../../../src/companion/personality').Personality;
     recognition?: 'auto' | 'en' | 'es';
     name: string;
     tone: string;

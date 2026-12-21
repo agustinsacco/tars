@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { VoiceStyleReview } from './Personality';
 import { preview, ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
@@ -468,6 +469,12 @@ export function RealtimeTalk({
                     <div dir="auto" className="live-question">
                         {request.text}
                     </div>
+                    {active &&
+                        latest?.request.id === request.id &&
+                        !request.cancel &&
+                        turn.data?.state === 'done' && (
+                            <VoiceStyleReview text={request.text} reply={turn.data.text} />
+                        )}
                     <ToolActivity tools={turn.data?.tools} />
                     <div
                         role="status"

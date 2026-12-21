@@ -9,6 +9,7 @@ import {
     type Device,
     type Settings
 } from './api';
+import { PersonalityControls } from './Personality';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
 import { useRealtimeStatus } from './RealtimeLab';
@@ -268,6 +269,7 @@ export function Preferences({
         save = useWrite('settings', close);
     const [name, setName] = useState(settings.name),
         [tone, setTone] = useState(settings.tone),
+        [personality, setPersonality] = useState(settings.personality),
         [detail, setDetail] = useState(settings.detail),
         [quiet, setQuiet] = useState(settings.quiet);
     if (section === 'models')
@@ -288,7 +290,18 @@ export function Preferences({
         );
     if (section === 'accounts') return <AccountManager />;
     const validName = name.trim().length <= 48 && /^[\p{L}\p{M}\p{N} .’'-]+$/u.test(name.trim());
-    const patch = section === 'persona' ? { name: name.trim(), tone, detail } : { quiet };
+    const patch =
+        section === 'persona'
+            ? {
+                  name: name.trim(),
+                  ...(personality
+                      ? {
+                            personality,
+                            tone: !personality.humor ? 'Off' : tone === 'Off' ? 'Dry' : tone
+                        }
+                      : { tone, detail })
+              }
+            : { quiet };
     return (
         <form
             className="stack"
@@ -314,19 +327,35 @@ export function Preferences({
                             </small>
                         )}
                     </label>
-                    <Select
-                        label="Humor"
-                        options={['Off', 'Dry', 'Playful']}
-                        value={tone}
-                        onChange={setTone}
-                    />
-                    <Select
-                        label="Answer length"
-                        options={['Short', 'Balanced', 'Detailed']}
-                        value={detail}
-                        onChange={setDetail}
-                    />
-                    <p>Style changes don’t change permissions.</p>
+                    {personality ? (
+                        <>
+                            <PersonalityControls values={personality} change={setPersonality} />
+                            {!!personality.humor && (
+                                <Select
+                                    label="Humor style"
+                                    options={['Dry', 'Playful']}
+                                    value={tone === 'Off' ? 'Dry' : tone}
+                                    onChange={setTone}
+                                />
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <Select
+                                label="Humor"
+                                options={['Off', 'Dry', 'Playful']}
+                                value={tone}
+                                onChange={setTone}
+                            />
+                            <Select
+                                label="Answer length"
+                                options={['Short', 'Balanced', 'Detailed']}
+                                value={detail}
+                                onChange={setDetail}
+                            />
+                            <p>Style changes don’t change permissions.</p>
+                        </>
+                    )}
                 </>
             ) : (
                 <>
