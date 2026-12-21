@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.61.0](https://github.com/agustinsacco/tars/compare/v1.60.0...v1.61.0) (2026-12-21)
+
+
+### Features
+
+* give Live a grounded bilingual planner and versioned intelligence controls ([#219](https://github.com/agustinsacco/tars/issues/219)) ([220874e](https://github.com/agustinsacco/tars/commit/220874ebfbcb3ffdb2ae9143c2786cbe420b9f30))
+
 ## [1.60.0](https://github.com/agustinsacco/tars/compare/v1.59.0...v1.60.0) (2026-12-21)
 
 
