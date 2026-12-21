@@ -46,10 +46,10 @@ const evaluation: Evaluation = {
 const balanced: Intelligence = {
     preset: 'Balanced',
     instructions: '',
-    temperature: 0.6,
+    temperature: 0.4,
     toolTemperature: 0,
-    topP: 0.95,
-    topK: 64,
+    topP: 0.9,
+    topK: 40,
     thinking: 'off',
     context: 4096,
     history: 'recent',

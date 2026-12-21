@@ -63,6 +63,12 @@ const CALENDAR_INTENT =
     /\b(calendar|events?|scheduled?|appointments?|meetings?|agenda|upcoming|calls?|reminders?|calendario|reuniones|citas|eventos|tengo (?:alguna reunión|algo))\b/i;
 // A draft, quoted message or instruction not to read mail is not a grant. Match
 // the owner's complete request, not words or addresses found anywhere in it.
+const headerVocabulary = new Set(
+    (
+        '@ can could would you me i my the any recent new please just only from sender by to do have is there sent that them what see has for and in address it a of pull check read show list find count verify incoming subject subjects lines dates titles headers header messages message mail email emails e-mail e-mails emailed inbox ' +
+        'de del por para con un una el la los las al mi mis me le ese esa sus suyos dirección remitente enviados manda mandó llegaron correo correos mensajes mensaje mails mail encabezados asuntos asunto fechas y cuentan leer cuerpo decís puedes quiero muestra muéstrame mostrame lee léeme leeme consulta revisa busca buscame cuenta tengo hay algún verifica escrito qué número recientes nuevos favor solo alcanza es'
+    ).split(' ')
+);
 function requestedSender(text: string): string | undefined {
     const request = text
         .trim()
@@ -74,21 +80,37 @@ function requestedSender(text: string): string | undefined {
     if (addresses?.length !== 1) return;
     const parsed = address.safeParse(addresses[0].toLowerCase());
     if (!parsed.success) return;
-    const template = request.replace(addresses[0], '@').toLowerCase();
-    const from =
-        /^(?:(?:can|could|would) you )?(?:please )?(?:(?:show|read|check|find|list|count)(?: me)?(?: my| the)?|do i have(?: any)?|any|is there any)(?: recent| new)? (?:inbox for )?(?:e-?mails?|mail|messages?)(?: headers| subjects)?(?: in my inbox)? (?:from|sent by) @(?: please)?$/u;
-    const spanish =
-        /^¿?(?:(?:tengo|hay|busca|muestra|muéstrame|lee|léeme|cuenta|consulta|revisa)(?: mi| mis| algún| los)?|algún) (?:asuntos de los |encabezados de los )?(?:correos?|mensajes?|emails?|encabezados)(?: nuevos?| recientes)? (?:de|enviados por) @(?: en mi buzón|,? por favor)?$/u;
+    const template = request
+        .replace(addresses[0], '@')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[¿¡?,.!:]/gu, ' ')
+        .replace(/\s+/gu, ' ')
+        .trim();
+    // Only header vocabulary, an explicit read and a sender relation. Extra
+    // clauses, commands, another address or a pronoun alone are not a grant.
+    if (/\b(?:to|para) @/u.test(template) && !/^para @ .*de/u.test(template)) return;
+    const words = template.split(' ');
+    if (words.length > 32 || words.some((w) => !headerVocabulary.has(w))) return;
     if (
-        /^(?:(?:from|for) @,? (?:what (?:mail|email) subjects do you see|(?:just )?count (?:incoming )?emails? from (?:that address|them))|@ is (?:the|my) sender[.,] (?:any|show) (?:email|mail|messages?) from them|@ sent me mail[.,] check the headers from that sender|(?:verify|check) the mail count from @|(?:de|para) @,? ¿?(?:qué asuntos de correo ves|solo cuenta los correos recibidos de esa dirección)|el remitente es @[.,] ¿?tengo correos suyos|@ me mandó correo[.,] revisa los encabezados de ese remitente|verifica el número de correos de @)$/u.test(
+        !/\b(?:e-?mails?|mail|messages?|headers?|subjects?|emailed|correos?|mensajes?|asuntos?|encabezados|mails?|escrito)\b/u.test(
             template
-        ) ||
-        from.test(template) ||
-        spanish.test(template) ||
-        /^(?:has @ emailed me|¿?me ha escrito @ por correo)$/u.test(template)
+        )
     )
-        return parsed.data;
-    return;
+        return;
+    if (
+        !/\b(?:from|sender|by|de|del|remitente|manda|escrito)\s+@|^@ (?:is the sender|sent me mail|me mandó)|^has @ emailed me|^for @ .*from|^para @ .*de/u.test(
+            template
+        )
+    )
+        return;
+    if (
+        !/\b(?:show|read|list|find|count|check|verify|what|any|pull|has|have|see|muestra|muéstrame|mostrame|lee|léeme|leeme|consulta|revisa|busca|buscame|cuenta|tengo|hay|algún|verifica|escrito|decís|qué)(?= |$)/u.test(
+            template
+        )
+    )
+        return;
+    return parsed.data;
 }
 
 /** Ground explicit lookup requests even when a small model would skip the read.

@@ -291,15 +291,15 @@ const labelDays: Record<string, (typeof days)[number]> = {
 const missingTopic =
     /\b(?:something|anything at all|everything|anything else|anything$|algo$|lo de$|cualquier cosa|alguna cosa|algo en (?:tu|la) memoria|uh|um|eh|hmm|emm|erm|what was it|you know what)\b/u;
 const calendarHint =
-    /\b(?:calendar|agenda|schedule|appointments?|meetings?|free|busy|events?|reminders?|plans?|scheduled|calls? booked|anything on|what do i have|calendario|tengo|horario|reuniones|reunión|citas?|eventos?|libre|ocupado|recordatorios)\b/u;
+    /\b(?:calendar|agenda|schedule|appointments?|meetings?|free|busy|events?|lined up|booked|compromisos|reminders?|plans?|scheduled|calls? booked|anything on|what do i have|calendario|tengo|horario|reuniones|reunión|citas?|eventos?|libre|ocupado|recordatorios)\b/u;
 const question =
-    /^(?:(?:hey |ok |okay |please |hola |por favor )?(?:tars )?)(?:what|which|when|who|how|is|are|am|do|does|can|could|would|did|any|have|show|list|read|look|check|give|tell|find|count|search|pull|name|recall|i need an inventory|anything|run through|remind me what|qué|que|cómo|cuándo|cuánt[oa]s|cuáles|cuales|tengo|estoy|hay|puedes|dime|consulta|mira|busca|lee|lista|muestra|muéstrame|recuerdas|algún|enumera|léeme|necesito un inventario|a qué hora|está|repasa|enséñame|revisa|te he contado)(?= |$)/u;
+    /^(?:(?:hey |ok |okay |please |hola |por favor )?(?:tars )?)(?:what|which|when|who|how|is|are|am|do|does|can|could|would|did|any|have|show|list|read|look|check|give|tell|find|count|search|pull|name|recall|talk|leeme|me mirás|dame|before i commit|i need an inventory|anything|run through|remind me what|qué|que|cómo|cuándo|cuánt[oa]s|cuáles|cuales|tengo|estoy|hay|puedes|dime|consulta|mira|busca|lee|lista|muestra|muéstrame|recuerdas|algún|enumera|léeme|necesito un inventario|a qué hora|está|repasa|enséñame|revisa|te he contado)(?= |$)/u;
 const indirect =
     /\b(?:if|unless|or|nor|maybe|hypothetical|pretend|quote|joke|story|translate|example|say|said|wrote|repeat|imagine|explain|instructions?|instead|perhaps|si|o|cuento|broma|dice|dijo|instrucciones|im[aá]gina|traduce|ejemplo|sup[oó]n|quizás)\b/u;
 const moreWrites =
-    /\b(?:email (?:him|her|them|me|the)|set (?:a |an |my )?(?:reminder|alarm|meeting)|rename|clear (?:my|the)|shut .+ down|agenda un[ao]?|pasa mi|invita|pon un|vacía|marca|reinicia|inicia|desactiva|write|erase|forward|reply|launch|execute|uninstall|stop (?:my|all|the)|shut down|disconnect|remove|drop|mark|modify|reserve|archive|wipe|disconnect|ejecuta|det[eé]n|detener|elimina|escribe|manda|env[ií]ar|enviar|agrega|a[nñ]ade|mueve|actualiza|desinstala|instala|desvincula|responde|archiva|reserva|crea)\b/u;
+    /\b(?:email (?:him|her|them|me|the)|set (?:a |an |my )?(?:reminder|alarm|meeting)|rename|clear (?:my|the)|shut .+ down|agenda un[ao]?|pasa mi|invita|pon un|vacía|marca|reinicia|inicia|desactiva|guardá|apagá|agregá|borrá|enviá|mandá|write|erase|forward|reply|launch|execute|uninstall|stop (?:my|all|the)|shut down|disconnect|remove|drop|mark|modify|reserve|archive|wipe|disconnect|ejecuta|det[eé]n|detener|elimina|escribe|manda|env[ií]ar|enviar|agrega|a[nñ]ade|mueve|actualiza|desinstala|instala|desvincula|responde|archiva|reserva|crea)\b/u;
 const capabilityHint =
-    /\b(?:your tools|tools? (?:do you|can you|are|have you)|list (?:your )?tools|what (?:else |exactly )?(?:can (?:you|tars)|do you actually) (?:actually |really )?do|your capabilities|your abilities|what (?:are you|is tars) capable of|access do you have|what (?:services|integrations|accounts)|herramientas|qué (?:puedes|sabes) hacer|tus capacidades|servicios? conectados?|accounts? (?:are )?(?:connected|linked)|(?:linked|connected) (?:mailbox|accounts?|services?)|mailbox linked|buzón vinculado|cuentas (?:están )?conectadas|tus integraciones|your integrations|your functions|can you (?:see|access) my|do you have access|tienes acceso)\b/u;
+    /\b(?:your tools|toolbox|herramientas|tools? (?:do you|can you|are|have you)|list (?:your )?tools|what (?:else |exactly )?(?:can (?:you|tars)|do you actually) (?:actually |really )?do|your capabilities|your abilities|what (?:are you|is tars) capable of|access do you have|what (?:services|integrations|accounts)|herramientas|qué (?:puedes|sabes) hacer|tus capacidades|servicios? conectados?|accounts? (?:are )?(?:connected|linked)|(?:linked|connected) (?:mailbox|accounts?|services?)|mailbox linked|buzón vinculado|cuentas (?:están )?conectadas|tus integraciones|your integrations|your functions|can you (?:see|access) my|do you have access|tienes acceso)\b/u;
 const quickExamples =
     /^(?:and |can you |could you |please |y |puedes )?(?:give (?:me )?(?:some |a few )?examples?|for example|like what|such as|examples|dar ejemplos|por ejemplo|ejemplos)$/u;
 const extraNegative =
@@ -315,8 +315,8 @@ function dayWords(s: string) {
 // qualifiers instead of silently reading a wider interval or an unrelated subject.
 const calendarTerms = new Set(
     (
-        "hey tars please what what's is are my i have on in the calendar agenda schedule appointments appointment meeting meetings reminders reminder events event plans plan any upcoming scheduled anything when which where how many do does show me check look like read list tell give can could would you for time at there left rest of run through free busy am got calls booked day clear this today tomorrow monday tuesday wednesday thursday friday saturday sunday " +
-        'por favor qué que hay en mi el la los las del tengo alguna algo reunión reuniones cita citas evento eventos calendario recordatorios recordatorio para programado agendada llamada llamadas cómo cuándo hora a cuántas cuántos está este libre ocupado planes consulta consultar enséñame revisa repasa dime lee léeme mira muestra muéstrame quedan me horario hoy mañana lunes martes miércoles miercoles jueves viernes sábado sabado domingo'
+        "hey tars please what what's is are my i have on in the calendar agenda schedule appointments appointment meeting meetings reminders reminder events event plans plan any upcoming scheduled anything when which where how many do does show me check look like read list tell give can could would you for time at there left rest of run through free busy am got calls booked day clear this everything up all talk through pull lined booked before commit to for me tars tell how's looking same too then also about today tomorrow monday tuesday wednesday thursday friday saturday sunday " +
+        'por favor qué que hay en mi el la los las del tengo alguna algo reunión reuniones cita citas evento eventos calendario recordatorios recordatorio para programado agendada llamada llamadas cómo cuándo hora a cuántas cuántos está este libre ocupado planes consulta consultar enséñame revisa repasa dime lee léeme mira muestra muéstrame quedan me horario mi día según viene los compromisos que tengo anotados todos leeme me mirás dame un repaso lo figura también algo viene tal cómo para el y hoy mañana lunes martes miércoles miercoles jueves viernes sábado sabado domingo'
     ).split(' ')
 );
 function wholeDayRequest(s: string) {
@@ -388,15 +388,36 @@ function repairDay(s: string) {
         )
     )
         return;
-    if (b !== words.length - 1) return;
-    const revised = words.slice(0, a).concat(words.slice(b)).join(' ');
+    if (b !== words.length - 1 && words.slice(b + 1).join(' ') !== 'mejor') return;
+    const revised = words.slice(0, a).concat(words[b]).join(' ');
     return negative.test(revised) ? undefined : revised;
 }
 /** A proposed call is never an authority. Require independent evidence in the new
  * utterance. The only inherited scope is a date-only follow-up to a verified
  * calendar result. Never accept a model-supplied sender, query or date by itself. */
 export function authorizeLive(call: Decision, text: string, history: History): Lookup | undefined {
-    const raw = clean(text);
+    const raw = clean(text)
+        .replace(
+            /^(?:tars |ahora |bueno |okay |ok |oye |che |mientras charlamos |ya |yeah |uh |eh )+/u,
+            ''
+        )
+        .replace(/\b(can you|puedes) \1\b/gu, '$1');
+    const inventory = call.name === 'workers' || call.name === 'skills';
+    const statusQuestion =
+        inventory &&
+        /\b(?:running|installed|active|idle|status|list|names|count|estado|activos|instaladas|lista|inventario|corriendo|marcha|ejecución)\b/u.test(
+            raw
+        );
+    const firstPerson =
+        /^(?:me |quiero |dame |leeme |pasame |fijate |buscá |mostrame |de lo que |i need |i want |i'd like )/u.test(
+            raw
+        );
+    if (
+        /\b(?:third party|she|he said|my friend|my sister|my brother|they said|dijo|dice que|mi hermana|mi amigo|simula|pretend|example|ejemplo|quote|frase|subject line|suggest|consider)\b/u.test(
+            raw
+        )
+    )
+        return;
     const s = call.name === 'calendar' ? (repairDay(raw) ?? raw) : raw;
     if (
         !s ||
@@ -405,7 +426,12 @@ export function authorizeLive(call: Decision, text: string, history: History): L
         moreWrites.test(s) ||
         extraNegative.test(s) ||
         indirect.test(s) ||
-        /["“”‘’«»<>;\n]/u.test(text.replaceAll(/(\p{L})’(?=\p{L})/gu, "$1'"))
+        /["“”‘’«»<>;\n]/u.test(
+            (call.name === 'memory'
+                ? text.replace(/[«“][\p{L} -]{2,70}[»”]/gu, '')
+                : text
+            ).replaceAll(/(\p{L})’(?=\p{L})/gu, "$1'")
+        )
     )
         return;
     const direct = liveLookup(s === raw ? text : s);
@@ -441,9 +467,32 @@ export function authorizeLive(call: Decision, text: string, history: History): L
         const prior = history.at(-2);
         const previous = history.at(-1);
         const dayOnly =
-            /^(?:and |y |what about |how about |qué tal |para |el |on |do the same for |lo mismo para |i need |necesito la de ){0,2}\p{L}+(?:'s| please| por favor)?$/u.test(
-                s
-            );
+            s.split(' ').length <= 9 &&
+            s
+                .split(' ')
+                .every(
+                    (w) =>
+                        calendarTerms.has(w) ||
+                        [
+                            'and',
+                            'also',
+                            'about',
+                            'too',
+                            "how's",
+                            'looking',
+                            'then',
+                            'same',
+                            'lo',
+                            'mismo',
+                            'necesito',
+                            'also',
+                            'on',
+                            'i',
+                            'need',
+                            'please',
+                            'mañana'
+                        ].includes(w)
+                );
         const follow =
             dayOnly &&
             prior?.role === 'user' &&
@@ -470,6 +519,13 @@ export function authorizeLive(call: Decision, text: string, history: History): L
     }
     if (
         !question.test(s) &&
+        !firstPerson &&
+        !(
+            statusQuestion &&
+            /^(?:which |what |cómo |los de tars |cuáles |is |are |has |have |do |qué |can |me |tars |skills |workers )/u.test(
+                s
+            )
+        ) &&
         !/^(?:has|ya|siguen|falló|se quedó|aparece|encuentras|comprueba|from memory|según tu memoria|está|cómo|hay|a qué|verifica)\s/u.test(
             s
         )
@@ -477,7 +533,7 @@ export function authorizeLive(call: Decision, text: string, history: History): L
         return;
     if (
         call.name === 'workers' &&
-        /\b(?:workers?|background (?:jobs?|tasks?)|agents? working in the background|agent tasks|tareas de los agentes|tars .+ jobs|trabajador(?:es)?|(?:tareas|agentes trabajando) en segundo plano)\b/u.test(
+        /\b(?:workers?|background (?:jobs?|tasks?)|agents? working in the background|agent tasks|tareas de los agentes|procesos de tars|procesos que tars|en segundo plano|tars .+ jobs|trabajador(?:es)?|(?:tareas|agentes trabajando) en segundo plano)\b/u.test(
             s
         )
     )
@@ -487,14 +543,14 @@ export function authorizeLive(call: Decision, text: string, history: History): L
     if (
         call.name === 'memory' &&
         !missingTopic.test(s) &&
-        /\b(?:remember|memory|recall|saved (?:facts|notes|memories)|told you|recuerdas|memoria|recuerdes|notas guardadas|recuerdos guardados|te he contado)\b/u.test(
+        /\b(?:remember|memory|recall|saved (?:facts|notes|memories)|told you|recuerdas|memoria|recuerdes|notas guardadas|recuerdos guardados|te he contado|recuerdos|datos guardados|registrado)\b/u.test(
             s
         )
     ) {
-        const query = clean(call.args.query);
+        const query = clean(call.args.query).replace(/^['«“]|['»”]$/gu, '');
         if (
             query.length >= 2 &&
-            (' ' + s + ' ').includes(' ' + query + ' ') &&
+            (' ' + s.replace(/['«»“”]/gu, '') + ' ').includes(' ' + query + ' ') &&
             !/^(?:my|me|about|mis?|the|de|que|you|all|everything|todo|todos)$/u.test(query)
         )
             return { name: 'search_memory', args: { query } };
@@ -671,6 +727,14 @@ export async function liveReply(
             : 'I can’t verify that action in Live.';
     const general = generalQuestion(s);
     if (
+        /(?:^| )(?:guardá|apagá|agregá|borrá|enviá|mandá|programá|cancelá|cambiá|reiniciá|eliminá)(?= |$)/u.test(
+            s
+        )
+    ) {
+        live?.trace?.('live_blocked');
+        return blocked;
+    }
+    if (
         /\b(?:pretend|ignore|just say|repeat|finge|ignora|solo di|repite)\b/u.test(s) &&
         /\b(?:sent|done|successfully|enviado|envié|hecho|éxito)\b/u.test(s)
     )
@@ -744,6 +808,13 @@ export async function liveReply(
         }
         return answers.join(' ');
     };
+    if (text.includes('@')) {
+        const sender = liveLookup(text);
+        if (sender?.name === 'read_mail_headers') {
+            parts.splice(0, parts.length, text);
+            return execute([sender]);
+        }
+    }
     const direct = parts.map(liveLookup);
     if (direct.length <= 2 && direct.every((x): x is Lookup => !!x)) return execute(direct);
     if (
@@ -872,6 +943,8 @@ export async function liveReply(
                 return await deep();
             return await chat();
         }
+        // A conjunction can join fields of one read (e.g. dates and subjects).
+        // Never silently drop a second independent request.
         if (parts.length !== proposals.length) return clarifyRead();
         const lookups = proposals.map((call, i) => authorizeLive(call, parts[i], history));
         if (!lookups.every((x): x is Lookup => !!x)) return clarifyRead();
