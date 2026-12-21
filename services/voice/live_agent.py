@@ -1,8 +1,8 @@
 """Live voice agent. Runs only inside the Bubblewrap sandbox prepared by the live installer.
 
 Streaming Nemotron ASR and a local Gemma model behind one private Unix socket. Requests and
-replies are one compact JSON object per line. Nothing here decides tools, stores memory, saves
-media or logs speech or model output.
+replies are one compact JSON object per line. Nothing here executes tools, stores memory, saves
+media or logs speech, prompts or model output.
 """
 
 import array
@@ -25,6 +25,11 @@ import subprocess
 import sys
 import time
 
+# Run with python -I, so the sibling module is not on the default path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import live_inference
+from live_inference import Invalid, Offline
+
 MODELS = Path('/models')
 ASR = MODELS / 'asr'
 GEMMA = MODELS / 'gemma-4-E4B-it-Q4_0.gguf'
@@ -40,6 +45,7 @@ LANGUAGES = ('auto', 'en', 'es')
 ROUTES = ('calendar', 'workers', 'skills', 'memory', 'chat', 'core', 'clarify')
 
 MAX_LINE = 16 * 1024
+MAX_INFER_LINE = live_inference.MAX_PAYLOAD
 MAX_CONNECTIONS = 8
 REQUEST_IDLE_SECONDS = 30.0
 MAX_TEXT = 2000
@@ -50,9 +56,15 @@ ANSWER_CHARS = 360
 ANSWER_TOKENS = 120
 ANSWER_SECONDS = 25.0
 ROUTE_SECONDS = 10.0
+INFER_SECONDS = 120.0
 MODEL_WAITERS = 3
 HEALTH_SECONDS = 600.0
 WARMUP_SECONDS = 180.0
+# Prompt context ceiling chosen from memory available before llama-server starts, so a long
+# context never pushes the sandbox (no swap) into the OOM killer. Requests ask for less per turn.
+CONTEXT_MEMORY_MIB = ((32768, 8192), (16384, 7168), (8192, 6144))
+CONTEXT_FLOOR = 4096
+PROMPT_CACHE_MIB = 1024
 
 # Endpointing works in audio time (sample counts), not wall time.
 PRE_ROLL_FRAMES = 4
@@ -70,6 +82,18 @@ NOISE_MS = 2000
 MAX_UTTERANCE_MS = 60000
 MAX_TRANSCRIPT = 1500
 
+# Adaptive endpointing, opt-in per lane. It never ends a turn sooner than the fixed pause; it
+# only adds bounded time when the words or the speaker's own rhythm suggest more is coming.
+ADAPTIVE_MAX_MS = 3000
+ADAPTIVE_CONTINUE_MS = 500
+ADAPTIVE_FRAGMENT_MS = 500
+ADAPTIVE_OPEN_MS = 250
+ADAPTIVE_CORRECTION_MS = 400
+HESITATION_MIN_MS = 300
+HESITATION_MARGIN_MS = 300
+HESITATION_MAX_MS = 900
+HESITATION_DECAY = 0.5
+
 # Endings that usually mean the speaker is mid-thought or about to correct themselves.
 CONTINUES = frozenset('''
 and or but so because then the a an to of for with at in on from about my your our their is are
@@ -79,6 +103,17 @@ eh este esto bueno digo perdón perdon osea dicho sea mejor
 '''.split())
 CONTINUE_PAIRS = frozenset(('i mean', 'no wait', 'o sea', 'mejor dicho', 'es decir', 'let me', 'i want', 'quiero que'))
 FILLERS = frozenset('um uh er erm hmm mm mhm ah eh oh este ehm'.split())
+ENDINGS = ('?', '!', '.', '？', '！', '。')
+QUESTION_STARTS = frozenset('''
+what when where who whom whose which why how is are do does did can could will would should
+qué que cuándo cuando dónde donde quién quien cuál cual cómo como cuánto cuanto cuánta cuanta
+'''.split())
+SHORT_REPLIES = frozenset('''
+hello hi hey thanks thank you yes yeah no nope okay ok sure stop cancel bye goodbye
+hola gracias sí si vale claro listo adiós adios chao
+'''.split())
+CORRECTIONS = ('no wait', 'i mean', 'actually', 'sorry', 'instead', 'rather', 'o sea', 'mejor dicho',
+               'perdón', 'perdon', 'digo', 'quiero decir', 'es decir')
 
 ANSWER_SYSTEM = (
     'You are the voice of a personal assistant in a live spoken conversation. Reply in the same '
@@ -101,16 +136,8 @@ ROUTE_SYSTEM = (
 ROUTE_GRAMMAR = 'root ::= ' + ' | '.join(f'"{route}"' for route in ROUTES)
 
 
-class Invalid(Exception):
-    """A request that does not match the protocol."""
-
-
 class Busy(Exception):
     """The lane or model has no capacity."""
-
-
-class Offline(Exception):
-    """The model or recognizer did not produce a result."""
 
 
 # ---------------------------------------------------------------------------- protocol
@@ -136,12 +163,21 @@ def parse(line):
     if not isinstance(request, dict) or not isinstance(request.get('op'), str):
         raise Invalid
     op = request['op']
+    if op == 'infer':
+        if len(line) > MAX_INFER_LINE:
+            raise Invalid
+        return {'op': op, **live_inference.parse_infer(request)}
+    if len(line) > MAX_LINE:
+        raise Invalid
     if op == 'status':
         _keys(request, ('op',))
     elif op == 'start':
-        _keys(request, ('op', 'language', 'pauseMs'))
+        _keys(request, ('op', 'language', 'pauseMs'), ('adaptive',))
         pause = request['pauseMs']
         if request['language'] not in LANGUAGES or type(pause) is not int or not 480 <= pause <= 1500:
+            raise Invalid
+        request.setdefault('adaptive', False)
+        if type(request['adaptive']) is not bool:
             raise Invalid
     elif op == 'frame':
         _keys(request, ('op', 'pcm', 'muted'))
@@ -205,10 +241,40 @@ def continues(text):
     """True when the transcript ends as if more is coming, including spoken self-corrections."""
     if text.endswith((',', '-', '…', '...', ':', ';')):
         return True
-    words = re.findall(r'[^\W\d_]+', text.lower())
-    if not words:
+    spoken = words(text)
+    if not spoken:
         return False
-    return words[-1] in CONTINUES or ' '.join(words[-2:]) in CONTINUE_PAIRS
+    return spoken[-1] in CONTINUES or ' '.join(spoken[-2:]) in CONTINUE_PAIRS
+
+
+def words(text):
+    return re.findall(r'[^\W\d_]+', text.lower())
+
+
+def complete(text):
+    """A whole sentence or question: adaptive mode adds no delay so quick questions stay quick."""
+    if continues(text):
+        return False
+    spoken = words(text)
+    if not spoken:
+        return False
+    if text.endswith(ENDINGS) or all(word in SHORT_REPLIES for word in spoken):
+        return True
+    return len(spoken) >= 3 and spoken[0] in QUESTION_STARTS
+
+
+def adaptive_extra(text):
+    """Extra pause for a transcript that reads unfinished: trailing words, fragments, corrections."""
+    if continues(text):
+        return ADAPTIVE_CONTINUE_MS
+    spoken = words(text)
+    extra = 0 if text.endswith(ENDINGS) else ADAPTIVE_OPEN_MS
+    if len(spoken) <= 2:
+        extra += ADAPTIVE_FRAGMENT_MS
+    tail = ' ' + ' '.join(spoken[-4:]) + ' '
+    if any(f' {marker} ' in tail for marker in CORRECTIONS):
+        extra += ADAPTIVE_CORRECTION_MS
+    return extra
 
 
 def meaningful(text):
@@ -219,11 +285,14 @@ def meaningful(text):
 class Lane:
     """One continuous capture lane. Audio enters only while unmuted and is never stored."""
 
-    def __init__(self, recognizer, language, pause_ms):
+    def __init__(self, recognizer, language, pause_ms, adaptive=False):
         self.recognizer = recognizer
         self.language = language
         self.pause_ms = pause_ms
+        self.adaptive = adaptive
         self.noise = -60.0
+        # Longest pause after which this speaker resumed, decaying across turns.
+        self.hesitation_ms = 0.0
         self.reset()
 
     def reset(self):
@@ -235,6 +304,7 @@ class Lane:
         self.samples = 0
         self.last_voice = 0
         self.last_change = 0
+        self.gap_ms = 0.0
 
     def _threshold(self):
         return max(SPEECH_MIN_DB, self.noise + SPEECH_ABOVE_NOISE_DB)
@@ -263,8 +333,21 @@ class Lane:
         while self.recognizer.is_ready(self.stream):
             self.recognizer.decode_stream(self.stream)
         text = self._result()
+        self.hesitation_ms = max(self.hesitation_ms * HESITATION_DECAY, self.gap_ms)
         self.reset()
         return text if meaningful(text) and len(text) <= MAX_TRANSCRIPT else ''
+
+    def _endpoint(self, text):
+        """Pause and transcript-stall limits in ms for the current transcript."""
+        pause, stall = self.pause_ms, max(2 * self.pause_ms, STALL_MS)
+        if continues(text):
+            pause = min(self.pause_ms + CORRECTION_EXTRA_MS, CORRECTION_MAX_MS)
+            stall += CORRECTION_EXTRA_MS
+        if not self.adaptive or complete(text):
+            return pause, stall
+        rhythm = min(max(self.gap_ms, self.hesitation_ms) + HESITATION_MARGIN_MS - pause, HESITATION_MAX_MS)
+        extra = max(adaptive_extra(text), rhythm)
+        return max(pause, min(pause + extra, ADAPTIVE_MAX_MS)), stall + extra
 
     def frame(self, pcm, muted):
         if muted:
@@ -294,6 +377,9 @@ class Lane:
         self._feed(pcm)
         self.samples += FRAME_SAMPLES
         if db >= self._threshold() - HOLD_DB:
+            gap = (self.samples - FRAME_SAMPLES - self.last_voice) * 1000 / RATE
+            if gap >= HESITATION_MIN_MS:
+                self.gap_ms = max(self.gap_ms, gap)
             self.last_voice = self.samples
         text = self._result()
         if text != self.text:
@@ -311,10 +397,7 @@ class Lane:
             return {'speaking': False}
         silence = (self.samples - self.last_voice) * 1000 / RATE
         stable = (self.samples - self.last_change) * 1000 / RATE
-        pause, stall = self.pause_ms, max(2 * self.pause_ms, STALL_MS)
-        if continues(text):
-            pause = min(self.pause_ms + CORRECTION_EXTRA_MS, CORRECTION_MAX_MS)
-            stall += CORRECTION_EXTRA_MS
+        pause, stall = self._endpoint(text)
         # Energy normally ends the turn; a long transcript stall covers steady background noise.
         if (silence >= FORCE_PAUSE_MS or stable >= stall
                 or (silence >= pause and stable >= min(STABLE_MS, pause / 2))):
@@ -366,8 +449,9 @@ def answer_messages(text, history, style=''):
 class Model:
     """Loopback client for the sandboxed llama-server. Errors never carry details."""
 
-    def __init__(self, port=LLAMA_PORT):
+    def __init__(self, port=LLAMA_PORT, context=CONTEXT_FLOOR):
         self.port = port
+        self.context = context
         self.gate = asyncio.Semaphore(1)
         self.waiting = 0
 
@@ -378,10 +462,21 @@ class Model:
             headers = {} if body is None else {'Content-Type': 'application/json'}
             connection.request(method, path, body=payload, headers=headers)
             response = connection.getresponse()
-            data = response.read(1024 * 1024)
+            data = response.read(2 * 1024 * 1024)
             return response.status, data
         finally:
             connection.close()
+
+    def post(self, path, body, timeout):
+        """POST JSON to llama-server and return the decoded object. Errors carry no details."""
+        try:
+            status, data = self._request('POST', path, body, timeout)
+            value = json.loads(data) if status == 200 else None
+        except (OSError, http.client.HTTPException, ValueError):
+            raise Offline from None
+        if not isinstance(value, dict):
+            raise Offline
+        return value
 
     def healthy(self):
         try:
@@ -391,32 +486,36 @@ class Model:
 
     def complete(self, messages, max_tokens, timeout, grammar=None):
         body = {'messages': messages, 'max_tokens': max_tokens, 'stream': False,
-                'temperature': 0.0 if grammar else 0.6, 'top_p': 0.95, 'cache_prompt': True}
+                'temperature': 0.0 if grammar else 0.6, 'top_p': 0.95, 'cache_prompt': True,
+                'chat_template_kwargs': {'enable_thinking': False}}
         if grammar:
             body['grammar'] = grammar
         try:
-            status, data = self._request('POST', '/v1/chat/completions', body, timeout)
-            if status != 200:
-                raise Offline
-            content = json.loads(data)['choices'][0]['message']['content']
-        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError):
+            content = self.post('/v1/chat/completions', body, timeout)['choices'][0]['message']['content']
+        except (KeyError, IndexError, TypeError):
             raise Offline from None
         if not isinstance(content, str):
             raise Offline
         return content
 
-    async def chat(self, messages, max_tokens, timeout, grammar=None):
+    async def _gated(self, timeout, function, *args):
+        """Run one blocking model call at a time, with a short bounded queue."""
         if self.waiting >= MODEL_WAITERS:
             raise Busy
         self.waiting += 1
         try:
             async with self.gate:
-                return await asyncio.wait_for(
-                    asyncio.to_thread(self.complete, messages, max_tokens, timeout, grammar), timeout + 1)
+                return await asyncio.wait_for(asyncio.to_thread(function, *args), timeout + 1)
         except asyncio.TimeoutError:
             raise Offline from None
         finally:
             self.waiting -= 1
+
+    async def chat(self, messages, max_tokens, timeout, grammar=None):
+        return await self._gated(timeout, self.complete, messages, max_tokens, timeout, grammar)
+
+    async def infer(self, request):
+        return await self._gated(INFER_SECONDS, live_inference.infer, self.post, request, self.context, INFER_SECONDS)
 
     async def answer(self, text, history, style=''):
         reply = answer_text(await self.chat(answer_messages(text, history, style), ANSWER_TOKENS, ANSWER_SECONDS))
@@ -430,12 +529,29 @@ class Model:
         return label if label in ROUTES else 'clarify'
 
 
-def llama_command(backend):
-    if backend not in ('vulkan', 'cpu'):
+def available_memory():
+    try:
+        with open('/proc/meminfo', encoding='ascii') as source:
+            for line in source:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) // 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+def context_ceiling(available_mib):
+    return next((context for context, needed in CONTEXT_MEMORY_MIB if available_mib >= needed), CONTEXT_FLOOR)
+
+
+def llama_command(backend, context):
+    if backend not in ('vulkan', 'cpu') or context not in live_inference.CONTEXTS:
         raise ValueError
+    # Thinking stays off unless a request enables it; reasoning is returned apart from content.
     return [str(LLAMA), '-m', str(GEMMA), '--host', '127.0.0.1', '--port', str(LLAMA_PORT),
-            '-ngl', '99' if backend == 'vulkan' else '0', '--jinja', '--reasoning', 'off',
-            '-c', '4096', '-np', '1', '-t', '6', '--no-webui']
+            '-ngl', '99' if backend == 'vulkan' else '0', '--jinja', '--reasoning', 'auto',
+            '--reasoning-format', 'deepseek', '-c', str(context), '-np', '1', '-t', '6',
+            '--cache-ram', str(PROMPT_CACHE_MIB), '--no-webui']
 
 
 def llama_environment():
@@ -453,7 +569,6 @@ class Agent:
         self.asr = asr
         self.model = model
         self.lane_owner = None
-        self.preview = None
         self.connections = 0
         self.writers = set()
         self.decoder = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -461,33 +576,6 @@ class Agent:
     def close(self):
         for writer in self.writers:
             writer.close()
-
-    def clear_preview(self):
-        if self.preview:
-            _, task, expiry = self.preview
-            expiry.cancel()
-            if not task.done():
-                task.cancel()
-            self.preview = None
-
-    def speculate(self, lane, reply):
-        # Only predict a label. Never fetch data, take an action, persist a turn or
-        # play speech before the endpoint. A correction invalidates the prediction.
-        text = reply.get('partial') or reply.get('final')
-        if self.preview and (reply.get('skipped') or (text and text != self.preview[0])):
-            self.clear_preview()
-        if (not text or self.preview or not reply.get('partial') or continues(text)
-                or (lane.samples - lane.last_voice) * 1000 < 240 * RATE):
-            return
-
-        async def predict():
-            try:
-                return await self.model.route(text)
-            except Exception:
-                return None
-
-        loop = asyncio.get_running_loop()
-        self.preview = (text, loop.create_task(predict()), loop.call_later(4, self.clear_preview))
 
     async def dispatch(self, owner, line):
         try:
@@ -499,7 +587,7 @@ class Agent:
                 if self.lane_owner not in (None, owner):
                     raise Busy
                 self.lane_owner = owner
-                owner['lane'] = Lane(self.asr, request['language'], request['pauseMs'])
+                owner['lane'] = Lane(self.asr, request['language'], request['pauseMs'], request['adaptive'])
                 return {'ready': True}
             started = time.perf_counter()
             if op == 'frame':
@@ -512,20 +600,13 @@ class Agent:
                 except Exception:
                     owner['lane'] = None
                     self.lane_owner = None
-                    self.clear_preview()
                     raise Offline from None
-                if self.lane_owner is owner:
-                    self.speculate(lane, reply)
+            elif op == 'infer':
+                reply = await self.model.infer(request)
             elif op == 'answer':
                 reply = {'text': await self.model.answer(request['text'], request['history'], request.get('style', ''))}
             else:
-                prediction = None
-                if self.preview and self.preview[0] == request['text']:
-                    _, prediction, expiry = self.preview
-                    expiry.cancel()
-                    self.preview = None
-                label = await prediction if prediction else None
-                reply = {'route': label or await self.model.route(request['text'])}
+                reply = {'route': await self.model.route(request['text'])}
             reply['ms'] = round((time.perf_counter() - started) * 1000, 1)
             return reply
         except Invalid:
@@ -561,7 +642,6 @@ class Agent:
             self.connections -= 1
             self.writers.discard(writer)
             if self.lane_owner is owner:
-                self.clear_preview()
                 self.lane_owner = None
             owner['lane'] = None
             writer.close()
@@ -630,22 +710,23 @@ async def serve(backend):
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
+    context = context_ceiling(available_memory())
     # Native logs may contain private prompts; they are discarded.
     child = await asyncio.create_subprocess_exec(
-        *llama_command(backend), env=llama_environment(), stdin=subprocess.DEVNULL,
+        *llama_command(backend, context), env=llama_environment(), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     exited = asyncio.ensure_future(child.wait())
     stopped = asyncio.ensure_future(stop.wait())
     try:
         asr = await asyncio.to_thread(recognizer)
         await asyncio.to_thread(warm_recognizer, asr)
-        model = Model()
+        model = Model(context=context)
         if not await wait_ready(model, child, stop, time.monotonic() + HEALTH_SECONDS):
             return 1
         await asyncio.wait_for(model.chat([{'role': 'user', 'content': 'Hi'}], 1, WARMUP_SECONDS), WARMUP_SECONDS + 2)
         agent = Agent(asr, model)
         with listener(SOCKET) as sock:
-            server = await asyncio.start_unix_server(agent.handle, sock=sock, limit=MAX_LINE)
+            server = await asyncio.start_unix_server(agent.handle, sock=sock, limit=MAX_INFER_LINE)
             try:
                 await asyncio.wait({exited, stopped}, return_when=asyncio.FIRST_COMPLETED)
             finally:

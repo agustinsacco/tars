@@ -258,6 +258,7 @@ def manage(home, action, requested=None):
 def sandbox(home, backend, directory):
     root = home / 'voice/live-v1'
     agent = Path(__file__).resolve().with_name('live_agent.py')
+    inference = agent.with_name('live_inference.py')
     command = [BWRAP, '--unshare-all', '--unshare-user', '--disable-userns', '--cap-drop', 'ALL',
                '--die-with-parent', '--new-session',
                '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/tmp',
@@ -269,8 +270,9 @@ def sandbox(home, backend, directory):
         command.extend(['--ro-bind', '/sys', '/sys', '--dev-bind', RENDER, RENDER,
                         '--setenv', 'VK_DRIVER_FILES', RADEON])
     command.extend(['--ro-bind', str(root), '/models', '--ro-bind', str(root / 'bin' / backend), '/models/bin',
-                    '--ro-bind', str(agent), '/live_agent.py', '--bind', str(directory), '/run/live',
-                    '/models/env/bin/python', '-I', '-B', '/live_agent.py', 'serve'])
+                    '--ro-bind', str(agent), '/agent/live_agent.py',
+                    '--ro-bind', str(inference), '/agent/live_inference.py', '--bind', str(directory), '/run/live',
+                    '/models/env/bin/python', '-I', '-B', '/agent/live_agent.py', 'serve'])
     return command
 
 
