@@ -7,6 +7,7 @@ import { RealtimeSessions } from '../realtime/session.js';
 import { intelligenceRequest } from '../realtime/intelligence.js';
 import { testPlanner, evaluation } from './live-planner.js';
 import { liveReply } from './live-turn.js';
+import { withoutAddressReply } from './live-facts.js';
 import { workspaceReviewInstruction } from './workspace-review.js';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -188,6 +189,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
         // Only bridge recent Live exchanges. Ordinary chat already has its Pi prefix.
         const recentLive = live
             ?.recent?.(true)
+            .filter(withoutAddressReply)
             .map(({ role, text }) => ({ role, text: text.slice(0, 360) }));
         const context = {
             mode: voice ? ('voice' as const) : ('text' as const),

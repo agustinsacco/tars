@@ -13,7 +13,7 @@ import { Diagnostics } from '../../gateway/diagnostics.js';
 import { RealtimeSessions } from '../../realtime/session.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
-import { closeMemoryLedgers } from '../../memory/ledger.js';
+import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
 import { putAttentionItem } from '../../attention/attention-service.js';
 
 const disposers: Array<() => Promise<void>> = [];
@@ -262,6 +262,44 @@ describe('companion over a paired HTTP session', () => {
         expect(JSON.stringify(history)).not.toContain(attachment.data);
     });
 
+    it('only reads a saved address on an authorized personal Live turn', async () => {
+        const { home, api, turn, runCompanion } = await paired();
+        const address = '123 Example Way, Toronto, ON M4B 1B3';
+        openMemoryLedger(home).remember(
+            { principal: 'owner' },
+            { kind: 'fact', value: 'Home address: ' + address + ' (private annotation)' }
+        );
+        const id = randomUUID(),
+            text = 'What is my address?';
+        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
+        await vi.waitFor(async () =>
+            expect(await api('turns/' + id)).toMatchObject({
+                state: 'done',
+                text: 'Your home address is ' + address + '.',
+                provenance: { route: 'local' },
+                tools: [{ name: 'memory', state: 'done', summary: 'Found results' }]
+            })
+        );
+        expect(runCompanion).not.toHaveBeenCalled();
+        expect((await turn(text, true)).text).toBe('Ready.');
+        const fileId = randomUUID();
+        await api('turns', {
+            id: fileId,
+            text,
+            attachments: [
+                {
+                    name: 'note.txt',
+                    mime: 'text/plain',
+                    data: Buffer.from('test').toString('base64')
+                }
+            ]
+        });
+        await vi.waitFor(async () => expect((await api('turns/' + fileId)).text).toBe('Ready.'));
+        expect(runCompanion.mock.calls.map((call) => call[4])).toEqual([[], []]);
+        expect(JSON.stringify(runCompanion.mock.calls)).not.toContain(address);
+        await turn('Tell me about penguins');
+        expect(runCompanion.mock.calls.at(-1)?.[7]?.memories).not.toContain(address);
+    });
     it('shares typed style settings, but only proposes changes from automatic speech', async () => {
         const { api, turn, runCompanion } = await paired();
         expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(

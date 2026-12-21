@@ -182,6 +182,11 @@ export type RecallBudget = 'routine' | 'voice' | 'deep';
 export interface RecallOptions {
     readonly budget?: RecallBudget;
     readonly asOf?: Date;
+    /** Optional host-side narrowing, never a substitute for reader scope or validity. */
+    readonly filter?: {
+        readonly kinds: readonly MemoryKind[];
+        readonly matches: (value: string) => boolean;
+    };
 }
 
 export interface RecallItem {
@@ -1044,6 +1049,7 @@ export class MemoryLedger {
             return { generation, scopes, items: [], truncated: false, reason: 'no-query' };
         const asOf = (options.asOf ?? this.now()).toISOString();
         const budget = RECALL_BUDGETS[options.budget ?? 'routine'];
+        const kinds = options.filter ? JSON.stringify(options.filter.kinds) : null;
         const rows = this.db
             .prepare(
                 `SELECT m.id, m.kind, m.scope_id, m.pinned, m.value_digest, m.current_revision,
@@ -1054,13 +1060,14 @@ export class MemoryLedger {
                  JOIN memory_revision r ON r.memory_id = m.id AND r.revision = m.current_revision
                  WHERE memory_fts MATCH ?
                    AND f.scope_id IN (SELECT value FROM json_each(?))
+                   AND (? IS NULL OR m.kind IN (SELECT value FROM json_each(?)))
                    AND m.status = 'active'
                    AND (r.valid_from IS NULL OR r.valid_from <= ?)
                    AND (r.valid_to IS NULL OR r.valid_to > ?)
                    AND (r.expires_at IS NULL OR r.expires_at > ?)
                  ORDER BY score LIMIT ${RECALL_POOL}`
             )
-            .all(match, JSON.stringify(scopes), asOf, asOf, asOf)
+            .all(match, JSON.stringify(scopes), kinds, kinds, asOf, asOf, asOf)
             .map((row) => RecallRow.parse(row));
         const project = scopes.find((scope) => scope !== PERSONAL_SCOPE);
         const phrase = normalizeForDigest(query);
@@ -1079,8 +1086,10 @@ export class MemoryLedger {
         const seen = new Set<string>();
         const items: RecallItem[] = [];
         let chars = 0;
-        let truncated = false;
+        // Filtering a full candidate pool cannot establish that a fact is unique.
+        let truncated = !!options.filter && rows.length === RECALL_POOL;
         for (const { row, score } of ranked) {
+            if (options.filter && !options.filter.matches(row.value)) continue;
             if (seen.has(row.value_digest)) continue;
             seen.add(row.value_digest);
             if (items.length >= budget.items || chars + row.value.length > budget.chars) {

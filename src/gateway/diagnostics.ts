@@ -45,6 +45,11 @@ export type CoreStage =
     | 'live_clarify'
     | 'live_blocked'
     | 'live_invalid'
+    | 'live_no_call'
+    | 'live_bad_call'
+    | 'live_need_detail'
+    | 'live_scope_mismatch'
+    | 'live_inference_error'
     | 'live_unverified'
     | 'first_text';
 type Source = 'core' | 'gateway' | 'engine' | 'device';

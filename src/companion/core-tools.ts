@@ -14,7 +14,7 @@ import {
 import { address, ConnectorError } from '../connectors/types.js';
 import type { LiveTurn, ToolActivityName, ToolActivitySummary } from '../gateway/gateway-types.js';
 import { ownerMemoryReader } from '../memory/ledger-bridge.js';
-import { openMemoryLedger } from '../memory/ledger.js';
+import { openMemoryLedger, type RecallOptions } from '../memory/ledger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { Worker } from '../workers/protocol.js';
 
@@ -184,10 +184,11 @@ export function coreTools(
     live?: LiveTurn,
     text?: string,
     listWorkers?: () => Promise<unknown>,
-    // Only the host may supply this bounded, independently validated Live day.
-    liveDay?: number
+    // Host-only narrowing. Neither option is part of the model's tool schema.
+    scope?: { day?: number; memory?: RecallOptions['filter'] }
 ): AgentTool[] {
     const request = text ?? '';
+    const liveDay = scope?.day;
     /**
      * Reports the fixed label and starts the tool card, then runs `read`; unexpected failures
      * become `failure`. An aborted read leaves the card for the gateway to mark cancelled.
@@ -229,7 +230,8 @@ export function coreTools(
         execute: (_id, params: Static<typeof MemoryParams>, callSignal) =>
             guarded('memory', 'Memory search is unavailable.', callSignal, async () => {
                 const packet = openMemoryLedger(home).recall(ownerMemoryReader(), params.query, {
-                    budget: 'routine'
+                    budget: 'routine',
+                    filter: scope?.memory
                 });
                 return {
                     value: {

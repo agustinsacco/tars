@@ -17,7 +17,9 @@ import { DLPService } from '../utils/dlp-service.js';
 import { conversationStyle, profile } from './preferences.js';
 import { coreTools, initialCoreRead } from './core-tools.js';
 import {
+    hasAddress,
     personalFactLookup,
+    personalFactFilter,
     personalFactTopic,
     summarizeFact,
     type LiveFact
@@ -53,7 +55,7 @@ const clean = (s: string) =>
         .replace(/\s+/gu, ' ')
         .trim();
 const spanish = (s: string) =>
-    /[¿¡ñáéíóú]|\b(?:qué|cuántos|tengo|agenda de|trabajadores|calendario|mañana|hoy|hola|reuniones|dime|muéstrame|habilidades|recuerdas|herramientas|puedes|correo|recordatorios|memoria|tienes|ejemplos|viernes|martes|lunes|jueves|domingo|vivo|mi ciudad|mi nombre|me llamo|buenos d[ií]as|buenas|como estas|que tal|como te va)\b/iu.test(
+    /[¿¡ñáéíóú]|\b(?:qué|cuántos|tengo|agenda de|trabajadores|calendario|mañana|hoy|hola|reuniones|dime|muéstrame|habilidades|recuerdas|herramientas|puedes|correo|recordatorios|memoria|tienes|ejemplos|viernes|martes|lunes|jueves|domingo|vivo|mi ciudad|mi nombre|mi direcci[oó]n|mi domicilio|me llamo|buenos d[ií]as|buenas|como estas|que tal|como te va)\b/iu.test(
         s
     );
 
@@ -161,8 +163,9 @@ function summarize(lookup: Lookup, data: unknown, es: boolean) {
             const { memories } = z
                 .object({ memories: z.array(z.object({ value: z.string() })) })
                 .parse(data);
-            return memories.length
-                ? `${es ? 'Memoria relacionada' : 'Related memory'}: “${memories[0].value.slice(0, 260)}”`
+            const match = memories.find(({ value }) => !hasAddress(value));
+            return match
+                ? `${es ? 'Memoria relacionada' : 'Related memory'}: “${match.value.slice(0, 260)}”`
                 : es
                   ? 'No encontré un recuerdo relacionado.'
                   : 'I found no matching memory.';
@@ -372,6 +375,19 @@ function focusedAccess(s: string) {
     );
 }
 function generalQuestion(s: string) {
+    // Advice is conversation, even when it contains "my". This is a tool-free
+    // path, not permission to look up a personal detail or take an action.
+    if (
+        !sensitive.test(s) &&
+        !calendarHint.test(s) &&
+        !writes.test(s) &&
+        !moreWrites.test(s) &&
+        !personalFactTopic.test(s) &&
+        /^(?:how (?:do|can|should|could) i |how (?:can|do) you |why (?:is|are|does|do) |help me understand |teach me |can you explain |c[oó]mo (?:puedo|hago para) |por qu[eé] |expl[ií]came |ens[eé]ñame )/u.test(
+            s
+        )
+    )
+        return true;
     if (/\b(?:my|mine|me with my|mi|mis|for me|para mí|your|tus)\b/u.test(s)) return false;
     return (
         /^(?:what is |what does |how does |how do you (?:spell|say) |cómo se (?:escribe|dice) |qué significa |qué es |describe |explain |define |give me a synonym|dame un sinónimo)/u.test(
@@ -704,8 +720,14 @@ export async function liveReply(
     const s = clean(text),
         es = spanish(text);
     const clarify = es
-        ? '¿Puedes repetir la solicitud con más detalle?'
-        : 'Could you clarify what you want me to check?';
+        ? '¿A qué te refieres exactamente?'
+        : 'Could you clarify which item you mean?';
+    const unverifiedAnswer = es
+        ? 'No pude verificar esa respuesta.'
+        : 'I couldn’t verify that answer.';
+    const failed = es
+        ? 'No pude procesar esa solicitud de voz. Inténtalo de nuevo o escríbeme.'
+        : 'I couldn’t process that voice request. Try again or send it as text.';
     if (!s || text.length > 1500) return clarify;
     if (/^(?:stop|never mind|nevermind|forget it|cancel that|para|olvídalo)$/.test(s))
         return es ? 'De acuerdo.' : 'Okay.';
@@ -721,6 +743,16 @@ export async function liveReply(
     const declined = es ? 'No hice ninguna consulta.' : 'I haven’t looked anything up.';
     const clarifyRead = () => {
         live?.trace?.('live_clarify');
+        if (personalFactTopic.test(s)) {
+            if (/\b(?:address|domicilio|direcci[oó]n)\b/u.test(s))
+                return es
+                    ? '¿Quieres tu domicilio guardado? Pregunta «¿Cuál es mi domicilio?».'
+                    : 'For your saved home address, ask “What’s my home address?”';
+            if (/\b(?:live|vivo|city|ciudad)\b/u.test(s))
+                return es
+                    ? 'Para consultar tu ciudad, pregunta «¿Dónde vivo?».'
+                    : 'For your saved city, ask “Where do I live?”';
+        }
         if (/\b(?:inbox|mail|e-?mails?|correo|correos)\b/u.test(s))
             return es
                 ? '¿Cuál es la dirección exacta del remitente?'
@@ -855,7 +887,7 @@ export async function liveReply(
             !negative.test(s.replace(/\bactually\b/gu, '')))
     )
         return capabilities();
-    if (missingTopic.test(s) && /\b(?:memory|memoria|remember|recuerdas)\b/u.test(s))
+    if (!fact && missingTopic.test(s) && /\b(?:memory|memoria|remember|recuerdas)\b/u.test(s))
         return clarifyRead();
     const parts = text
         .trim()
@@ -873,7 +905,13 @@ export async function liveReply(
             answers.push(
                 await read(
                     lookup,
-                    coreTools(home, signal, live, parts[i], listWorkers, offset),
+                    coreTools(home, signal, live, parts[i], listWorkers, {
+                        day: offset,
+                        memory:
+                            lookup.name === 'search_memory' && lookup.fact
+                                ? personalFactFilter(lookup.fact)
+                                : undefined
+                    }),
                     signal,
                     es,
                     live
@@ -883,7 +921,7 @@ export async function liveReply(
         return answers.join(' ');
     };
     if (fact) return execute([fact]);
-    if (factTopic) return negative.test(s) || extraNegative.test(s) ? declined : clarify;
+    if (factTopic) return negative.test(s) || extraNegative.test(s) ? declined : clarifyRead();
     if (text.includes('@')) {
         const sender = liveLookup(text);
         if (sender?.name === 'read_mail_headers') {
@@ -927,7 +965,7 @@ export async function liveReply(
             )
         ) {
             live?.trace?.('live_unverified');
-            return clarify;
+            return unverifiedAnswer;
         }
         return answer;
     };
@@ -980,11 +1018,15 @@ export async function liveReply(
             },
             signal
         );
-        if (reply.calls.length) return clarifyRead();
+        if (reply.calls.length) {
+            live?.trace?.('live_bad_call');
+            return unverifiedAnswer;
+        }
         const answer = unverified(reply.text);
         if (isGreeting) return greetingReply(answer, es);
         // Retry rejected general knowledge once, with no tools or implicit read.
-        if (answer === clarify && general && !personal && settings.core !== 'off') return deep();
+        if (answer === unverifiedAnswer && general && !personal && settings.core !== 'off')
+            return deep();
         return answer;
     };
     const personal =
@@ -1004,25 +1046,27 @@ export async function liveReply(
         if (general) return await chat();
         live?.trace?.('live_plan');
         live?.update({ activity: 'Understanding speech' });
-        const proposals = await plan(home, settings, history, text, signal).catch(
-            async (error: unknown) => {
-                signal.throwIfAborted();
-                live?.trace?.('live_invalid');
-                if (!personal && settings.core !== 'off')
-                    return [{ name: 'core' as const, args: {} }];
-                throw error;
-            }
-        );
+        const proposals = await plan(home, settings, history, text, signal, (stage) =>
+            live?.trace?.(stage)
+        ).catch(async (error: unknown) => {
+            signal.throwIfAborted();
+            live?.trace?.('live_inference_error');
+            if (!personal && settings.core !== 'off') return [{ name: 'core' as const, args: {} }];
+            throw error;
+        });
         signal.throwIfAborted();
         const first = proposals[0];
         if (!first) {
             live?.trace?.('live_invalid');
-            return personal ? clarifyRead() : await chat();
+            return personal ? failed : await chat();
         }
         if (first.name === 'decline') return reviewWrite();
         if (first.name === 'no_action')
             return personal || negative.test(s) || extraNegative.test(s) ? declined : await chat();
-        if (first.name === 'clarify') return clarifyRead();
+        if (first.name === 'clarify') {
+            live?.trace?.('live_need_detail');
+            return clarifyRead();
+        }
         if (first.name === 'capabilities' && proposals.length === 1) return await capabilities();
         if (first.name === 'core' || first.name === 'chat') {
             if (
@@ -1043,13 +1087,18 @@ export async function liveReply(
         }
         // A conjunction can join fields of one read (e.g. dates and subjects).
         // Never silently drop a second independent request.
-        if (parts.length !== proposals.length) return clarifyRead();
-        const lookups = proposals.map((call, i) => authorizeLive(call, parts[i], history));
-        if (!lookups.every((x): x is Lookup => !!x)) return clarifyRead();
+        const lookups =
+            parts.length === proposals.length
+                ? proposals.map((call, i) => authorizeLive(call, parts[i], history))
+                : [];
+        if (!lookups.length || !lookups.every((x): x is Lookup => !!x)) {
+            live?.trace?.('live_scope_mismatch');
+            return clarifyRead();
+        }
         return await execute(lookups);
     } catch {
         signal.throwIfAborted();
         live?.trace?.('live_invalid');
-        return clarifyRead();
+        return failed;
     }
 }
