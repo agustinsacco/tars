@@ -64,6 +64,19 @@ function save(home: string, file: string, value: unknown): void {
     renameSync(tmp, join(dir, file));
 }
 
+export const liveOptions = z.strictObject({
+    language: z.enum(['auto', 'en', 'es']),
+    pauseMs: z.number().int().min(480).max(1500)
+});
+export function liveSettings(home: string) {
+    return liveOptions.parse(
+        read(home, 'live.json', { language: profile(home).recognition ?? 'auto', pauseMs: 820 })
+    );
+}
+export function saveLiveSettings(home: string, value: z.infer<typeof liveOptions>) {
+    save(home, 'live.json', liveOptions.parse(value));
+}
+
 export function listener(home: string): Listener | null {
     return Listener.nullable().parse(read(home, 'listener.json', null));
 }

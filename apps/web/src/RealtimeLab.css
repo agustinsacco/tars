@@ -1,17 +1,3 @@
-.realtime-talk .read-once {
-    display: flex;
-    gap: 10px;
-    align-items: center;
-    min-height: 44px;
-    font-size: 14px;
-    cursor: pointer;
-}
-.realtime-talk .read-once input {
-    width: 18px;
-    height: 18px;
-    flex-shrink: 0;
-    accent-color: var(--signal);
-}
 .realtime-talk.stack {
     width: 100%;
     margin-inline: auto;
@@ -53,7 +39,7 @@
 }
 .realtime-caption {
     color: #fed7aa;
-    font: 12px/1.6 var(--code);
+    font: 450 16px/1.5 var(--display);
     max-height: 8em;
     overflow: auto;
 }
@@ -112,9 +98,17 @@
 .realtime-identity h2 {
     margin: 4px 0;
 }
-.realtime-identity h2 span {
-    color: #ffc38c;
+.live-question {
+    color: #fed7aa;
     font-size: 16px;
+    white-space: pre-wrap;
+}
+.realtime-talk .talkConsent {
+    color: #c6c6ce;
+    font-size: 13px;
+}
+.realtime-talk {
+    scroll-padding-top: 72px;
 }
 .realtime-voice .chip {
     flex-shrink: 0;

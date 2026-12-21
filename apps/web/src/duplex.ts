@@ -19,14 +19,16 @@ declare global {
 export interface Frame {
     seq: number;
     pcm: string;
-    caption?: string;
     ms: number;
-    renewed?: boolean;
+    partial?: string;
+    final?: string;
+    speaking: boolean;
+    skipped?: boolean;
 }
 
 type NativeEvent = { type: string; text?: string };
 
-/** Android owns TLS, the mic and speaker. Never expose a bearer or a configurable URL to the page. */
+/** Android owns TLS, microphone capture and focus. Never expose a bearer or a configurable URL to the page. */
 export class DuplexLink {
     private socket?: WebSocket;
     private closed = false;

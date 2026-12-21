@@ -19,7 +19,7 @@ import { Talk } from './Talk';
 import { Diagnostics } from './Diagnostics';
 import { useRealtimeCore } from './RealtimeLab';
 import { VoiceStudio } from './VoiceStudio';
-import { RealtimeProfile } from './RealtimeProfile';
+import { LiveSetup } from './RealtimeProfile';
 import { readWorkspace, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
@@ -45,7 +45,7 @@ function preferences(): AudioPrefs {
     }
 }
 export function App({ reconnect }: { reconnect: () => void }) {
-    const { api, online, host, deviceId, trusted } = useConnection();
+    const { online, host, deviceId, trusted } = useConnection();
     const [workspace] = useState(() => readWorkspace(deviceId, trusted));
     const settings = useSnapshot('settings', 60000),
         inbox = useSnapshot('inbox', 15000),
@@ -310,8 +310,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         )}
                     </>
                 );
-            case 'haru':
-                return privateMode ? null : <RealtimeProfile api={api} online={online} />;
+            case 'live':
+                return privateMode ? null : <LiveSetup studio={() => open('studio')} />;
             case 'diagnostics':
                 return privateMode ? null : <Diagnostics />;
             case 'activity':
@@ -322,10 +322,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                             {chat.id
                                 ? chat.status.data?.activity || chat.state
                                 : !privateMode && core.pending
-                                  ? core.turn.data?.activity ||
-                                    (core.turn.error
-                                        ? 'Core status unknown'
-                                        : 'Checking realtime request')
+                                  ? core.activity
                                   : 'No active turn on this device.'}
                         </pre>
                         <div className="cell">
@@ -535,6 +532,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         privateMode={privateMode}
                         actions={() => open('actions')}
                         sound={() => open('sound')}
+                        setup={() => open('live')}
                         summary={summary}
                         peek={peek}
                     />
@@ -613,7 +611,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     close={close}
                     title={typeof panel === 'string' ? sections[panel] : panel.title}
                 >
-                    {(panel === 'studio' || panel === 'speech' || panel === 'haru') && (
+                    {(panel === 'studio' || panel === 'speech' || panel === 'live') && (
                         <button className="chip" onClick={() => open('sound')}>
                             <Icon name="back" /> Voice &amp; touch
                         </button>

@@ -1,25 +1,38 @@
-.realtime-profile.stack {
-    flex: none;
+.live-setup .card {
+    padding: 14px;
+    gap: 10px;
+    border-radius: 12px;
+}
+.live-setup progress {
+    width: 100%;
+    height: 8px;
+}
+.live-setup .live-consent {
+    display: flex;
+    align-items: center;
     gap: 12px;
-    padding: clamp(12px, 3.5vw, 16px);
+    min-height: 44px;
+    cursor: pointer;
 }
-.realtime-profile .field {
-    grid-template-columns: minmax(0, 1fr);
+.live-consent input {
+    width: 20px;
+    height: 20px;
+    flex: none;
 }
-.realtime-profile .row {
-    padding: 0;
-}
-.realtime-style,
-.realtime-actions {
+.live-setup .live-actions {
     display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
     gap: 8px;
-    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
 }
-.realtime-actions .soft,
-.realtime-actions .solid {
+.live-setup .soft {
     padding: 10px;
+    min-height: 44px;
 }
-.realtime-profile input[type='file'] {
-    font-size: 13px;
-    max-width: 100%;
+.live-setup .live-pause {
+    gap: 4px;
+}
+.live-pause input {
+    min-width: 0;
+    height: 32px;
+    margin: 0;
 }

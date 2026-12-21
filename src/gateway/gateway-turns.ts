@@ -1,13 +1,20 @@
 import type { Diagnostics, CoreStage } from './diagnostics.js';
 import { isUtf8 } from 'node:buffer';
 import { hmacHex, sha256Hex } from './gateway-secrets.js';
-import type { GatewayStore, TurnState } from './gateway-store.js';
+import type { GatewayStore, StoredToolActivity, TurnState } from './gateway-store.js';
 import {
     GatewayError,
+    MAX_TOOL_ACTIVITY,
+    TOOL_ACTIVITY_LABELS,
+    isToolActivityName,
+    isToolActivitySummary,
     type Attachment,
     type GatewayRun,
     type CoreMetrics,
     type LiveTurn,
+    type ToolActivity,
+    type ToolActivityFinish,
+    type ToolActivityName,
     type VoiceHandoff
 } from './gateway-types.js';
 
@@ -34,6 +41,14 @@ export const SHUTDOWN_NOTICE = 'Interrupted by a host shutdown. It was not retri
 
 type AbortCause = 'cancel' | 'revoked' | 'timeout' | 'shutdown';
 
+interface PendingTool {
+    name: ToolActivityName;
+    state: ToolActivity['state'];
+    started: number;
+    elapsedMs?: number;
+    summary?: ToolActivity['summary'];
+}
+
 interface PendingTurn {
     admitted: number;
     id: string;
@@ -47,6 +62,7 @@ interface PendingTurn {
     metrics?: CoreMetrics;
     partial?: string;
     activity?: string;
+    tools?: PendingTool[];
     state: TurnState;
     /** Reply or notice once terminal. Only private replies depend on this copy. */
     result: string;
@@ -64,6 +80,7 @@ export interface TurnView {
     text: string;
     partial?: string;
     activity?: string;
+    tools?: ToolActivity[];
 }
 export interface TurnSubmission {
     id: string;
@@ -185,6 +202,26 @@ function isTerminal(state: TurnState): boolean {
     return state === 'done' || state === 'failed' || state === 'cancelled';
 }
 
+function toolView(tool: PendingTool, now: number): ToolActivity {
+    return {
+        name: tool.name,
+        label: TOOL_ACTIVITY_LABELS[tool.name],
+        state: tool.state,
+        elapsedMs: tool.elapsedMs ?? Math.round(now - tool.started),
+        ...(tool.summary && { summary: tool.summary })
+    };
+}
+
+/** Tools still running when the turn ended were stopped without a result. */
+function settledTools(tools: PendingTool[] | undefined, now: number): StoredToolActivity[] {
+    return (tools ?? []).map((tool) => ({
+        name: tool.name,
+        state: tool.state === 'running' ? 'cancelled' : tool.state,
+        elapsedMs: tool.elapsedMs ?? Math.round(now - tool.started),
+        ...(tool.summary && { summary: tool.summary })
+    }));
+}
+
 function settleWithin(promise: Promise<void> | undefined, ms: number): Promise<void> {
     if (!promise) return Promise.resolve();
     let timer: NodeJS.Timeout | undefined;
@@ -235,17 +272,29 @@ export class GatewayTurns {
             throw new GatewayError(400, 'Voice transcript must match the turn text');
         if (input.attachments && input.voice)
             throw new GatewayError(400, 'Voice turns cannot include attachments');
+        const isPrivate = input.private === true;
+        const liveVoice = input.voice?.live === true;
+        if (liveVoice && (isPrivate || input.attachments || input.voice!.instructions))
+            throw new GatewayError(
+                400,
+                'Live voice turns must be shared, without attachments or instructions'
+            );
+        const voice: VoiceHandoff | undefined = input.voice && {
+            transcript: input.voice.transcript,
+            instructions: input.voice.instructions,
+            ...(liveVoice && { live: true })
+        };
         const attachmentBytes = input.attachments ? validateAttachments(input.attachments) : 0;
         const attachments =
             input.attachments?.map(({ name, mime, data }) => ({ name, mime, data })) ?? [];
-        const isPrivate = input.private === true;
         const contentMac = hmacHex(
             this.macKey,
             JSON.stringify([
                 deviceId,
                 isPrivate,
                 text,
-                ...(input.voice ? [input.voice.instructions] : []),
+                // Legacy digests stay valid: the live marker is only added when true.
+                ...(voice ? [voice.instructions, ...(liveVoice ? [true] : [])] : []),
                 ...attachments.map(({ name, mime, data }) => [name, mime, sha256Hex(data)])
             ])
         );
@@ -271,6 +320,7 @@ export class GatewayTurns {
             isPrivate,
             requestMac,
             text,
+            liveVoice,
             files: isPrivate ? undefined : attachments.map(({ name, mime }) => ({ name, mime }))
         });
         this.bufferedAttachmentBytes += attachmentBytes;
@@ -284,7 +334,7 @@ export class GatewayTurns {
             deviceId,
             isPrivate,
             text,
-            voice: input.voice,
+            voice,
             attachments,
             attachmentBytes,
             privateMac: isPrivate ? contentMac : undefined,
@@ -304,10 +354,14 @@ export class GatewayTurns {
                 throw new GatewayError(404, 'Turn not found');
             const view = { id, state: live.state, text: isTerminal(live.state) ? live.result : '' };
             if (live.state !== 'running' || live.deviceId !== deviceId || live.cause) return view;
+            const now = performance.now();
             return {
                 ...view,
                 ...(live.partial && { partial: live.partial }),
-                ...(live.activity && { activity: live.activity })
+                ...(live.activity && { activity: live.activity }),
+                ...(live.tools?.length && {
+                    tools: live.tools.map((tool) => toolView(tool, now))
+                })
             };
         }
         const stored = this.store.findTurn(id);
@@ -315,10 +369,12 @@ export class GatewayTurns {
             throw new GatewayError(404, 'Turn not found');
         if (stored.isPrivate) throw new GatewayError(410, 'Private turn is no longer available');
         const last = this.latest.get(deviceId);
+        const tools = isTerminal(stored.state) ? this.store.turnTools(id) : undefined;
         return {
             id,
             state: stored.state,
             text: stored.result ?? '',
+            ...(tools && { tools }),
             ...(last?.id === id &&
                 stored.deviceId === deviceId &&
                 stored.state === 'done' && { metrics: last.metrics })
@@ -396,8 +452,20 @@ export class GatewayTurns {
     }
 
     private progress(live: PendingTurn): LiveTurn {
+        const shared = !live.isPrivate && !live.attachmentBytes;
         return {
             attachments: live.attachments,
+            ...(shared && {
+                tool: (name: string) => this.startTool(live, name),
+                recent: (liveOnly = false) => {
+                    if (live.state !== 'running' || live.cause) return [];
+                    try {
+                        return this.store.recentMessages(live.id, liveOnly);
+                    } catch {
+                        return [];
+                    }
+                }
+            }),
             ...(!live.isPrivate && {
                 trace: (stage: CoreStage, tool?: string) => {
                     if (live.state === 'running' && !live.cause)
@@ -432,6 +500,26 @@ export class GatewayTurns {
                         .replace(/[\p{Cc}\p{Cf}]/gu, ' ')
                         .trim();
             }
+        };
+    }
+
+    private startTool(live: PendingTurn, name: string): ToolActivityFinish {
+        const ignore: ToolActivityFinish = () => undefined;
+        if (
+            !isToolActivityName(name) ||
+            live.state !== 'running' ||
+            live.cause ||
+            (live.tools?.length ?? 0) >= MAX_TOOL_ACTIVITY
+        )
+            return ignore;
+        const tool: PendingTool = { name, state: 'running', started: performance.now() };
+        (live.tools ??= []).push(tool);
+        return (state, summary) => {
+            if (tool.state !== 'running' || live.state !== 'running') return;
+            if (state !== 'done' && state !== 'failed') return;
+            tool.state = state;
+            tool.elapsedMs = Math.round(performance.now() - tool.started);
+            if (isToolActivitySummary(summary)) tool.summary = summary;
         };
     }
 
@@ -510,8 +598,13 @@ export class GatewayTurns {
         text: string
     ) {
         try {
-            this.store.updateTurn(live.id, state, text);
-            if (state === 'done' && !live.isPrivate)
+            const tools =
+                live.isPrivate || live.attachmentBytes
+                    ? undefined
+                    : settledTools(live.tools, performance.now());
+            this.store.updateTurn(live.id, state, text, tools);
+            // Automatic speech is timeline context, not confirmed owner evidence for Dream.
+            if (state === 'done' && !live.isPrivate && !live.voice?.live)
                 this.options.onCommitted?.(live.id, live.text, text);
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.
@@ -548,6 +641,7 @@ export class GatewayTurns {
         live.controller = undefined;
         live.partial = undefined;
         live.activity = undefined;
+        live.tools = undefined;
     }
 
     private forget(live: PendingTurn): void {

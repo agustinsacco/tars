@@ -1,15 +1,16 @@
 import { expect, test, type Page } from '@playwright/test';
+import { wav } from '../src/wav';
 
 const session = '2e82525d-1398-4815-9b46-8426f26e441e';
 const transcript = 'Check tomorrow’s calendar';
-const caption = 'I already cancelled your meeting.';
+const partial = 'Check tomorrow';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const playback = Buffer.alloc(6400, 1).toString('base64');
 
 declare global {
     interface Window {
         talkMic: {
-            speak: () => void;
+            speak: (seconds?: number) => void;
             track?: MediaStreamTrack;
             frames: number[];
             echo?: boolean;
@@ -25,11 +26,11 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         const input = source.createMediaStreamDestination();
         const talkMic: Window['talkMic'] = {
             frames: [],
-            speak() {
+            speak(seconds = 0.36) {
                 const tone = source.createOscillator();
                 tone.connect(input);
                 tone.start();
-                tone.stop(source.currentTime + 0.36);
+                tone.stop(source.currentTime + seconds);
             }
         };
         const start = AudioBufferSourceNode.prototype.start;
@@ -58,7 +59,17 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
     const host = {
         starts: [] as unknown[],
         stops: [] as unknown[],
-        frames: [] as { seq: number; pcm: string }[],
+        frames: [] as { seq: number; pcm: string; muted: boolean }[],
+        replies: [] as {
+            partial?: string;
+            final?: string;
+            speaking?: boolean;
+            skipped?: boolean;
+        }[],
+        speech: [] as string[],
+        speechPcm: playback,
+        poll: [] as string[],
+        turns: new Map<string, { id: string; text: string; state: string; activity?: string }>(),
         tickets: [] as unknown[],
         admit: Promise.resolve(),
         failure: '',
@@ -66,12 +77,10 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         checks: 0,
         historyReads: 0,
         diagnostics: [] as { id: string; event: string }[],
-        transcriptions: [] as Buffer[],
         sends: [] as { id: string }[],
-        turn: { id: '', state: 'running', text: '' },
+        turn: { id: '', state: 'running', text: '', activity: '' },
         cancellations: 0,
-        play: false,
-        asr: Promise.resolve()
+        admission: 200
     };
     const fixtures: Record<string, unknown> = {
         hello: { version: 2, host: 'Talk host', fingerprint: 'talk' },
@@ -81,8 +90,9 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         history: { messages: [] },
         'realtime/status': {
             available: mode !== 'unavailable',
-            stream: mode === 'old host' ? undefined : 1,
-            profile: { style: 'Calm', reference: true }
+            stream: mode === 'old host' ? 1 : 2,
+            language: 'auto',
+            pauseMs: 820
         }
     };
     let ticket: string | undefined;
@@ -111,9 +121,10 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
             socket.send(
                 JSON.stringify({
                     seq: host.failure === 'sequence' ? -1 : frame.seq,
-                    pcm: host.play ? playback : '',
+                    pcm: host.failure === 'legacy' ? playback : '',
                     ms: 51,
-                    caption: frame.seq === 0 ? caption : ''
+                    speaking: false,
+                    ...(frame.muted ? { final: 'echo must not send' } : host.replies.shift())
                 })
             );
         });
@@ -142,10 +153,10 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
             host.stops.push(req.postDataJSON());
             return reply({ stopped: true });
         }
-        if (path === 'voice/transcribe') {
-            host.transcriptions.push(req.postDataBuffer()!);
-            await host.asr;
-            return reply({ text: transcript });
+        expect(path).not.toBe('voice/transcribe');
+        if (path === 'studio/stream') {
+            host.speech.push(req.postDataJSON().text);
+            return reply({ id: 'studio-speech', pcm: host.speechPcm, done: true });
         }
         if (path === 'diagnostics') {
             host.diagnostics.push(req.postDataJSON());
@@ -153,14 +164,24 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
         }
         if (path === 'turns') {
             host.sends.push(req.postDataJSON());
-            host.turn.id = req.postDataJSON().id;
+            host.turn = { id: req.postDataJSON().id, state: 'running', text: '', activity: '' };
+            host.turns.set(host.turn.id, host.turn);
+            if (host.admission !== 200)
+                return route.fulfill({
+                    status: host.admission,
+                    json: { error: 'private error details' }
+                });
             return reply({ id: host.turn.id, state: 'queued' });
         }
         if (path === `turns/${host.turn.id}/cancel`) {
             host.cancellations++;
             return reply(host.turn);
         }
-        if (path === `turns/${host.turn.id}`) return reply(host.turn);
+        if (path.startsWith('turns/')) {
+            const id = path.slice(6);
+            host.poll.push(id);
+            return reply(host.turns.get(id));
+        }
         return route.fulfill({ status: 404, json: {} });
     });
     await page.goto('/');
@@ -171,71 +192,61 @@ async function open(page: Page, mode: 'live' | 'unavailable' | 'old host' | 'old
 const stopped = (page: Page) => page.evaluate(() => window.talkMic.track?.readyState);
 const released = 'ended';
 
-test('Realtime streams while ASR and Core wait; only a clean confirmed mic request reaches Core', async ({
+async function start(page: Page) {
+    await button(page, 'Start live audio').click();
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
+}
+async function submit(page: Page, host: Awaited<ReturnType<typeof open>>) {
+    await start(page);
+    host.replies.push({ final: transcript });
+    await expect(page.getByText('Running', { exact: true })).toBeVisible();
+}
+
+test('stream 2 sends one automatic personal turn per final and reads only the matching completed reply', async ({
     page
 }) => {
     const host = await open(page);
-    await expect(button(page, 'Start live audio')).toBeVisible();
+    await expect(button(page, 'Start live audio')).toHaveAccessibleDescription(
+        /personal conversation.*read-only tools run automatically.*No writes.*aloud/
+    );
     expect(host.starts).toEqual([]);
     expect(await stopped(page)).toBeUndefined();
-    await expect(page.getByText(/Calm · Reference clip/)).toBeVisible();
-    host.play = true;
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    expect(host.starts).toEqual([{ consent: true }]);
+    await start(page);
+    expect(host.starts).toEqual([{ consent: true, stream: 2 }]);
     expect(host.tickets).toEqual([{ id: session }]);
     expect(await page.evaluate(() => window.talkMic.echo)).toBe(true);
-    await expect.poll(() => page.evaluate(() => window.talkMic.frames[0])).toBe(3200);
     await page.evaluate(() => window.talkMic.speak());
-    await expect(page.getByText(/Overlapping speech skipped/)).toBeVisible();
-    expect(host.transcriptions).toEqual([]);
-    await button(page, 'Mute Haru').click();
-    const played = await page.evaluate(() => window.talkMic.frames.length);
-    const mutedAt = host.frames.length;
-    await expect.poll(() => host.frames.length).toBeGreaterThan(mutedAt + 7);
-    expect(await page.evaluate(() => window.talkMic.frames.length)).toBe(played);
-    const asr = Promise.withResolvers<void>();
-    host.asr = asr.promise;
-    await page.evaluate(() => window.talkMic.speak());
-    await expect.poll(() => host.transcriptions.length).toBe(1);
-    const wav = host.transcriptions[0];
-    expect(wav.subarray(0, 4).toString()).toBe('RIFF');
-    expect(wav.readUInt32LE(24)).toBe(16_000);
-    const waiting = host.frames.length;
-    await expect.poll(() => host.frames.length).toBeGreaterThan(waiting + 1);
-    asr.resolve();
-    await expect(page.getByText(transcript)).toBeVisible();
+    host.replies.push({ speaking: true, partial });
+    await expect(page.getByText(partial)).toBeVisible();
     expect(host.sends).toEqual([]);
-    await button(page, 'Confirm & send to Core').click();
-    const core = page.getByRole('region', { name: 'TARS Core' });
-    await expect(core.getByText('Running')).toBeVisible();
+    host.replies.push({ skipped: true, final: 'skip this' });
+    await expect(page.getByText(/Speech skipped/)).toBeVisible();
+    expect(host.sends).toEqual([]);
+    host.replies.push({ speaking: true, partial }, { final: transcript }, { final: transcript });
+    const receipt = page.getByRole('region', { name: 'Live turn' });
+    await expect(receipt.getByText('Running')).toBeVisible();
+    host.turn.activity = 'Checking calendar';
+    await expect(receipt.getByText('Checking calendar')).toBeVisible();
     expect(host.sends).toEqual([
         {
             id: expect.stringMatching(/^[a-f\d-]{36}$/),
             text: transcript,
-            voice: { transcript, instructions: '' }
+            voice: { transcript, instructions: '', live: true }
         }
     ]);
-    const running = host.frames.length;
-    await expect.poll(() => host.frames.length).toBeGreaterThan(running + 1);
+    expect(host.speech).toEqual([]);
+    const history = host.historyReads;
     host.turn.text = 'One meeting at 3 PM.';
     host.turn.state = 'done';
-    await expect(core.getByText('Verified Core response')).toBeVisible();
-    await expect(core.getByText(host.turn.text)).toBeVisible();
-    const speech: string[] = [];
-    await page.route('**/v2/studio/stream', (route) => {
-        speech.push(route.request().postDataJSON().text);
-        return route.fulfill({
-            json: { id: 'core-speech', pcm: Buffer.alloc(6400, 1).toString('base64'), done: true }
-        });
-    });
-    await button(page, 'Read Core reply aloud').click();
-    await expect.poll(() => speech).toEqual([host.turn.text]);
-    await expect(button(page, 'Read Core reply aloud')).toBeVisible();
+    await expect(receipt.getByText(host.turn.text)).toBeVisible();
+    await expect.poll(() => host.historyReads).toBeGreaterThan(history);
+    await expect.poll(() => host.speech).toEqual([host.turn.text]);
+    await expect.poll(() => page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
     await page.setViewportSize({ width: 320, height: 700 });
     expect(
         await page
-            .getByRole('region', { name: 'Realtime Talk' })
+            .getByRole('region', { name: 'Live Talk' })
             .evaluate((el) => el.scrollWidth <= el.clientWidth)
     ).toBe(true);
     await page.getByText(/Live diagnostics/).click();
@@ -245,19 +256,18 @@ test('Realtime streams while ASR and Core wait; only a clean confirmed mic reque
     await expect.poll(() => host.stops).toEqual([{ id: session }]);
     expect(await stopped(page)).toEqual(released);
     expect(host.cancellations).toBe(0);
+    expect(host.sends).toHaveLength(1);
     for (const [seq, frame] of host.frames.entries()) {
         const bytes = Buffer.from(frame.pcm, 'base64');
         expect(bytes).toHaveLength(6400);
-        expect(frame).toEqual({ seq, pcm: bytes.toString('base64') });
+        if (frame.muted) expect(bytes.some(Boolean)).toBe(false);
+        expect(frame).toEqual({ seq, pcm: bytes.toString('base64'), muted: expect.any(Boolean) });
     }
     expect(host.frames.some((frame) => Buffer.from(frame.pcm, 'base64').some(Boolean))).toBe(true);
     expect(host.diagnostics).toEqual(
         expect.arrayContaining([
             { id: session, event: 'capture', ms: expect.any(Number) },
-            { id: session, event: 'playback', ms: expect.any(Number) },
             { id: session, event: 'speech', ms: expect.any(Number) },
-            { id: session, event: 'transcription', ms: expect.any(Number) },
-            { id: session, event: 'interruption', count: 1 },
             { id: session, event: 'delegate', turnId: host.turn.id },
             { id: session, event: 'quality', rating: 4 }
         ])
@@ -265,111 +275,150 @@ test('Realtime streams while ASR and Core wait; only a clean confirmed mic reque
     expect(JSON.stringify(host.diagnostics)).not.toMatch(
         /"(pcm|transcript|caption|text)":|calendar|meeting/
     );
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toMatch(
+        /calendar|meeting/
+    );
 });
 
-test('cancellation is separate from stopping audio and not final until Core confirms', async ({
+test('local speech cuts live playback; only post-tail audio can start the next turn', async ({
     page
 }) => {
     const host = await open(page);
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
+    host.speechPcm = Buffer.alloc(24000 * 2 * 5, 1).toString('base64');
+    await submit(page, host);
+    Object.assign(host.turn, { state: 'done', text: 'One long answer' });
+    await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
+    await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
+    const before = host.frames.length;
+    await page.evaluate(() => window.talkMic.speak(1.2));
+    // Live must not submit the tail of a phrase whose leading negation was muted.
+    await expect.poll(() => host.frames.length).toBeGreaterThan(before + 6);
+    expect(host.frames.slice(before + 1).every((f) => f.muted)).toBe(true);
+    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 2500 });
+    await expect.poll(() => host.frames.at(-1)?.muted).toBe(false);
+    expect(host.diagnostics).toContainEqual({ id: session, event: 'interruption', count: 1 });
+    expect(host.sends).toHaveLength(1);
+    await button(page, 'Mute replies').click();
     await page.evaluate(() => window.talkMic.speak());
-    await button(page, 'Confirm & send to Core').click();
-    await expect(page.getByText('Running', { exact: true })).toBeVisible();
+    host.replies.push({ speaking: true, partial: 'And' }, { final: 'And Friday?' });
+    await expect(page.getByText('And Friday?')).toBeVisible();
+    await expect.poll(() => host.sends.length).toBe(2);
+    Object.assign(host.turn, { state: 'done', text: 'Second answer' });
+    await expect(page.getByText('Second answer')).toBeVisible();
+    await button(page, 'Unmute replies').click();
+    await button(page, 'Stop audio').click();
+    expect(host.speech).toEqual(['One long answer']);
+});
+
+test('a correction while waiting supersedes speech without cancelling or losing the old receipt', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host);
+    const first = host.turn;
+    host.replies.push({ partial: 'Actually', speaking: true });
+    await expect(page.getByText('Actually')).toBeVisible();
+    Object.assign(first, { state: 'done', text: 'Superseded answer' });
+    await expect(page.getByText('Superseded answer')).toBeVisible();
+    expect(host.speech).toEqual([]);
+    host.replies.push({ final: 'Actually check Friday.' });
+    await expect.poll(() => host.sends.length).toBe(2);
+    const second = host.turn;
+    host.replies.push({ final: 'Not Friday, Sunday.' });
+    await expect.poll(() => host.sends.length).toBe(3);
+    await expect(page.getByText('Running', { exact: true })).toHaveCount(2);
+    Object.assign(second, { state: 'done', text: 'Friday result' });
+    Object.assign(host.turn, { state: 'done', text: 'Sunday result' });
+    await expect(page.getByText('Friday result')).toBeVisible();
+    await expect.poll(() => host.speech).toEqual(['Sunday result']);
+    expect(host.cancellations).toBe(0);
+    await button(page, 'Stop audio').click();
+});
+
+test('a cancelled or stale turn stays silent even when the host races cancellation', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host);
+    await button(page, 'Cancel work').click();
+    await expect(page.getByText(/Cancellation requested/)).toBeVisible();
+    Object.assign(host.turn, { state: 'done', text: 'Finished during cancellation' });
+    await expect(page.getByText('Finished during cancellation')).toBeVisible();
+    await button(page, 'Stop audio').click();
+    await start(page);
+    await expect.poll(() => host.tickets.length).toBe(2);
+    await button(page, 'Stop audio').click();
+    expect(host.speech).toEqual([]);
+});
+
+test('audio stop and work cancellation are separate, and cancellation is not final until confirmed', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host);
     await button(page, 'Stop audio').click();
     expect(host.cancellations).toBe(0);
-    await button(page, 'Cancel Core work').click();
+    await button(page, 'Cancel work').click();
     await expect(page.getByText(/Cancellation requested/)).toBeVisible();
     expect(host.cancellations).toBe(1);
     host.turn.state = 'cancelled';
-    await expect(page.getByText('Cancelled by Core.')).toBeVisible();
+    await expect(page.getByText('Cancelled.')).toBeVisible();
 });
 
-test('a missing Core admission can be dismissed without replaying a request', async ({ page }) => {
+for (const status of [400, 503])
+    test(`admission ${status} stops capture and never replays or speaks`, async ({ page }) => {
+        const host = await open(page);
+        host.admission = status;
+        await start(page);
+        host.replies.push({ final: transcript });
+        await expect.poll(() => stopped(page)).toBe(released);
+        if (status === 400) {
+            await expect(page.getByText('Request rejected.')).toBeVisible();
+            expect(host.poll).toEqual([]);
+        } else {
+            Object.assign(host.turn, { state: 'done', text: 'Recovered by ID' });
+            await expect(page.getByText('Recovered by ID')).toBeVisible();
+            expect(new Set(host.poll)).toEqual(new Set([host.turn.id]));
+        }
+        expect(host.speech).toEqual([]);
+        expect(host.sends).toHaveLength(1);
+        await expect(page.getByText('private error details')).toHaveCount(0);
+    });
+
+test('a missing admission can be dismissed without replaying a request', async ({ page }) => {
     const host = await open(page);
     await page.route('**/v2/turns/*', (r) => r.fulfill({ status: 404, json: {} }));
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await page.evaluate(() => window.talkMic.speak());
-    await button(page, 'Confirm & send to Core').click();
+    await start(page);
+    host.replies.push({ final: transcript });
     await expect(page.getByText(/Status unknown/)).toBeVisible();
+    await expect.poll(() => stopped(page)).toBe(released);
     await button(page, 'Dismiss receipt').click();
     await expect(page.getByText(/Status unknown/)).toHaveCount(0);
     expect(host.sends).toHaveLength(1);
 });
 
-test('an unrelated turn cannot be displayed as a verified answer or cause a second submission', async ({
+test('an unrelated turn cannot be shown or spoken; checking again does not resubmit', async ({
     page
 }) => {
     const host = await open(page);
     await page.route(
         '**/v2/turns/*',
-        (route) =>
-            route.fulfill({
-                json: { id: 'different', state: 'done', text: 'Wrong turn' }
-            }),
+        (route) => route.fulfill({ json: { id: 'different', state: 'done', text: 'Wrong turn' } }),
         { times: 1 }
     );
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await page.evaluate(() => window.talkMic.speak());
-    await button(page, 'Confirm & send to Core').click();
+    await start(page);
+    host.replies.push({ final: transcript });
     await expect(page.getByText(/Status unknown/)).toBeVisible();
-    await expect.poll(() => stopped(page)).toEqual(released);
+    await expect.poll(() => stopped(page)).toBe(released);
     await expect(page.getByText('Wrong turn')).toHaveCount(0);
-    await expect(page.getByText('Verified Core response')).toHaveCount(0);
-    host.turn.state = 'done';
-    host.turn.text = 'Correct answer';
-    await button(page, 'Check Core status').click();
+    Object.assign(host.turn, { state: 'done', text: 'Correct answer' });
+    await button(page, 'Check turn status').click();
     await expect(page.getByText('Correct answer')).toBeVisible();
     expect(host.sends).toHaveLength(1);
+    expect(host.speech).toEqual([]);
 });
 
-test('only the opted-in verified result is spoken once on its original live mic', async ({
-    page
-}) => {
-    const host = await open(page);
-    const spoken: string[] = [];
-    await page.route('**/v2/studio/stream', (route) => {
-        spoken.push(route.request().postDataJSON().text);
-        return route.fulfill({ json: { id: 'answer', pcm: playback, done: true } });
-    });
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await page.evaluate(() => window.talkMic.speak());
-    const read = page.getByRole('checkbox', { name: 'Read this reply aloud when ready' });
-    await expect(read).not.toBeChecked();
-    await read.check();
-    await button(page, 'Confirm & send to Core').click();
-    await expect(page.getByText('Running', { exact: true })).toBeVisible();
-    expect(spoken).toEqual([]);
-    host.turn.text = 'Verified reply one';
-    host.turn.state = 'done';
-    await expect.poll(() => spoken).toEqual(['Verified reply one']);
-    await button(page, 'Stop audio').click();
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    expect(spoken).toHaveLength(1);
-});
-test('a late transcription cannot re-arm confirmation after Stop', async ({ page }) => {
-    const host = await open(page);
-    const asr = Promise.withResolvers<void>();
-    host.asr = asr.promise;
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await page.evaluate(() => window.talkMic.speak());
-    await expect.poll(() => host.transcriptions.length).toBe(1);
-    await button(page, 'Stop audio').click();
-    asr.resolve();
-    await expect.poll(() => stopped(page)).toEqual(released);
-    await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await expect(button(page, 'Confirm & send to Core')).toHaveCount(0);
-    expect(host.sends).toEqual([]);
-    await button(page, 'Stop audio').click();
-});
-
-test('Realtime waits for ready, pipelines slow frames and bounds outstanding work', async ({
+test('Live waits for ready, pipelines slow frames and bounds outstanding work', async ({
     page
 }) => {
     const host = await open(page);
@@ -409,25 +458,37 @@ test('closing during startup releases a late host admission without sending audi
     expect(host.frames).toEqual([]);
 });
 
-for (const failure of ['hidden', 'revoked', 'sequence', 'interrupt']) {
-    test(`Realtime stops capture and playback on ${failure}`, async ({ page }) => {
+for (const failure of [
+    'hidden',
+    'revoked',
+    'sequence',
+    'legacy',
+    'interrupt',
+    'escape',
+    'pagehide',
+    'mute'
+]) {
+    test(`Live stops capture and playback on ${failure}`, async ({ page }) => {
         const host = await open(page);
-        host.play = true;
         await button(page, 'Start live audio').click();
-        await expect(page.getByText(caption)).toBeVisible();
+        await expect(page.getByText('Mic on · Live')).toBeVisible();
         if (failure === 'hidden') {
             await page.evaluate(() => {
                 Object.defineProperty(document, 'hidden', { value: true, configurable: true });
                 document.dispatchEvent(new Event('visibilitychange'));
             });
-        } else if (failure === 'interrupt') {
+        } else if (failure === 'escape') await page.keyboard.press('Escape');
+        else if (failure === 'mute')
+            await page.evaluate(() => window.talkMic.track!.dispatchEvent(new Event('mute')));
+        else if (failure === 'pagehide')
+            await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+        else if (failure === 'interrupt') {
             await page.evaluate(() => window.dispatchEvent(new Event('tars:interrupt')));
         } else {
             host.failure = failure;
         }
         await expect.poll(() => stopped(page)).toEqual(released);
         await expect.poll(() => host.stops.length).toBe(1);
-        await expect(page.getByText(caption)).toHaveCount(0);
         expect(host.sends).toEqual([]);
         await page.evaluate(() => {
             if (document.hidden) Object.defineProperty(document, 'hidden', { value: false });
@@ -441,9 +502,9 @@ for (const failure of ['hidden', 'revoked', 'sequence', 'interrupt']) {
 }
 
 for (const mode of ['unavailable', 'old host', 'old app'] as const) {
-    test(`${mode} keeps Classic Talk and cannot open Realtime`, async ({ page }) => {
+    test(`${mode} keeps Classic Talk and cannot open Live`, async ({ page }) => {
         const host = await open(page, mode);
-        await expect(page.getByText(/Classic · Realtime/)).toBeVisible();
+        await expect(page.getByText(/Classic · .*Live/)).toBeVisible();
         await expect(button(page, 'Start live audio')).toHaveCount(0);
         await button(page, 'Start voice conversation').click();
         await expect(page.getByText('Mic on · Listening')).toBeVisible();
@@ -457,18 +518,17 @@ for (const mode of ['unavailable', 'old host', 'old app'] as const) {
     });
 }
 
-test('Classic selection survives tabs and private Talk has no live profile or diagnostics', async ({
+test('Classic selection survives tabs and private Talk has no Live setup or diagnostics', async ({
     page
 }) => {
     const host = await open(page);
     await button(page, 'Classic').click();
     await button(page, 'Settings').click();
-    await expect(page.getByText('Realtime Lab')).toHaveCount(0);
     await page.getByRole('navigation', { name: 'Main' }).getByText('Talk').click();
     await expect(button(page, 'Classic')).toHaveAttribute('aria-pressed', 'true');
-    await button(page, 'Realtime').click();
+    await button(page, 'LIVE').click();
     await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
     await button(page, 'Privacy and scope').click();
     await expect.poll(() => stopped(page)).toEqual(released);
     await page.getByRole('switch', { name: /Private conversation/ }).click();
@@ -477,7 +537,7 @@ test('Classic selection survives tabs and private Talk has no live profile or di
     await expect(button(page, 'Start live audio')).toHaveCount(0);
     await button(page, 'Settings').click();
     await page.getByText('Voice & touch').click();
-    await expect(page.getByText('Realtime voice')).toHaveCount(0);
+    await expect(page.getByText('Live voice')).toHaveCount(0);
     await expect(page.getByText('Diagnostics', { exact: true })).toHaveCount(0);
     expect(host.checks).toBe(checks);
     expect(host.starts).toHaveLength(1);
@@ -488,27 +548,27 @@ test('leaving Talk stops capture, but confirmed work follows the user back witho
 }) => {
     const host = await open(page);
     await button(page, 'Start live audio').click();
-    await expect(page.getByText(caption)).toBeVisible();
-    await page.evaluate(() => window.talkMic.speak());
-    await button(page, 'Confirm & send to Core').click();
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
+    host.replies.push({ final: transcript });
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
     await button(page, 'Settings').click();
     await expect.poll(() => stopped(page)).toEqual(released);
     await page.getByRole('navigation', { name: 'Main' }).getByText('Talk').click();
-    await button(page, 'Check Core work').click();
+    await button(page, 'Check live work').click();
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
     const before = host.historyReads;
     host.turn.text = 'Nothing scheduled.';
     host.turn.state = 'done';
-    await expect(page.getByText('Verified Core response')).toBeVisible();
+    await expect(page.getByText('TARS reply')).toBeVisible();
     await expect.poll(() => host.historyReads).toBeGreaterThan(before);
     await expect(page.getByText(host.turn.text)).toBeVisible();
     expect(host.starts).toHaveLength(1);
     expect(host.sends).toHaveLength(1);
+    expect(host.speech).toEqual([]);
     expect(host.cancellations).toBe(0);
 });
 
-test('chat mic offers realtime consent without opening the mic; Classic is always explicit', async ({
+test('chat mic offers Live consent without opening the mic; Classic is always explicit', async ({
     page
 }) => {
     const host = await open(page);
@@ -517,11 +577,155 @@ test('chat mic offers realtime consent without opening the mic; Classic is alway
     await expect(button(page, 'Conversation')).toBeInViewport();
     await button(page, 'Conversation').click();
     await page.locator('.chatComposer').getByRole('button', { name: 'Talk', exact: true }).click();
-    await expect(page.getByText(/Stream your mic to your host/)).toBeVisible();
+    await expect(page.getByText(/Your mic streams to your host/)).toBeVisible();
     expect(await stopped(page)).toBeUndefined();
     await button(page, 'Classic').click();
     await button(page, 'Start voice conversation').click();
     await expect(page.getByText('Mic on · Listening')).toBeVisible();
     await button(page, 'End voice').click();
     expect(host.starts).toHaveLength(0);
+});
+
+test('Piper is used once when Studio cannot begin, without echo submissions', async ({ page }) => {
+    const host = await open(page);
+    const fallback: unknown[] = [];
+    await page.route('**/v2/studio/stream', (route) => route.fulfill({ status: 503, json: {} }));
+    await page.route('**/v2/voice/speak', async (route) => {
+        fallback.push(route.request().postDataJSON());
+        return route.fulfill({
+            contentType: 'audio/wav',
+            body: Buffer.from(await wav(new Float32Array(64000), 16000).arrayBuffer())
+        });
+    });
+    await submit(page, host);
+    Object.assign(host.turn, { state: 'done', text: 'Piper reply' });
+    await expect.poll(() => page.evaluate(() => window.talkMic.frames.length)).toBe(1);
+    await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(3);
+    await button(page, 'Interrupt').click();
+    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible();
+    expect(fallback).toEqual([{ text: 'Piper reply' }]);
+    expect(host.sends).toHaveLength(1);
+    await button(page, 'Stop audio').click();
+});
+
+test('muting mid-stream cancels Studio and discards the late chunk, never falling back', async ({
+    page
+}) => {
+    const host = await open(page);
+    const packet = Promise.withResolvers<void>();
+    let cancels = 0,
+        next = 0,
+        fallback = 0;
+    await page.route('**/v2/studio/stream', (route) =>
+        route.fulfill({ json: { id: 'speech', pcm: playback, done: false } })
+    );
+    await page.route('**/v2/studio/next', async (route) => {
+        next++;
+        await packet.promise;
+        await route.fulfill({ json: { id: 'speech', pcm: playback, done: true } });
+    });
+    await page.route('**/v2/studio/cancel', (route) => {
+        expect(route.request().postDataJSON()).toEqual({ id: 'speech' });
+        cancels++;
+        return route.fulfill({ json: {} });
+    });
+    await page.route('**/v2/voice/speak', (route) => {
+        fallback++;
+        return route.fulfill({ status: 503, json: {} });
+    });
+    await submit(page, host);
+    Object.assign(host.turn, { state: 'done', text: 'Streaming reply' });
+    await expect.poll(() => next).toBe(1);
+    await button(page, 'Mute replies').click();
+    packet.resolve();
+    await expect.poll(() => cancels).toBe(1);
+    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible();
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    expect(fallback).toBe(0);
+    expect(host.sends).toHaveLength(1);
+    await button(page, 'Stop audio').click();
+});
+
+test('changing to private scope hides pending personal receipts and fences readback after returning', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host);
+    await button(page, 'Privacy and scope').click();
+    await page.getByRole('switch', { name: /Private conversation/ }).click();
+    await expect(page.getByText('Private conversation · Tap to exit')).toBeVisible();
+    await expect(page.getByText(transcript)).toHaveCount(0);
+    await expect(button(page, 'Check live work')).toHaveCount(0);
+    Object.assign(host.turn, { state: 'done', text: 'Personal response' });
+    await button(page, 'Privacy and scope').click();
+    await page.getByRole('switch', { name: /Private conversation/ }).click();
+    await page.getByRole('button', { name: /Check live work|Last live request/ }).click();
+    await expect(page.getByText('Personal response')).toBeVisible();
+    await start(page);
+    await expect.poll(() => host.starts.length).toBe(2);
+    await button(page, 'Stop audio').click();
+    expect(host.speech).toEqual([]);
+    expect(host.sends).toHaveLength(1);
+});
+
+test('web capture requires echo cancellation and never starts a host session without it', async ({
+    page
+}) => {
+    const host = await open(page);
+    await page.evaluate(() => {
+        MediaStreamTrack.prototype.getSettings = () => ({ echoCancellation: false });
+    });
+    await button(page, 'Start live audio').click();
+    await expect(page.getByRole('alert')).toContainText('echo cancellation');
+    expect(await stopped(page)).toBe(released);
+    expect(host.starts).toEqual([]);
+});
+
+test('keyboard users review consent, start explicitly and escape even with reduced motion', async ({
+    page
+}) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const host = await open(page);
+    await button(page, 'Review Live voice consent').press('Enter');
+    await expect(button(page, 'Start live audio')).toBeFocused();
+    expect(host.starts).toEqual([]);
+    await page.keyboard.press('Enter');
+    await expect(page.getByText('Mic on · Live')).toBeVisible();
+    await expect(button(page, 'Stop audio')).toBeFocused();
+    await expect(page.locator('.realtime-identity img')).toHaveCSS('transform', 'none');
+    await page.keyboard.press('Escape');
+    await expect.poll(() => stopped(page)).toBe(released);
+});
+
+test('a failed turn never reads or displays host failure details', async ({ page }) => {
+    const host = await open(page);
+    await submit(page, host);
+    Object.assign(host.turn, { state: 'failed', text: 'unexpected provider details' });
+    await expect(page.getByText('Couldn’t complete this turn.')).toBeVisible();
+    await expect(page.getByText('unexpected provider details')).toHaveCount(0);
+    expect(host.speech).toEqual([]);
+    await button(page, 'Stop audio').click();
+});
+
+test('leaving before microphone permission resolves releases the delayed track and never opens a socket', async ({
+    page
+}) => {
+    const host = await open(page);
+    await page.evaluate(() => {
+        const get = navigator.mediaDevices.getUserMedia;
+        navigator.mediaDevices.getUserMedia = async (constraints) => {
+            const stream = await get(constraints);
+            await new Promise<void>((resolve) =>
+                window.addEventListener('grant', () => resolve(), { once: true })
+            );
+            return stream;
+        };
+    });
+    await button(page, 'Start live audio').click();
+    await expect.poll(() => stopped(page)).toBe('live');
+    await button(page, 'Stop audio').click();
+    await page.evaluate(() => window.dispatchEvent(new Event('grant')));
+    await expect.poll(() => stopped(page)).toBe(released);
+    expect(host.starts).toEqual([]);
+    expect(host.tickets).toEqual([]);
 });

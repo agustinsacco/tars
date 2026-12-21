@@ -97,7 +97,8 @@ const TurnBody = z.object({
     voice: z
         .strictObject({
             transcript: z.string().min(1).max(32000),
-            instructions: z.string().trim().max(1000)
+            instructions: z.string().trim().max(1000),
+            live: z.boolean().optional()
         })
         .optional(),
     private: z.boolean().optional(),

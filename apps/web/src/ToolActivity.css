@@ -1,0 +1,101 @@
+.toolActivity {
+    margin: 2px 0 8px;
+    max-width: 100%;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: #0b0b0d;
+    font: 500 12.5px/1.4 var(--code);
+    color: var(--muted, #a1a1aa);
+}
+.toolActivity[data-state='running'] {
+    border-color: #4a3220;
+}
+.toolHeader {
+    width: 100%;
+    min-height: 38px;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    text-align: left;
+    color: inherit;
+}
+.toolHeader:hover {
+    color: var(--text);
+}
+.toolTitle {
+    flex: none;
+    color: var(--text);
+}
+.toolNames {
+    min-width: 0;
+}
+.toolTime {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.toolChevron {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    transition: rotate 0.18s;
+}
+.toolHeader[aria-expanded='true'] .toolChevron {
+    rotate: 180deg;
+}
+.toolCards {
+    list-style: none;
+    margin: 0;
+    padding: 2px 10px 8px;
+    border-top: 1px solid var(--edge);
+}
+.toolCard {
+    min-height: 30px;
+    gap: 8px;
+}
+.toolLabel {
+    min-width: 0;
+    color: var(--text);
+}
+.toolState {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.toolGlyph {
+    width: 14px;
+    height: 14px;
+    flex: none;
+}
+.toolGlyph.tool-done {
+    color: var(--signal);
+}
+.toolGlyph.tool-failed {
+    color: #f87171;
+}
+.toolGlyph.tool-running {
+    color: var(--signal);
+    animation: toolSpin 0.9s linear infinite;
+}
+@keyframes toolSpin {
+    to {
+        rotate: 360deg;
+    }
+}
+@media (max-width: 420px) {
+    .toolNames {
+        display: none;
+    }
+    .toolCard {
+        flex-wrap: wrap;
+        row-gap: 0;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .toolGlyph.tool-running {
+        animation: none;
+    }
+}

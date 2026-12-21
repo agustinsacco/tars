@@ -1,9 +1,10 @@
 import { DuplexLink, FrameClock, type Frame } from './duplex';
 import { mobile, native, type Client, ApiError } from './api';
+import { NativeSpeaker } from './nativeSpeaker';
 import { playSpeechStream } from './stream';
 import { speechChunks } from './wav';
 import { decodeRealtimePcm, frameMs, RealtimePcm, realtimeRate } from './realtimePcm';
-import { maxSeconds, SpeechDetector, wav } from './wav';
+import type { AudioPrefs } from './voice';
 
 export interface LiveAudio {
     phase: 'opening' | 'live' | 'stopped';
@@ -11,7 +12,9 @@ export interface LiveAudio {
     reading?: boolean;
     readError?: boolean;
     muted: boolean;
-    caption: string;
+    speaking?: boolean;
+    playing?: boolean;
+    tail?: boolean;
     transcript?: string;
     note?: string;
     error?: string;
@@ -21,33 +24,23 @@ export interface LiveAudio {
     roundTripMs?: number;
     jitterMs?: number;
     buffered?: number;
-    dropped?: number;
     level?: number;
-    renewals?: number;
 }
 
 export const idleAudio: LiveAudio = {
     phase: 'stopped',
     mic: false,
     muted: false,
-    caption: '',
     frames: 0,
     late: 0
 };
 
 type Diagnostic =
     | {
-          event:
-              | 'capture'
-              | 'playback'
-              | 'transcription'
-              | 'speech'
-              | 'roundtrip'
-              | 'jitter'
-              | 'stream_ready';
+          event: 'capture' | 'speech' | 'roundtrip' | 'jitter' | 'stream_ready';
           ms: number;
       }
-    | { event: 'interruption' | 'overrun' | 'drop' | 'disconnect'; count: number }
+    | { event: 'interruption' | 'overrun' | 'disconnect'; count: number }
     | { event: 'delegate'; turnId: string }
     | { event: 'quality'; rating: 1 | 2 | 3 | 4 | 5 };
 
@@ -55,11 +48,15 @@ export function supportsDuplex() {
     return (
         !!window.AudioContext &&
         (mobile
-            ? !!window.__tarsDuplex
-            : !!window.WebSocket && !!navigator.mediaDevices?.getUserMedia)
+            ? typeof window.__tarsDuplex?.play === 'function' &&
+              typeof window.__tarsDuplex.flush === 'function'
+            : !!window.WebSocket &&
+              !!window.AudioWorkletNode &&
+              !!navigator.mediaDevices?.getUserMedia)
     );
 }
 
+const silence = btoa('\0'.repeat(6400));
 const interrupted = 'Audio interrupted. Start a new session to reconnect.';
 
 /** One user-authorized session. No session state or audio is written to storage. */
@@ -68,7 +65,6 @@ export class RealtimeAudio {
     private state: LiveAudio = { ...idleAudio, phase: 'opening' };
     private readonly abort = new AbortController();
     private readonly pcm = new RealtimePcm();
-    private readonly clips = new Set<AudioBufferSourceNode>();
     private audio?: AudioContext;
     private input?: MediaStream;
     private node?: AudioWorkletNode;
@@ -79,54 +75,78 @@ export class RealtimeAudio {
     private readonly clock = new FrameClock();
     private started = 0;
     private captured = false;
-    private suppressUntil = 0;
-    private ignoreBefore = 0;
-    private lastDropReport = -Infinity;
-    private dropCount = 0;
-    private cursor = 0;
     private echoUntil = 0;
-    private played = false;
+    private overlapQuietMs = 0;
+    private ambient = 0;
+    private readonly mutedFrames = new Set<number>();
     private interruptMs = 0;
-    private interruptUntil = 0;
     private outputLevel = 0;
     private micLevel = 0;
-    private vad = new SpeechDetector();
-    private speech: Float32Array[] = [];
-    private overlap = false;
-    private tooLong = false;
-    private transcribing = false;
-    private skipped = false;
+    private lastFinal?: string;
     private reading?: AbortController;
+    private meter?: AnalyserNode;
+    private readonly output = new Float32Array(1024);
 
-    // A final Core answer is never passed to Haru. Keep the model clock running on
-    // silence and exclude the playback and its echo tail from both mic consumers.
+    constructor(
+        private api: Client,
+        private render: (state: LiveAudio) => void,
+        private prefs: AudioPrefs,
+        private submit: (source: RealtimeAudio, id: string, text: string) => void
+    ) {}
+
+    // Only the latest uninterrupted utterance can speak, once, on its original session.
+    deliver(id: string, answer: string) {
+        if (id !== this.readId) return;
+        this.readId = undefined;
+        if (answer && this.active() && !this.state.muted) void this.readAnswer(answer);
+    }
+
+    cancel(id: string) {
+        if (this.readId === id) this.readId = undefined;
+    }
+
     stopReading() {
+        this.readId = undefined;
         this.reading?.abort();
     }
-    async readAnswer(answer: string) {
-        if (this.reading || !this.active() || !this.audio || this.state.phase !== 'live') return;
+
+    private async readAnswer(answer: string) {
+        if (this.reading || !this.audio || this.state.phase !== 'live') return;
         const control = (this.reading = new AbortController());
         const signal = AbortSignal.any([control.signal, this.abort.signal]);
         const audio = this.audio;
-        this.silence();
-        this.speech = [];
-        this.vad = new SpeechDetector();
-        this.overlap = this.tooLong = this.skipped = false;
-        this.update({ reading: true, readError: false, caption: '' });
+        const speed = parseFloat(this.prefs.speed);
+        this.update({ reading: true, readError: false });
         const start = performance.now();
+        const speaker = this.bridge
+            ? new NativeSpeaker(this.bridge, speed, signal, (level) => {
+                  this.outputLevel = level;
+              })
+            : undefined;
         let played = false,
             stream = true;
         const ready = () => {
-            if (!played)
-                this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
+            signal.throwIfAborted();
+            if (played) return;
             played = true;
+            this.outputLevel = 0;
+            this.update({ playing: true });
+            this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
         };
         try {
+            const meter = audio.createAnalyser();
+            if (!speaker) this.meter = meter;
+            meter.fftSize = this.output.length;
             for (const text of speechChunks(answer)) {
                 signal.throwIfAborted();
                 if (stream) {
                     try {
-                        await playSpeechStream(this.api, text, signal, audio, { ready });
+                        await playSpeechStream(this.api, text, signal, audio, {
+                            ready,
+                            speed,
+                            speaker,
+                            meter
+                        });
                         continue;
                     } catch (error) {
                         if (
@@ -146,9 +166,16 @@ export class RealtimeAudio {
                 );
                 const buffer = await audio.decodeAudioData(bytes);
                 signal.throwIfAborted();
+                if (speaker) {
+                    ready();
+                    await speaker.push(buffer);
+                    continue;
+                }
                 const source = audio.createBufferSource();
                 source.buffer = buffer;
-                source.connect(audio.destination);
+                source.playbackRate.value = speed;
+                source.connect(meter);
+                meter.connect(audio.destination);
                 const cancel = () => source.stop();
                 signal.addEventListener('abort', cancel, { once: true });
                 try {
@@ -160,27 +187,21 @@ export class RealtimeAudio {
                 } finally {
                     signal.removeEventListener('abort', cancel);
                     source.disconnect();
+                    meter.disconnect();
                 }
             }
+            await speaker?.drain();
         } catch {
             if (!signal.aborted) this.update({ readError: true });
         } finally {
+            speaker?.close(!!this.state.readError);
+            this.meter?.disconnect();
+            this.meter = undefined;
             this.reading = undefined;
-            this.suppressUntil = this.echoUntil =
-                audio.currentTime + 0.35 + (audio.outputLatency || 0);
-            this.ignoreBefore = this.clock.next;
-            if (this.active()) this.update({ reading: false });
+            if (played) this.echoUntil = audio.currentTime + 0.3 + (audio.outputLatency || 0);
+            if (this.active()) this.update({ reading: false, playing: false, tail: played });
         }
     }
-
-    constructor(
-        private api: Client,
-        private render: (state: LiveAudio) => void,
-        private prefs: { barge: boolean; haptic: boolean; sensitivity?: string } = {
-            barge: true,
-            haptic: false
-        }
-    ) {}
 
     private update(patch: Partial<LiveAudio>) {
         this.state = { ...this.state, ...patch };
@@ -197,28 +218,9 @@ export class RealtimeAudio {
             void this.api.request('diagnostics', 'POST', { id: this.id, ...event }).catch(() => {});
     }
 
-    private silence() {
-        for (const clip of this.clips) {
-            clip.onended = null;
-            clip.stop();
-            clip.disconnect();
-        }
-        this.clips.clear();
-        this.cursor = 0;
-        this.ignoreBefore = this.clock.next;
-        try {
-            this.bridge?.flush();
-        } catch {
-            /* Activity teardown already revoked the output. */
-        }
-    }
-
     toggleMute() {
         if (!this.active()) return;
-        if (!this.state.muted) {
-            this.silence();
-            this.report({ event: 'interruption', count: 1 });
-        }
+        this.stopReading();
         this.update({ muted: !this.state.muted });
     }
 
@@ -239,13 +241,11 @@ export class RealtimeAudio {
             track.onended = track.onmute = null;
             track.stop();
         });
-        this.silence();
         if (this.audio) {
             this.audio.onstatechange = null;
             void this.audio.close().catch(() => {});
         }
 
-        this.speech = [];
         this.link?.close();
         this.link = undefined;
         if (this.id) this.release(this.id);
@@ -317,7 +317,8 @@ export class RealtimeAudio {
             if (!this.active()) return;
             this.update({ mic: true });
             const { id } = await this.api.request<{ id: string }>('realtime/start', 'POST', {
-                consent: true
+                consent: true,
+                stream: 2
             });
             if (typeof id !== 'string' || !/^([\da-f]{8}-)([\da-f]{4}-){3}[\da-f]{12}$/i.test(id))
                 throw Error();
@@ -364,37 +365,32 @@ export class RealtimeAudio {
         return Math.sqrt(sum / samples.length);
     }
 
-    // Stop buffered output locally during a strong post-AEC interruption. The
-    // microphone continues to feed Haru, never turning overlap into a command.
-    private interrupt(data: Float32Array, rate: number, now: number) {
-        if (
-            !this.prefs.barge ||
-            this.state.muted ||
-            (now > this.cursor + 0.04 && now > this.interruptUntil)
-        ) {
-            this.interruptMs = 0;
-            return;
+    // The local post-AEC detector can stop speech, never authorize a turn. Keep
+    // overlap and the speaker tail out of the recognizer even when barging in.
+    private interrupt(level: number, ms: number) {
+        if (this.state.playing && this.meter) {
+            this.meter.getFloatTimeDomainData(this.output);
+            this.outputLevel = Math.max(
+                this.rms(this.output),
+                this.outputLevel * Math.exp(-ms / 400)
+            );
         }
-        const ms = (1000 * data.length) / rate;
-        this.outputLevel *= Math.exp(-ms / 350);
-        if (this.rms(data) < Math.max(0.045, this.outputLevel * 1.1)) {
+        const threshold = this.state.playing ? Math.max(0.045, this.outputLevel * 1.1) : 0.018;
+        if (level < threshold || (this.state.playing && !this.prefs.barge)) {
             this.interruptMs = 0;
             return;
         }
         this.interruptMs += ms;
-        const threshold =
+        const delay =
             this.prefs.sensitivity === 'Quick'
                 ? 60
                 : this.prefs.sensitivity === 'Gentle'
                   ? 160
                   : 100;
-        if (this.interruptMs < threshold) return;
-        if (now >= this.interruptUntil) {
-            this.silence();
+        if (this.interruptMs < delay) return;
+        if (this.reading && !this.reading.signal.aborted)
             this.report({ event: 'interruption', count: 1 });
-        }
-        this.interruptUntil = now + 0.18;
-        this.ignoreBefore = this.clock.next;
+        this.stopReading();
     }
 
     private capture(data: Float32Array, rate: number) {
@@ -406,38 +402,44 @@ export class RealtimeAudio {
                 this.captured = true;
                 this.report({ event: 'capture', ms: Math.round(performance.now() - this.started) });
             }
-            const audio = this.audio!;
-            if (this.reading || audio.currentTime < this.suppressUntil) data.fill(0);
-            else this.interrupt(data, rate, audio.currentTime);
-            this.micLevel = Math.max(this.micLevel * 0.9, this.rms(data));
-            this.pcm.push(data, rate, (pcm) => this.enqueue(pcm));
-            if (this.active()) this.detect(data, audio, rate);
+            const level = this.rms(data);
+            this.micLevel = Math.max(this.micLevel * 0.9, level);
+            const elapsed = (1000 * data.length) / rate;
+            this.interrupt(level, elapsed);
+            const echo = !!this.state.playing || this.audio!.currentTime < this.echoUntil;
+            // Learn quiet room noise only before playback. A steady mic offset must
+            // not hold the gate shut, and overlapping speech cannot raise the floor.
+            if (!echo && !this.overlapQuietMs && !this.state.speaking && level < 0.012) {
+                this.ambient += (level - this.ambient) * (1 - Math.exp(-elapsed / 240));
+            }
+            // A negation may have been lost to echo cancellation. Discard the entire
+            // overlapping utterance, not just its prefix, until a fresh quiet gap.
+            const threshold = Math.min(0.016, Math.max(0.004, this.ambient * 1.6));
+            if ((echo || this.overlapQuietMs > 0) && level >= threshold) {
+                this.overlapQuietMs = 820;
+            } else if (this.overlapQuietMs > 0) {
+                this.overlapQuietMs = Math.max(0, this.overlapQuietMs - elapsed);
+            }
+            const muted = echo || this.overlapQuietMs > 0;
+            // Zero samples before resampling too: a 133 ms frame can straddle the tail.
+            if (muted) data.fill(0);
+            else if (this.state.tail) this.update({ tail: false });
+            this.pcm.push(data, rate, (pcm) => this.enqueue(pcm, muted));
         } catch {
             this.stop(interrupted);
         }
     }
 
-    private enqueue(pcm: string) {
-        const now = performance.now();
-        if (this.clock.depth && now - this.clock.oldest > 3500) {
-            this.report({ event: 'overrun', count: 1 });
-            this.stop('No audio response for two seconds. Tap to restart.');
-            return;
-        }
-        const seq = this.clock.push(now);
+    private enqueue(pcm: string, muted: boolean) {
+        const seq = this.clock.push(performance.now());
         if (seq === undefined) {
-            this.drop(now);
+            // A missing word could change the meaning of an automatic submission.
+            this.report({ event: 'overrun', count: 1 });
+            this.stop('Audio fell behind. Check the connection and start again.');
             return;
         }
-        this.link!.send({ seq, pcm });
-    }
-
-    private drop(now: number) {
-        this.dropCount++;
-        if (now - this.lastDropReport > 3000) {
-            this.lastDropReport = now;
-            this.report({ event: 'drop', count: this.dropCount });
-        }
+        if (muted) this.mutedFrames.add(seq);
+        this.link!.send({ seq, pcm: muted ? silence : pcm, muted });
     }
 
     private receive(frame: Frame) {
@@ -445,156 +447,58 @@ export class RealtimeAudio {
         if (
             !Number.isFinite(frame.ms) ||
             frame.ms < 0 ||
-            (frame.caption !== undefined && typeof frame.caption !== 'string')
+            frame.pcm !== '' ||
+            typeof frame.speaking !== 'boolean' ||
+            (frame.skipped !== undefined && typeof frame.skipped !== 'boolean') ||
+            [frame.partial, frame.final].some(
+                (v) => v !== undefined && (typeof v !== 'string' || v.length > 32000)
+            )
         )
             throw Error();
         const elapsed = this.clock.receive(frame.seq, performance.now());
-        const output = decodeRealtimePcm(frame.pcm);
-        const suppress =
-            this.reading ||
-            frame.seq < this.ignoreBefore ||
-            this.audio!.currentTime < Math.max(this.suppressUntil, this.interruptUntil) ||
-            elapsed > 1000;
-        if (!suppress && !this.state.muted && output?.some(Boolean))
-            this.play(output, frame.pcm, elapsed);
+        const muted = this.mutedFrames.delete(frame.seq);
         if (frame.seq % 38 === 0) {
             this.report({ event: 'roundtrip', ms: Math.round(elapsed) });
             this.report({ event: 'jitter', ms: Math.round(this.clock.jitter) });
         }
-        this.update({
+        const update: Partial<LiveAudio> = {
             frames: frame.seq + 1,
             late: this.state.late + Number(elapsed > frameMs),
             roundTripMs: Math.round(elapsed),
             engineMs: Math.round(frame.ms),
             jitterMs: Math.round(this.clock.jitter),
             buffered: this.clock.depth,
-            dropped: this.dropCount,
             level: Math.min(
                 1,
-                Math.max(
-                    this.micLevel,
-                    !suppress && !this.state.muted && output ? this.rms(output) : 0
-                ) * 6
-            ),
-            renewals: (this.state.renewals ?? 0) + Number(frame.renewed === true),
-            caption: suppress
-                ? this.state.caption
-                : ((frame.renewed ? '' : this.state.caption) + (frame.caption ?? '')).slice(-350)
-        });
-    }
-
-    private play(output: Float32Array, pcm: string, elapsed: number) {
-        const audio = this.audio!;
-        const now = audio.currentTime;
-        if (this.cursor - now > (3 * frameMs) / 1000) {
-            this.drop(performance.now());
-            this.silence();
+                Math.max(this.micLevel, this.state.playing ? this.outputLevel : 0) * 6
+            )
+        };
+        if (!muted && !this.state.playing && this.audio!.currentTime >= this.echoUntil) {
+            const final = frame.final?.trim();
+            const partial = frame.partial?.trim();
+            update.speaking = frame.speaking;
+            if (frame.skipped) {
+                this.stopReading();
+                update.transcript = undefined;
+                update.note = 'Speech skipped. Try a shorter phrase.';
+            } else if (final) {
+                update.transcript = update.note = undefined;
+                if (final !== this.lastFinal) {
+                    this.stopReading();
+                    this.lastFinal = final;
+                    update.speaking = false;
+                    update.readError = false;
+                    const id = crypto.randomUUID();
+                    if (!this.state.muted) this.readId = id;
+                    this.submit(this, id, final);
+                }
+            } else if (frame.speaking || partial) {
+                this.stopReading();
+                this.lastFinal = undefined;
+                update.note = undefined;
+                if (partial) update.transcript = partial;
+            }
         }
-        const at = Math.max(this.cursor, now + (this.bridge ? 0 : this.clock.lead / 1000));
-        this.outputLevel = this.rms(output);
-        if (this.bridge) this.bridge.play(pcm);
-        else {
-            const clip = audio.createBufferSource();
-            clip.buffer = audio.createBuffer(1, output.length, realtimeRate);
-            clip.buffer.getChannelData(0).set(output);
-            clip.connect(audio.destination);
-            clip.onended = () => {
-                this.clips.delete(clip);
-                clip.disconnect();
-            };
-            clip.start(at);
-            this.clips.add(clip);
-        }
-        this.cursor = at + output.length / realtimeRate;
-        this.echoUntil = this.cursor + 0.25 + (audio.outputLatency || 0);
-        if (!this.played) {
-            this.played = true;
-            this.report({ event: 'playback', ms: Math.round(elapsed + (at - now) * 1000) });
-        }
-    }
-
-    private detect(data: Float32Array, audio: AudioContext, rate: number) {
-        const endpoint = this.vad.push(data, rate);
-        // Keep detecting pauses while a request is pinned. Clearing it mid-sentence must
-        // never make a truncated tail eligible for the next confirmation.
-        if (this.transcribing || this.state.transcript || this.skipped) {
-            this.skipped = this.vad.speaking && !endpoint;
-            if (endpoint) this.vad = new SpeechDetector();
-            return;
-        }
-        // Check pre-roll as well as speech and the endpoint pause. Never submit a truncated tail.
-        if (this.vad.speaking && this.echoUntil && audio.currentTime < this.echoUntil + 0.32)
-            this.overlap = true;
-        if (!this.tooLong) this.speech.push(data);
-        if (!this.vad.speaking && this.speech.length > 16) this.speech.shift();
-        const length = this.speech.length * data.length;
-        if (length >= maxSeconds * rate) {
-            this.tooLong = true;
-            this.speech = [];
-        }
-        if (!endpoint) return;
-        const frames = this.speech;
-        const unsafe = this.overlap || this.tooLong;
-        this.speech = [];
-        this.vad = new SpeechDetector();
-        this.overlap = this.tooLong = false;
-        if (unsafe) {
-            this.update({
-                note: frames.length
-                    ? 'Overlapping speech skipped. Mute live voice and try again.'
-                    : 'Too long. Try a shorter request.'
-            });
-            return;
-        }
-        const samples = new Float32Array(length);
-        frames.forEach((frame, i) => samples.set(frame, i * data.length));
-        void this.transcribe(wav(samples, rate));
-    }
-
-    private async transcribe(blob: Blob) {
-        this.transcribing = true;
-        this.update({ note: 'Transcribing microphone…' });
-        const start = performance.now();
-        try {
-            const { text } = await this.api.request<{ text: string }>(
-                'voice/transcribe',
-                'POST',
-                blob,
-                this.abort.signal
-            );
-            if (!this.active()) return;
-            this.report({ event: 'transcription', ms: Math.round(performance.now() - start) });
-            const transcript = text.trim();
-            this.update(
-                transcript
-                    ? { transcript, note: undefined }
-                    : { note: 'No speech recognized. Try again.' }
-            );
-        } catch {
-            if (this.active())
-                this.update({
-                    note: 'Transcription unavailable. You can keep talking or type to Core.'
-                });
-        } finally {
-            this.transcribing = false;
-        }
-    }
-
-    dismiss() {
-        if (this.active()) this.update({ transcript: undefined });
-    }
-
-    deliver(id: string, answer: string) {
-        if (id !== this.readId) return;
-        this.readId = undefined;
-        if (answer && this.active()) void this.readAnswer(answer);
-    }
-
-    confirm(transcript: string, read = false) {
-        if (!this.active() || !transcript || this.state.transcript !== transcript) return;
-        this.dismiss();
-        const id = crypto.randomUUID();
-        this.readId = read ? id : undefined;
-        return id;
+        this.update(update);
     }
 }

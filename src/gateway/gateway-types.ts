@@ -1,9 +1,60 @@
 import type { CoreStage } from './diagnostics.js';
-/** The user transcript is the turn text. A speech frontend may supply a separate advisory interpretation. */
+/**
+ * The user transcript is the turn text. A speech frontend may supply a separate advisory
+ * interpretation. `live: true` marks a transcript finalized by the live voice pipeline; it is
+ * only admitted for shared, attachment-free turns with empty instructions. The gateway passes
+ * `live` to the run only when true.
+ */
 export interface VoiceHandoff {
     transcript: string;
     instructions: string;
+    live?: boolean;
 }
+
+/**
+ * Fixed, owner-visible tool card metadata. Only these names and summaries ever cross the API or
+ * reach storage, so arguments, results, reasoning and provider errors cannot leak through them.
+ */
+export const TOOL_ACTIVITY_LABELS = {
+    memory: 'Memory',
+    calendar: 'Calendar',
+    mail: 'Mail headers',
+    workers: 'Workers',
+    skills: 'Skills'
+} as const;
+export type ToolActivityName = keyof typeof TOOL_ACTIVITY_LABELS;
+export const TOOL_ACTIVITY_SUMMARIES = [
+    'Found results',
+    'Nothing found',
+    'Partial results',
+    'Reminders only',
+    'No connected source',
+    'Not authorized',
+    'Unavailable'
+] as const;
+export type ToolActivitySummary = (typeof TOOL_ACTIVITY_SUMMARIES)[number];
+export const TOOL_ACTIVITY_STATES = ['running', 'done', 'failed', 'cancelled'] as const;
+export const MAX_TOOL_ACTIVITY = 12;
+
+/** One tool card. `elapsedMs` is the final duration, or the time so far while running. */
+export interface ToolActivity {
+    name: ToolActivityName;
+    label: string;
+    state: (typeof TOOL_ACTIVITY_STATES)[number];
+    elapsedMs: number;
+    summary?: ToolActivitySummary;
+}
+
+export function isToolActivityName(name: string): name is ToolActivityName {
+    return Object.hasOwn(TOOL_ACTIVITY_LABELS, name);
+}
+
+export function isToolActivitySummary(summary: unknown): summary is ToolActivitySummary {
+    return (TOOL_ACTIVITY_SUMMARIES as readonly unknown[]).includes(summary);
+}
+
+/** Settles one tool card. Unknown summaries are dropped; only the first call counts. */
+export type ToolActivityFinish = (state: 'done' | 'failed', summary?: string) => void;
 
 /** Validated, in-memory input only. Never persist or log the base64 data. */
 export interface Attachment {
@@ -29,6 +80,17 @@ export interface LiveTurn {
     attachments: Attachment[];
     /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */
     update: (event: { delta?: string; activity?: string; reset?: boolean }) => void;
+    /**
+     * Starts a tool card for an allowlisted {@link ToolActivityName}; other names are ignored.
+     * Absent on private and attachment turns.
+     */
+    tool?: (name: string) => ToolActivityFinish;
+    /**
+     * Up to six earlier completed shared messages, oldest first, bounded in length. Never
+     * includes file, private or unfinished turns. Ephemeral context: do not log or persist it.
+     * Absent on private and attachment turns.
+     */
+    recent?: (liveOnly?: boolean) => Array<{ role: 'user' | 'assistant'; text: string }>;
 }
 
 /**

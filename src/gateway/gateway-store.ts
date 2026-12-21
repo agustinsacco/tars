@@ -13,6 +13,12 @@ import {
     randomKey,
     sha256Hex
 } from './gateway-secrets.js';
+import {
+    MAX_TOOL_ACTIVITY,
+    TOOL_ACTIVITY_LABELS,
+    TOOL_ACTIVITY_SUMMARIES,
+    type ToolActivity
+} from './gateway-types.js';
 
 export const TURN_STATES = ['queued', 'running', 'done', 'failed', 'cancelled'] as const;
 export type TurnState = (typeof TURN_STATES)[number];
@@ -24,6 +30,10 @@ export const MAX_PENDING_PAIRINGS = 5;
 const LAST_SEEN_RESOLUTION_MS = 60 * 1000;
 export const TRUSTED_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const SCHEMA_VERSION = 4;
+/** Earlier completed shared messages offered as ephemeral context, and their length bound. */
+export const MAX_RECENT_MESSAGES = 6;
+export const MAX_RECENT_MESSAGE_CHARS = 1000;
+const MAX_TOOL_ELAPSED_MS = 24 * 60 * 60 * 1000;
 const ACTIVE_DEVICE = 'revoked_at IS NULL AND (trusted_host IS NULL OR created_at > ?)';
 
 export interface GatewayDevice {
@@ -66,7 +76,13 @@ export interface HistoryMessage {
     text: string;
     at: string;
     files?: { name: string; mime: string }[];
+    /** Tool cards of the turn, on its assistant message only. */
+    tools?: ToolActivity[];
 }
+/** Settled tool card as stored. The label is derived from the name when read. */
+export type StoredToolActivity = Omit<ToolActivity, 'label' | 'state'> & {
+    state: Exclude<ToolActivity['state'], 'running'>;
+};
 export interface HistoricalPiMessage {
     id: string;
     role: HistoryMessage['role'];
@@ -114,8 +130,43 @@ const MessageRow = z.object({
     role: z.enum(['user', 'assistant']),
     text: z.string(),
     at: z.number(),
-    files: z.string().nullable()
+    files: z.string().nullable(),
+    tools: z.string().nullable()
 });
+const RecentRow = z.object({ role: z.enum(['user', 'assistant']), text: z.string() });
+const StoredTools = z
+    .array(
+        z.strictObject({
+            name: z.enum(Object.keys(TOOL_ACTIVITY_LABELS) as [keyof typeof TOOL_ACTIVITY_LABELS]),
+            state: z.enum(['done', 'failed', 'cancelled']),
+            elapsedMs: z.number().int().min(0).max(MAX_TOOL_ELAPSED_MS),
+            summary: z.enum(TOOL_ACTIVITY_SUMMARIES).optional()
+        })
+    )
+    .min(1)
+    .max(MAX_TOOL_ACTIVITY);
+
+/** Tolerates a corrupt or foreign row by omitting its cards, never failing history. */
+function readTools(json: string | null): ToolActivity[] | undefined {
+    if (!json) return undefined;
+    let value: unknown;
+    try {
+        value = JSON.parse(json);
+    } catch {
+        return undefined;
+    }
+    const parsed = StoredTools.safeParse(value);
+    return parsed.success
+        ? parsed.data.map((tool) => ({ ...tool, label: TOOL_ACTIVITY_LABELS[tool.name] }))
+        : undefined;
+}
+
+function boundText(text: string, max: number): string {
+    if (text.length <= max) return text;
+    return Array.from(text.slice(0, max * 2))
+        .slice(0, max)
+        .join('');
+}
 
 function databaseVersion(db: DatabaseSync): number {
     return z.object({ user_version: z.number() }).parse(db.prepare('PRAGMA user_version').get())
@@ -223,6 +274,9 @@ export class GatewayStore {
             CREATE TABLE IF NOT EXISTS imported_pi_messages(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, role TEXT NOT NULL CHECK(role IN ('user','assistant')), text TEXT NOT NULL, at INTEGER NOT NULL);
             CREATE INDEX IF NOT EXISTS messages_time ON messages(at,seq);
             CREATE INDEX IF NOT EXISTS imported_pi_messages_time ON imported_pi_messages(at,seq);
+            -- Additive within schema 4: older releases ignore it, so rolling back keeps working.
+            CREATE TABLE IF NOT EXISTS live_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id));
+            CREATE TABLE IF NOT EXISTS turn_tools(turn_id TEXT PRIMARY KEY REFERENCES turns(id), tools TEXT NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
             if (
@@ -473,6 +527,7 @@ export class GatewayStore {
         requestMac: string;
         text: string;
         files?: HistoryMessage['files'];
+        liveVoice?: boolean;
     }): void {
         const now = this.now();
         this.transaction(() => {
@@ -482,6 +537,8 @@ export class GatewayStore {
                 )
                 .run(input.id, input.deviceId, input.isPrivate ? 1 : 0, input.requestMac, now, now);
             if (!input.isPrivate) {
+                if (input.liveVoice && !input.files?.length)
+                    this.db.prepare('INSERT INTO live_turns(turn_id) VALUES (?)').run(input.id);
                 if (
                     this.db
                         .prepare('SELECT 1 FROM imported_pi_messages WHERE id IN (?,?)')
@@ -505,9 +562,15 @@ export class GatewayStore {
     /**
      * Moves a non-terminal turn forward. Returns false when the turn already reached a terminal
      * state, so a late result can never overwrite a cancellation. A shared `done` turn records the
-     * assistant reply in history within the same transaction.
+     * assistant reply in history within the same transaction. Settled `tools` are stored with a
+     * terminal shared turn without files, in the same transaction; otherwise they are dropped.
      */
-    updateTurn(id: string, state: Exclude<TurnState, 'queued'>, result: string | null): boolean {
+    updateTurn(
+        id: string,
+        state: Exclude<TurnState, 'queued'>,
+        result: string | null,
+        tools?: readonly StoredToolActivity[]
+    ): boolean {
         const now = this.now();
         return this.transaction(() => {
             const turn = this.findTurn(id);
@@ -523,8 +586,55 @@ export class GatewayStore {
                         "INSERT INTO messages(id, turn_id, role, text, at) VALUES (?,?,'assistant',?,?)"
                     )
                     .run(`${id}.assistant`, id, result, now);
+            // Invalid cards are dropped rather than failing the state change.
+            const cards = tools?.length ? StoredTools.safeParse(tools) : undefined;
+            if (
+                cards?.success &&
+                state !== 'running' &&
+                !turn.isPrivate &&
+                !this.db
+                    .prepare('SELECT 1 FROM messages WHERE turn_id=? AND files IS NOT NULL')
+                    .get(id)
+            )
+                this.db
+                    .prepare('INSERT OR REPLACE INTO turn_tools(turn_id, tools) VALUES (?,?)')
+                    .run(id, JSON.stringify(cards.data));
             return true;
         });
+    }
+    /** Tool cards of a terminal shared turn, if any were recorded. */
+    turnTools(id: string): ToolActivity[] | undefined {
+        const row = this.db.prepare('SELECT tools FROM turn_tools WHERE turn_id=?').get(id);
+        return row ? readTools(z.object({ tools: z.string() }).parse(row).tools) : undefined;
+    }
+    /**
+     * Ephemeral context for the turn `id`: the latest completed shared turns admitted before it,
+     * up to {@link MAX_RECENT_MESSAGES} messages, oldest first. Turns with files, private, active,
+     * failed or cancelled turns and imported messages are never included.
+     */
+    recentMessages(
+        id: string,
+        liveOnly = false
+    ): Array<{ role: 'user' | 'assistant'; text: string }> {
+        return this.db
+            .prepare(
+                `WITH earlier AS (
+                    SELECT u.turn_id, u.seq FROM messages u JOIN turns t ON t.id=u.turn_id
+                    WHERE u.role='user' AND u.files IS NULL AND t.state='done' AND t.private=0
+                      AND u.seq < (SELECT seq FROM messages WHERE id=?)
+                    ORDER BY u.seq DESC LIMIT ?
+                 )
+                 SELECT m.role, m.text FROM earlier e JOIN messages m
+                   ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
+                 WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
+                 ORDER BY e.seq, m.role='assistant'`
+            )
+            .all(`${id}.user`, Math.ceil(MAX_RECENT_MESSAGES / 2), liveOnly ? 1 : 0)
+            .map((raw) => {
+                const { role, text } = RecentRow.parse(raw);
+                return { role, text: boundText(text, MAX_RECENT_MESSAGE_CHARS) };
+            })
+            .slice(-MAX_RECENT_MESSAGES);
     }
     /**
      * Startup recovery: work admitted by a previous process is marked failed, never re-run.
@@ -588,23 +698,27 @@ export class GatewayStore {
         return this.db
             .prepare(
                 `WITH timeline AS NOT MATERIALIZED (
-                    SELECT id, role, text, at, files, 1 AS origin, seq FROM messages
+                    SELECT id, role, text, at, files, 1 AS origin, seq, turn_id FROM messages
                     UNION ALL
-                    SELECT id, role, text, at, NULL AS files, 0 AS origin, seq FROM imported_pi_messages
+                    SELECT id, role, text, at, NULL AS files, 0 AS origin, seq, NULL AS turn_id FROM imported_pi_messages
                  )
-                 SELECT id, role, text, at, files FROM timeline ${where}
+                 SELECT id, role, text, at, files,
+                   CASE WHEN role='assistant' THEN (SELECT tools FROM turn_tools WHERE turn_tools.turn_id=timeline.turn_id) END AS tools
+                 FROM timeline ${where}
                  ORDER BY at DESC, origin DESC, seq DESC LIMIT ?`
             )
             .all(...params, limit)
             .reverse()
             .map((raw) => {
-                const { id, role, text, at, files } = MessageRow.parse(raw);
+                const { id, role, text, at, files, tools } = MessageRow.parse(raw);
+                const cards = readTools(tools);
                 return {
                     id,
                     role,
                     text,
                     at: iso(at),
-                    ...(files && { files: MessageFiles.parse(JSON.parse(files)) })
+                    ...(files && { files: MessageFiles.parse(JSON.parse(files)) }),
+                    ...(cards && { tools: cards })
                 };
             });
     }
