@@ -15,11 +15,13 @@ import { useCoreVoice } from './VoiceStudio';
 import { VoiceManager } from './VoiceManager';
 import { AccountManager } from './AccountManager';
 import type { AudioPrefs, Mode } from './voice';
+import { speakingSpeeds, temporarySpeed } from './workspace';
 
 export const sections = {
     persona: 'How I respond',
     sound: 'Voice & touch',
     live: 'Live voice',
+    intelligence: 'Live intelligence',
     studio: 'Core voice',
     speech: 'Speech service',
     pulse: 'Pulse & delivery',
@@ -81,6 +83,14 @@ export function SettingsView({
             </div>
             <div className="eyebrow label">Intelligence</div>
             <div className="cell">
+                {!privateMode && (
+                    <Row
+                        icon="wave"
+                        title={sections.intelligence}
+                        detail="Presets, instructions & read-only tools"
+                        onClick={() => open('intelligence')}
+                    />
+                )}
                 <Row
                     icon="star"
                     title={sections.models}
@@ -328,10 +338,13 @@ export function Sound({
             )}
             <Select
                 label="Speaking speed"
-                options={['0.9×', '1.0×', '1.15×']}
+                options={speakingSpeeds}
                 value={prefs.speed}
                 onChange={(speed) => change({ ...prefs, speed })}
             />
+            {temporarySpeed(prefs.speed) && (
+                <small>This speed is temporary. Update the Android app to save it.</small>
+            )}
             <div className="eyebrow label">Audio checks · Local only</div>
             <div className="cell">
                 <Row

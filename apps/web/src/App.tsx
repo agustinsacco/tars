@@ -20,7 +20,8 @@ import { Diagnostics } from './Diagnostics';
 import { useRealtimeCore } from './RealtimeLab';
 import { VoiceStudio } from './VoiceStudio';
 import { LiveSetup } from './RealtimeProfile';
-import { readWorkspace, writeWorkspace } from './workspace';
+import { LiveIntelligence } from './LiveIntelligence';
+import { readWorkspace, speakingSpeeds, writeWorkspace } from './workspace';
 import { useConversation } from './conversation';
 import type { AudioPrefs, Mode } from './voice';
 
@@ -32,7 +33,7 @@ function preferences(): AudioPrefs {
             ? (window.__TARS_WORKSPACE__?.audio ?? {})
             : JSON.parse(localStorage.getItem('tars.audio') || '{}');
         return {
-            speed: ['0.9×', '1.0×', '1.15×'].includes(data.speed) ? data.speed : '1.0×',
+            speed: speakingSpeeds.includes(data.speed) ? data.speed : '1.0×',
             haptic: data.haptic !== false,
             barge: data.barge !== false,
             sensitivity:
@@ -224,6 +225,13 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         {(Object.keys(tabs) as Tab[]).map((t) => (
                             <Row key={t} icon={t} title={tabs[t]} onClick={() => go(t)} />
                         ))}
+                        {!privateMode && (
+                            <Row
+                                icon="wave"
+                                title={sections.intelligence}
+                                onClick={() => open('intelligence')}
+                            />
+                        )}
                         {(['memory', 'host', 'browser', 'privacy', 'sound', 'models'] as const).map(
                             (k) => (
                                 <Row
@@ -312,6 +320,8 @@ export function App({ reconnect }: { reconnect: () => void }) {
                 );
             case 'live':
                 return privateMode ? null : <LiveSetup studio={() => open('studio')} />;
+            case 'intelligence':
+                return privateMode ? null : <LiveIntelligence open={open} />;
             case 'diagnostics':
                 return privateMode ? null : <Diagnostics />;
             case 'activity':

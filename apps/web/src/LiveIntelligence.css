@@ -1,0 +1,51 @@
+.intelligence fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+.intelligence .card {
+    padding: 14px;
+    border: 1px solid var(--edge);
+    border-radius: 12px;
+    gap: 10px;
+}
+.intelligence .seg button {
+    min-height: 44px;
+    padding: 8px 4px;
+}
+.intelligence .seg .sel {
+    background: #29190e;
+    color: var(--signal);
+    font-weight: 650;
+}
+.intelligence .field {
+    grid-template-columns: minmax(0, 1fr);
+}
+.intelligence select {
+    min-height: 44px;
+    text-overflow: ellipsis;
+}
+.intelligence .intelligence-tuning {
+    padding-block: 2px;
+}
+.intelligence-tuning summary {
+    padding: 13px 0;
+    margin: 0;
+    font-weight: 600;
+}
+.intelligence-tuning details + details {
+    border-top: 1px solid var(--edge);
+}
+.intelligence-tuning .stack {
+    padding-bottom: 12px;
+    gap: 10px;
+}
+.intelligence .intelligence-range {
+    gap: 2px;
+    padding: 0;
+}
+.intelligence-range input {
+    height: 36px;
+    min-width: 0;
+    margin: 0;
+}
