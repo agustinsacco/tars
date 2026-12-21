@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.60.0](https://github.com/agustinsacco/tars/compare/v1.59.0...v1.60.0) (2026-12-21)
+
+
+### Features
+
+* replace Haru with tool-capable local Live voice and shared activity cards ([#217](https://github.com/agustinsacco/tars/issues/217)) ([1344757](https://github.com/agustinsacco/tars/commit/134475788a114f8ec6b7a48447fe47d35581a1a3))
+
 ## [1.59.0](https://github.com/agustinsacco/tars/compare/v1.58.0...v1.59.0) (2026-12-20)
 
 
