@@ -127,10 +127,28 @@
 .studio-design {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    align-items: start;
+    gap: 10px;
 }
-.studio-design small {
+.studio-design > small {
     grid-column: 1 / -1;
+}
+.studio-design .field {
+    gap: 3px;
+    font-weight: 600;
+}
+.studio-design select {
+    padding: 8px;
+    min-height: 44px;
+    background: var(--paper);
+}
+.studio-design .field small {
+    font-weight: 450;
+    line-height: 1.35;
+}
+.studio-selection .chip {
+    color: var(--signal);
+    padding: 6px 8px;
 }
 .studio-compare.stack {
     border-top: 1px solid var(--edge);
