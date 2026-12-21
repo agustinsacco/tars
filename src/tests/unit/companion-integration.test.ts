@@ -104,12 +104,11 @@ async function paired() {
     token = claim.token;
     const turn = async (text: string, isPrivate = false, id = randomUUID()) => {
         await api('turns', { text, private: isPrivate, id });
-        let result;
-        await vi.waitFor(async () => {
-            result = await api(`turns/${id}`);
+        return vi.waitFor(async () => {
+            const result = await api(`turns/${id}`);
             expect(result.state).toBe('done');
+            return result;
         });
-        return result;
     };
     return { home, api, runCompanion, turn, committed, deviceId: claim.deviceId };
 }
@@ -265,7 +264,7 @@ describe('companion over a paired HTTP session', () => {
 
     it('shares typed style settings, but only proposes changes from automatic speech', async () => {
         const { api, turn, runCompanion } = await paired();
-        expect((await turn('TARS, set your humor level to twenty-five percent.'))?.text).toContain(
+        expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(
             '25%'
         );
         expect((await api('settings')).personality.humor).toBe(25);
