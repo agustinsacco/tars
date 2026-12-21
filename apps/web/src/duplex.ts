@@ -5,6 +5,8 @@ export interface NativeDuplex {
     send(text: string): void;
     close(): void;
     startAudio(): void;
+    play(pcm: string): void;
+    flush(): void;
     stopAudio(): void;
 }
 

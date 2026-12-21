@@ -10,6 +10,7 @@ interface Playback {
     preview?: StudioProfile;
     speed?: number;
     meter?: AnalyserNode;
+    speaker?: { push(buffer: AudioBuffer): Promise<void> };
     ready?: () => void | Promise<void>;
 }
 
@@ -34,7 +35,7 @@ export async function playSpeechStream(
     text: string,
     signal: AbortSignal,
     audio: AudioContext,
-    { preview, speed = 1, meter, ready }: Playback
+    { preview, speed = 1, meter, ready, speaker }: Playback
 ): Promise<void> {
     signal.throwIfAborted();
     const queued = new Set<AudioBufferSourceNode>();
@@ -77,11 +78,15 @@ export async function playSpeechStream(
             if (!frames) {
                 await ready?.();
                 signal.throwIfAborted();
-                meter?.connect(audio.destination);
+                if (!speaker) meter?.connect(audio.destination);
                 // A short lead absorbs request jitter without waiting for the rest of the utterance.
                 cursor = audio.currentTime + 0.04;
             }
             frames += buffer.length;
+            if (speaker) {
+                await speaker.push(buffer);
+                continue;
+            }
             const clip = audio.createBufferSource();
             clip.buffer = buffer;
             clip.playbackRate.value = speed;

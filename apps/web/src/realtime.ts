@@ -1,5 +1,6 @@
 import { DuplexLink, FrameClock, type Frame } from './duplex';
 import { mobile, native, type Client, ApiError } from './api';
+import { NativeSpeaker } from './nativeSpeaker';
 import { playSpeechStream } from './stream';
 import { speechChunks } from './wav';
 import { decodeRealtimePcm, frameMs, RealtimePcm, realtimeRate } from './realtimePcm';
@@ -47,7 +48,8 @@ export function supportsDuplex() {
     return (
         !!window.AudioContext &&
         (mobile
-            ? !!window.__tarsDuplex
+            ? typeof window.__tarsDuplex?.play === 'function' &&
+              typeof window.__tarsDuplex.flush === 'function'
             : !!window.WebSocket &&
               !!window.AudioWorkletNode &&
               !!navigator.mediaDevices?.getUserMedia)
@@ -116,6 +118,11 @@ export class RealtimeAudio {
         const speed = parseFloat(this.prefs.speed);
         this.update({ reading: true, readError: false });
         const start = performance.now();
+        const speaker = this.bridge
+            ? new NativeSpeaker(this.bridge, speed, signal, (level) => {
+                  this.outputLevel = level;
+              })
+            : undefined;
         let played = false,
             stream = true;
         const ready = () => {
@@ -127,7 +134,8 @@ export class RealtimeAudio {
             this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
         };
         try {
-            const meter = (this.meter = audio.createAnalyser());
+            const meter = audio.createAnalyser();
+            if (!speaker) this.meter = meter;
             meter.fftSize = this.output.length;
             for (const text of speechChunks(answer)) {
                 signal.throwIfAborted();
@@ -136,6 +144,7 @@ export class RealtimeAudio {
                         await playSpeechStream(this.api, text, signal, audio, {
                             ready,
                             speed,
+                            speaker,
                             meter
                         });
                         continue;
@@ -157,6 +166,11 @@ export class RealtimeAudio {
                 );
                 const buffer = await audio.decodeAudioData(bytes);
                 signal.throwIfAborted();
+                if (speaker) {
+                    ready();
+                    await speaker.push(buffer);
+                    continue;
+                }
                 const source = audio.createBufferSource();
                 source.buffer = buffer;
                 source.playbackRate.value = speed;
@@ -176,9 +190,11 @@ export class RealtimeAudio {
                     meter.disconnect();
                 }
             }
+            await speaker?.drain();
         } catch {
             if (!signal.aborted) this.update({ readError: true });
         } finally {
+            speaker?.close(!!this.state.readError);
             this.meter?.disconnect();
             this.meter = undefined;
             this.reading = undefined;

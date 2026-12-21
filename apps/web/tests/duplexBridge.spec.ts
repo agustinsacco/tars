@@ -23,6 +23,8 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
         const stats = {
             sent: 0,
             muted: 0,
+            played: 0,
+            flushes: 0,
             peak: 0,
             queued: 0,
             stop: 0,
@@ -73,6 +75,15 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
                         })
                     );
                 }, 385);
+            },
+            play(pcm: string) {
+                const bytes = atob(pcm);
+                if (!bytes.length || bytes.length % 2 || bytes.length > 6400)
+                    stats.errors.push('invalid playback');
+                stats.played++;
+            },
+            flush() {
+                stats.flushes++;
             },
             stopAudio() {
                 stats.stop++;
@@ -134,7 +145,7 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
             } else if (m.type === 'duplex') {
                 if (m.op === 'startAudio') capture = m.capture;
                 if (m.op === 'open') socket = m.socket;
-                if (m.op in commands) (commands as any)[m.op](m.text);
+                if (m.op in commands) (commands as any)[m.op](m.op === 'play' ? m.pcm : m.text);
                 else stats.errors.push('unexpected duplex command');
             }
         }
@@ -148,6 +159,7 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
     const running = await snapshot();
     expect(running.peak).toBeGreaterThanOrEqual(3);
     expect(running.peak).toBeLessThanOrEqual(6);
+    expect(running.played).toBeGreaterThan(0);
     expect(running.speech).toEqual(['No meetings.']);
     expect(running.turns).toEqual([
         {
@@ -160,7 +172,8 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
         const w = window as any;
         for (let n = 0; n < 6; n++) w.emit('pcm', btoa('\x01\x60'.repeat(480)));
     });
-    await expect(page.getByText('Listening', { exact: true })).toBeVisible({ timeout: 1500 });
+    await expect.poll(async () => (await snapshot()).flushes).toBe(1);
+    await expect(page.getByText('Listening', { exact: true })).toBeVisible({ timeout: 1800 });
     await page.evaluate(() => {
         const w = window as any;
         window.dispatchEvent(new Event('tars:interrupt'));
