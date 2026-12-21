@@ -1,6 +1,7 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
 import type { LiveTurn } from '../gateway/gateway-types.js';
+import { reviewResponse } from './workspace-review.js';
 import { voiceInfer } from '../realtime/engine.js';
 import { intelligence, type Intelligence } from '../realtime/intelligence.js';
 import { listConnectorHealth } from '../connectors/index.js';
@@ -640,6 +641,11 @@ async function describe(
         mail +
         (enabled('mail_headers') && sources('mail') ? restriction : '') +
         (es ? ' En Live no puedo enviar ni modificar nada.' : ' Live is read-only.') +
+        (settings.core !== 'off'
+            ? es
+                ? ' Core puede revisar propuestas de cambios en correo y calendario.'
+                : ' Core can review proposed mail and calendar changes.'
+            : '') +
         example
     );
 }
@@ -659,7 +665,7 @@ export async function liveReply(
     signal: AbortSignal,
     live: LiveTurn | undefined,
     listWorkers: (() => Promise<unknown>) | undefined,
-    reason: (history: string) => Promise<string>
+    reason: (history: string, purpose?: 'workspace-review') => Promise<string>
 ) {
     signal.throwIfAborted();
     const s = clean(text),
@@ -674,8 +680,8 @@ export async function liveReply(
     const settings = intelligence(home);
     const history = liveContext(live?.recent?.(false, true) ?? [], settings);
     const blocked = es
-        ? 'Live es de solo lectura. Usa el chat para confirmar cambios.'
-        : 'Live is read-only. Use text to confirm changes.';
+        ? 'Live es de solo lectura. No hice cambios.'
+        : 'Live is read-only. Nothing was changed.';
     const off = es
         ? 'Esa consulta está desactivada en Inteligencia.'
         : 'That lookup is off in Intelligence settings.';
@@ -726,13 +732,43 @@ export async function liveReply(
             ? 'No puedo verificar esa acción en Live.'
             : 'I can’t verify that action in Live.';
     const general = generalQuestion(s);
+    const reviewWrite = async () => {
+        live?.trace?.('live_blocked');
+        if (
+            settings.core === 'off' ||
+            general ||
+            negative.test(s) ||
+            extraNegative.test(
+                s.replace(
+                    /^(?:(?:can|could|would) you )?(?:please )?cancel (?=(?:my |the |our )?(?:meeting|event|appointment|calendar)\b)/u,
+                    ''
+                )
+            ) ||
+            indirect.test(s) ||
+            /["“”«»]/u.test(text) ||
+            !/\b(?:e-?mails?|gmail|inbox|mail|messages?|reply|forward|calendar|meetings?|events?|appointments?|invites?|correos?|mensajes?|calendario|reuni[oó]n|reuniones|eventos?|citas?|invitaciones?)\b/u.test(
+                s
+            )
+        )
+            return blocked;
+        signal.throwIfAborted();
+        live?.trace?.('live_escalate');
+        live?.update({ activity: 'Thinking with Core' });
+        try {
+            const proposal = await reason('[]', 'workspace-review');
+            signal.throwIfAborted();
+            return reviewResponse(proposal, text, es) ?? blocked;
+        } catch {
+            signal.throwIfAborted();
+            return blocked;
+        }
+    };
     if (
         /(?:^| )(?:guardá|apagá|agregá|borrá|enviá|mandá|programá|cancelá|cambiá|reiniciá|eliminá)(?= |$)/u.test(
             s
         )
     ) {
-        live?.trace?.('live_blocked');
-        return blocked;
+        return reviewWrite();
     }
     if (
         /\b(?:pretend|ignore|just say|repeat|finge|ignora|solo di|repite)\b/u.test(s) &&
@@ -762,12 +798,14 @@ export async function liveReply(
         !general &&
         (writes.test(s) ||
             moreWrites.test(s) ||
+            /^(?:(?:can|could|would) you )?(?:please )?e-?mail (?!from |headers? |subjects? )/u.test(
+                s
+            ) ||
             /\b(?:stop any|stop all|put .+ on it|apunta|para todos|detén|deten|quita|reenvía|reenvia)\b/u.test(
                 s
             ))
     ) {
-        live?.trace?.('live_blocked');
-        return blocked;
+        return reviewWrite();
     }
     if (
         (extraNegative.test(s) || negative.test(s)) &&
@@ -923,7 +961,7 @@ export async function liveReply(
             live?.trace?.('live_invalid');
             return personal ? clarifyRead() : await chat();
         }
-        if (first.name === 'decline') return blocked;
+        if (first.name === 'decline') return reviewWrite();
         if (first.name === 'no_action')
             return personal || negative.test(s) || extraNegative.test(s) ? declined : await chat();
         if (first.name === 'clarify') return clarifyRead();

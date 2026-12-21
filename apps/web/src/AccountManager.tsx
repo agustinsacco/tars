@@ -7,6 +7,7 @@ import './AccountManager.css';
 type Provider = CalendarSource['provider'];
 interface Account extends Omit<CalendarSource, 'complete'> {
     registered: boolean;
+    googleMethod?: 'oauth' | 'gws';
     consented: string[];
     pending?: { id: string; stage: 'waiting' | 'exchanging' | 'failed'; expiresAt: number };
 }
@@ -99,7 +100,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
     const { api, online } = useConnection();
     const cache = useQueryClient();
     const { provider, accountId, pending } = account;
-    const [mode, setMode] = useState<'view' | 'connect' | 'disconnect'>('view');
+    const [mode, setMode] = useState<'view' | 'connect' | 'gws' | 'disconnect'>('view');
     const [operations, setOperations] = useState(account.operations);
     const [link, setLink] = useState<{ url: string; attemptId: string }>();
     const action = useMutation({
@@ -136,6 +137,8 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                     (provider === 'google'
                         ? 'Gmail & Google Calendar'
                         : 'Personal Outlook or Hotmail')}
+                {account.googleMethod &&
+                    (account.googleMethod === 'gws' ? ' · Google Workspace CLI' : ' · OAuth')}
                 {account.checkedAt && ` · Checked ${new Date(account.checkedAt).toLocaleString()}`}
             </small>
             {account.detail && <p>{account.detail}</p>}
@@ -204,13 +207,13 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                         Cancel
                     </button>
                 </>
-            ) : mode === 'connect' ? (
+            ) : mode === 'connect' || mode === 'gws' ? (
                 <form
                     className="stack"
                     onSubmit={(e) => {
                         e.preventDefault();
                         action.mutate({
-                            name: 'start',
+                            name: mode === 'gws' ? 'gws' : 'start',
                             fields: {
                                 accountId,
                                 operations,
@@ -219,6 +222,14 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                         });
                     }}
                 >
+                    {mode === 'gws' && (
+                        <p>
+                            Use the Google account already signed in to the host’s dedicated TARS
+                            gws profile. TARS checks the primary address and selected reads before
+                            linking it for all paired devices. For host setup, run{' '}
+                            <code>tars connect setup google</code>.
+                        </p>
+                    )}
                     <label className="field">
                         Primary email address
                         <input
@@ -233,11 +244,11 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                     <small>
                         Only selected reads are enabled.{' '}
                         {provider === 'microsoft' && 'Microsoft also asks for profile access. '}
-                        Allow renewal so Tars can stay connected.{' '}
+                        {mode !== 'gws' && 'Allow renewal so Tars can stay connected. '}
                         {connected && 'Success replaces the current connection for all devices.'}
                     </small>
                     <button className="solid" disabled={busy || !operations.length}>
-                        Prepare secure sign-in
+                        {mode === 'gws' ? 'Verify and link CLI account' : 'Prepare secure sign-in'}
                     </button>
                     <button className="soft" type="button" onClick={() => setMode('view')}>
                         Cancel
@@ -262,6 +273,18 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                                 Switches change Tars access on all devices, not provider consent.
                             </small>
                         </>
+                    )}
+                    {provider === 'google' && !connected && (
+                        <button
+                            className="soft"
+                            disabled={busy}
+                            onClick={() => {
+                                setOperations([]);
+                                setMode('gws');
+                            }}
+                        >
+                            Use Google Workspace CLI
+                        </button>
                     )}
                     {!account.registered ? (
                         <Setup provider={provider} redirect={redirect} />
