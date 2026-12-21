@@ -372,9 +372,77 @@ describe('Live greetings', () => {
         };
         expect(await liveReply(home, text, signal, prior, workers, reason)).toBe(expected);
         expect(engine.requests).toHaveLength(1);
-        expect(engine.requests[0]).toMatchObject({ format: 'text' });
+        expect(engine.requests[0]).toMatchObject({
+            format: 'text',
+            messages: [
+                { role: 'system', content: expect.stringContaining('just a greeting') },
+                { role: 'user', content: text }
+            ]
+        });
         expect(JSON.stringify(engine.requests)).not.toContain('private calendar');
         expect(workers).not.toHaveBeenCalled();
+        expect(reason).not.toHaveBeenCalled();
+    });
+});
+
+describe('Live conversational answers', () => {
+    it('asks for a concrete answer when a greeting includes a request for help', async () => {
+        const text = 'Hey TARS, can you help me get better at public speaking?';
+        const answer = 'Record a one-minute talk and listen for places to pause.';
+        engine.answer = { text: answer, ms: 1 };
+        expect(await ask(text)).toBe(answer);
+        expect(engine.requests.at(-1)).toMatchObject({
+            format: 'text',
+            messages: [
+                {
+                    role: 'system',
+                    content: expect.stringMatching(
+                        /answer a clear request directly.*first step.*generic offer/i
+                    )
+                },
+                { role: 'user', content: text }
+            ]
+        });
+        expect(engine.requests.at(-1)).not.toHaveProperty('tools');
+        expect(reason).not.toHaveBeenCalled();
+    });
+    it('guides mixed-language spelling only in the reply, keeping the transcript intact', async () => {
+        const text = 'How can I make dool say deh lay chay for dessert?';
+        const answer = 'For dulce de leche, gently simmer milk and sugar until thick and golden.';
+        engine.route = 'clarify';
+        engine.answer = { text: answer, ms: 1 };
+        expect(await ask(text)).toBe(answer);
+        expect(engine.requests).toHaveLength(1);
+        expect(engine.requests[0]).toMatchObject({
+            format: 'text',
+            messages: [
+                {
+                    role: 'system',
+                    content: expect.stringMatching(
+                        /Spanish.*phonetically.*English.*standard spelling.*verbatim/
+                    )
+                },
+                { role: 'user', content: text }
+            ]
+        });
+        expect(engine.requests[0]).not.toHaveProperty('tools');
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+    });
+    it('never grants a memory read for a model’s phonetic correction', async () => {
+        const text = 'What do you recall about dool say deh lay chay?';
+        engine.proposals = [{ name: 'memory', args: { query: 'dulce de leche' } }];
+        await ask(text);
+        expect(engine.requests).toMatchObject([
+            {
+                format: 'native',
+                messages: [
+                    { role: 'system', content: expect.not.stringContaining('phonetically') },
+                    { role: 'user', content: text }
+                ]
+            }
+        ]);
+        expect(trace).toHaveBeenCalledWith('live_scope_mismatch');
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
         expect(reason).not.toHaveBeenCalled();
     });
 });
