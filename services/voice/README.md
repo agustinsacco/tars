@@ -4,6 +4,8 @@ This optional Linux service handles push-to-talk transcription and spoken replie
 
 ## Live voice
 
+After a reset, the recognizer fills missing left context with zeros. This does not extend the endpoint pause. See [turn-taking trials](../../scripts/live-eval/turn-taking.md) for measurements and device checks.
+
 Live adds streaming [Nemotron 3.5 recognition](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) and [Gemma 4 E4B](https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF) to [Companion](../../docs/companion.md#live-voice). Set up standard speech first for reply audio and Classic. Live does not replace the owner’s saved Voice Studio recipe.
 
 Use a Linux x86-64 host with Python 3.12, venv, curl, Bubblewrap, user namespaces and a systemd user manager. Allow 8 GiB of free disk and 10 GiB of available memory at startup. AMD Vulkan requires Mesa RADV and access to renderD128. Test under normal load. Do not bypass memory checks or publish an inference port.

@@ -78,6 +78,7 @@ async function open(
         admit: Promise.resolve(),
         failure: '',
         stall: false,
+        pause: undefined as Promise<void> | undefined,
         checks: 0,
         historyReads: 0,
         diagnostics: [] as { id: string; event: string }[],
@@ -123,6 +124,7 @@ async function open(
             expect(ready).toBe(true);
             host.frames.push(frame);
             if (host.stall) return;
+            await host.pause;
             if (host.failure === 'revoked') return socket.close({ code: 1008 });
             socket.send(
                 JSON.stringify({
@@ -407,7 +409,7 @@ test('stream 2 sends one automatic personal turn per final and reads only the ma
     );
 });
 
-test('local speech cuts live playback; only post-tail audio can start the next turn', async ({
+test('local speech cuts playback and preserves an overlapping turn without lookup authority', async ({
     page
 }) => {
     const host = await open(page);
@@ -418,9 +420,15 @@ test('local speech cuts live playback; only post-tail audio can start the next t
     await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
     const before = host.frames.length;
     await page.evaluate(() => window.talkMic.speak(1.2));
-    // Live must not submit the tail of a phrase whose leading negation was muted.
-    await expect.poll(() => host.frames.length).toBeGreaterThan(before + 6);
-    expect(host.frames.slice(before + 1).every((f) => f.muted)).toBe(true);
+    // Earlier versions silenced the entire interruption. Check real non-silent PCM.
+    await expect
+        .poll(
+            () =>
+                host.frames
+                    .slice(before)
+                    .filter((f) => !f.muted && Buffer.from(f.pcm, 'base64').some(Boolean)).length
+        )
+        .toBeGreaterThan(3);
     await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 2500 });
     await expect.poll(() => host.frames.at(-1)?.muted).toBe(false);
     expect(host.diagnostics).toContainEqual({ id: session, event: 'interruption', count: 1 });
@@ -434,6 +442,8 @@ test('local speech cuts live playback; only post-tail audio can start the next t
     await expect(page.getByText('Second answer')).toBeVisible();
     await button(page, 'Unmute replies').click();
     await button(page, 'Stop audio').click();
+    expect(host.sends[1]).toMatchObject({ voice: { live: true, overlap: true } });
+    expect(host.diagnostics).toContainEqual(expect.objectContaining({ event: 'overlap' }));
     expect(host.speech).toEqual(['One long answer']);
 });
 
@@ -543,6 +553,30 @@ test('an unrelated turn cannot be shown or spoken; checking again does not resub
     await expect(page.getByText('Correct answer')).toBeVisible();
     expect(host.sends).toHaveLength(1);
     expect(host.speech).toEqual([]);
+});
+
+test('recovers a one-second reply stall in order without replaying or restarting', async ({
+    page
+}) => {
+    const host = await open(page);
+    const resume = Promise.withResolvers<void>();
+    host.pause = resume.promise;
+    await button(page, 'Start live audio').click();
+    await expect.poll(() => host.frames.length).toBeGreaterThan(0);
+    await expect
+        .poll(() => host.diagnostics.some((e) => e.event === 'audio_backlog'), {
+            intervals: [50]
+        })
+        .toBe(true);
+    await page.waitForTimeout(140);
+    expect(host.frames).toHaveLength(6);
+    resume.resolve();
+    await expect.poll(() => host.frames.length).toBeGreaterThan(10);
+    expect(host.frames.map((f) => f.seq)).toEqual(host.frames.map((_, i) => i));
+    expect(host.stops).toHaveLength(0);
+    expect(host.starts).toHaveLength(1);
+    expect(host.diagnostics).toContainEqual(expect.objectContaining({ event: 'audio_recovered' }));
+    await button(page, 'Stop audio').click();
 });
 
 test('Live waits for ready, pipelines slow frames and bounds outstanding work', async ({

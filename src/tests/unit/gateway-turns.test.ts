@@ -764,6 +764,7 @@ describe('GatewayTurns', () => {
             statusOf(
                 capture(() => turns.submit(phone, { id: 'turn-voice', text: 'hello', ...input }))
             );
+        expect(submit({ voice: { ...voice(), overlap: true } })).toBe(400);
         expect(submit({ voice: voice(true), private: true })).toBe(400);
         expect(submit({ voice: voice(true, 'Be brief') })).toBe(400);
         expect(submit({ voice: voice(true), attachments: [document] })).toBe(400);
@@ -782,6 +783,7 @@ describe('GatewayTurns', () => {
             created: false
         });
         expect(submit({ voice: voice(false) })).toBe(409);
+        expect(submit({ voice: { ...voice(true), overlap: true } })).toBe(409);
         expect(
             statusOf(
                 capture(() =>

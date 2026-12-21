@@ -146,7 +146,7 @@ export function useRealtimeCore(personal: boolean) {
         setRequests((rows) => rows.map((row) => (row.id === id ? { ...row, ...update } : row)));
     }
 
-    async function submit(source: RealtimeAudio, id: string, text: string) {
+    async function submit(source: RealtimeAudio, id: string, text: string, overlap: boolean) {
         if (!personal || !online) return;
         setRequests((rows) => [
             { id, text, admission: 'sending' },
@@ -160,7 +160,12 @@ export function useRealtimeCore(personal: boolean) {
             const receipt = await api.request<Pick<Turn, 'id' | 'state'>>('turns', 'POST', {
                 id,
                 text,
-                voice: { transcript: text, instructions: '', live: true }
+                voice: {
+                    transcript: text,
+                    instructions: '',
+                    live: true,
+                    ...(overlap && { overlap: true })
+                }
             });
             if (
                 receipt.id !== id ||
@@ -405,7 +410,7 @@ export function RealtimeTalk({
                                         : audio.note ||
                                           (audio.playing
                                               ? barge
-                                                  ? 'Speak to interrupt. Continue when the mic is listening.'
+                                                  ? 'Speak to interrupt. Overlapping speech can start a conversation, not a lookup.'
                                                   : 'Wait for the voice to stop before speaking.'
                                               : 'Pause to send. You can ask a follow-up while waiting.')}
                                 </p>

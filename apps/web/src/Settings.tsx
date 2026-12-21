@@ -457,7 +457,7 @@ export function Sound({
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="Speak over a reply to stop playback. This doesn’t cancel work already underway."
+                    detail="In Live, speak over a reply to keep talking. Ask for lookups after playback. Interrupting doesn’t cancel work."
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -486,8 +486,8 @@ export function Sound({
                     />
                     <small>
                         Live listens for sustained sound. Gentle (160 ms) ignores more brief noises.
-                        Balanced (100 ms) is the default. Quick (60 ms) reacts sooner. After you
-                        interrupt, pause and wait for the mic to listen before continuing.
+                        Balanced (100 ms) is the default. Quick (60 ms) reacts sooner. Keep talking
+                        when you interrupt. For lookups, wait until playback ends.
                     </small>
                 </>
             )}

@@ -98,7 +98,8 @@ const TurnBody = z.object({
         .strictObject({
             transcript: z.string().min(1).max(32000),
             instructions: z.string().trim().max(1000),
-            live: z.boolean().optional()
+            live: z.boolean().optional(),
+            overlap: z.literal(true).optional()
         })
         .optional(),
     private: z.boolean().optional(),

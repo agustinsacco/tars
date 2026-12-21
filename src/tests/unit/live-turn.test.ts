@@ -400,7 +400,10 @@ describe('Live conversational answers', () => {
                         /answer a clear request directly.*first step.*generic offer/i
                     )
                 },
-                { role: 'user', content: text }
+                {
+                    role: 'user',
+                    content: expect.stringContaining(text + '\n[Voice reply: Answer in English.')
+                }
             ]
         });
         expect(engine.requests.at(-1)).not.toHaveProperty('tools');
@@ -422,11 +425,30 @@ describe('Live conversational answers', () => {
                         /Spanish.*phonetically.*English.*standard spelling.*verbatim/
                     )
                 },
-                { role: 'user', content: text }
+                {
+                    role: 'user',
+                    content: expect.stringContaining(text + '\n[Voice reply: Answer in English.')
+                }
             ]
         });
         expect(engine.requests[0]).not.toHaveProperty('tools');
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+    });
+    it('can answer over playback but cannot plan or delegate even with a proposed tool', async () => {
+        engine.route = 'workers';
+        const text = '¿Me ayudás a preparar una salsa con leche?';
+        expect(await liveReply(home, text, signal, turn, workers, reason, true)).toBe(
+            'Synthetic reply'
+        );
+        expect(engine.requests).toHaveLength(1);
+        expect(engine.requests[0]).not.toHaveProperty('tools');
+        expect(JSON.stringify(engine.requests)).toContain('Respondé en español');
+        expect(workers).not.toHaveBeenCalled();
+        expect(reason).not.toHaveBeenCalled();
+        const exact = 'How do I say hello in Spanish? Only the word.';
+        await liveReply(home, exact, signal, turn, workers, reason, true);
+        expect(engine.requests).toHaveLength(2);
+        expect(JSON.stringify(engine.requests.at(-1))).not.toContain('[Voice reply:');
     });
     it('never grants a memory read for a model’s phonetic correction', async () => {
         const text = 'What do you recall about dool say deh lay chay?';

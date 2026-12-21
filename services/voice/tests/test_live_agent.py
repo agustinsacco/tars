@@ -24,6 +24,7 @@ class FakeStream:
         self.words = words
         self.loud = 0
         self.pending = 0
+        self.leading_silence = 0
         self.language = None
         self.finished = False
 
@@ -33,6 +34,8 @@ class FakeStream:
 
     def accept_waveform(self, rate, samples):
         assert rate == 24000 and len(samples) == live_agent.FRAME_BYTES
+        if not self.loud and samples == SILENCE:
+            self.leading_silence += 1
         self.loud += samples != SILENCE
         self.pending += 1
 
@@ -87,6 +90,17 @@ class LaneTests(unittest.TestCase):
         final_index = next(i for i, reply in enumerate(replies) if 'final' in reply)
         self.assertEqual(final_index, 12)  # 4 frames (533 ms) of silence after speech.
         self.assertTrue(all(reply == {'speaking': False} for reply in replies[final_index + 1:]))
+
+    def test_immediate_speech_after_reset_has_left_context_without_extra_wait(self):
+        asr = FakeRecognizer(['no', 'thanks'])
+        lane = live_agent.Lane(asr, 'auto', 590)
+        for lead in (0, 1, 2, 6):
+            lane.frame(SPEECH, True)
+            self.run_frames(lane, [(SILENCE, False)] * lead)
+            replies = self.run_frames(lane, [(SPEECH, False)] * 2)
+            self.assertEqual(replies[-1]['partial'], 'no thanks')
+            self.assertEqual(asr.streams[-1].leading_silence, 2)
+            self.assertEqual(lane.samples, (min(2, lead) + 2) * live_agent.FRAME_SAMPLES)
 
     def test_muted_frames_drop_pending_speech(self):
         asr = FakeRecognizer(['delete', 'everything'])

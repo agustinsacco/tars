@@ -17,6 +17,15 @@ const clientEvent = z.strictObject({
         'quality',
         'delegate',
         'overrun',
+        'audio_backlog',
+        'audio_recovered',
+        'capture_gap',
+        'ack_gap',
+        'playback_end',
+        'mic_ready',
+        'overlap',
+        'speech_to_ready',
+        'echo_skipped',
         'reply',
         'speech',
         'roundtrip',
@@ -44,6 +53,7 @@ export type CoreStage =
     | 'live_escalate'
     | 'live_clarify'
     | 'live_blocked'
+    | 'live_overlap'
     | 'live_invalid'
     | 'live_no_call'
     | 'live_bad_call'
