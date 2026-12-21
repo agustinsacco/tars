@@ -64,7 +64,8 @@ export class RealtimeAudio {
     private readId?: string;
     private state: LiveAudio = { ...idleAudio, phase: 'opening' };
     private readonly abort = new AbortController();
-    private readonly pcm = new RealtimePcm();
+    private pcm = new RealtimePcm();
+    private discardReplies = 0;
     private audio?: AudioContext;
     private input?: MediaStream;
     private node?: AudioWorkletNode;
@@ -216,6 +217,22 @@ export class RealtimeAudio {
     report(event: Diagnostic) {
         if (this.id && !this.abort.signal.aborted)
             void this.api.request('diagnostics', 'POST', { id: this.id, ...event }).catch(() => {});
+    }
+
+    // Keep the socket clock running with silence. Discard in-flight recognition,
+    // partial resampling and any speech overlapping the return from mute.
+    toggleMicrophone() {
+        if (!this.active() || this.state.phase !== 'live') return;
+        const mic = !this.state.mic;
+        this.input?.getAudioTracks().forEach((track) => {
+            track.enabled = mic;
+        });
+        this.pcm = new RealtimePcm();
+        this.discardReplies = this.clock.depth;
+        this.micLevel = 0;
+        this.lastFinal = undefined;
+        this.overlapQuietMs = 180;
+        this.update({ mic, speaking: false, transcript: undefined, note: undefined });
     }
 
     toggleMute() {
@@ -402,6 +419,11 @@ export class RealtimeAudio {
                 this.captured = true;
                 this.report({ event: 'capture', ms: Math.round(performance.now() - this.started) });
             }
+            if (!this.state.mic) {
+                data.fill(0);
+                this.pcm.push(data, rate, (pcm) => this.enqueue(pcm, true));
+                return;
+            }
             const level = this.rms(data);
             this.micLevel = Math.max(this.micLevel * 0.9, level);
             const elapsed = (1000 * data.length) / rate;
@@ -456,7 +478,9 @@ export class RealtimeAudio {
         )
             throw Error();
         const elapsed = this.clock.receive(frame.seq, performance.now());
-        const muted = this.mutedFrames.delete(frame.seq);
+        const muted =
+            this.mutedFrames.delete(frame.seq) || this.discardReplies > 0 || !this.state.mic;
+        if (this.discardReplies > 0) this.discardReplies--;
         if (frame.seq % 38 === 0) {
             this.report({ event: 'roundtrip', ms: Math.round(elapsed) });
             this.report({ event: 'jitter', ms: Math.round(this.clock.jitter) });

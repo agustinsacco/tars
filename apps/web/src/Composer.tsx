@@ -6,7 +6,7 @@ import {
     useState,
     type RefObject
 } from 'react';
-import { useConnection, type Attachment } from './api';
+import { preview as devMode, useConnection, type Attachment } from './api';
 import { prepareAttachments } from './attachments';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
@@ -244,7 +244,7 @@ export function Composer({
                     </button>
                     <span className="grow" />
                     <span id="chatKeys">Enter to send · Shift + Enter for a new line</span>
-                    {ready || preparing ? (
+                    {(ready || preparing) && (
                         <IconButton
                             type="submit"
                             name="send"
@@ -252,11 +252,13 @@ export function Composer({
                             className="primary"
                             disabled={disabled}
                         />
-                    ) : (
+                    )}
+                    {!preparing && (!ready || (devMode && !privateMode && !attachments.length)) && (
                         <IconButton
                             name="mic"
-                            label="Talk"
-                            className="primary"
+                            label={devMode && !privateMode ? 'Start voice conversation' : 'Talk'}
+                            aria-describedby={devMode && !privateMode ? 'voiceNotice' : undefined}
+                            className={ready ? 'signal' : 'primary'}
                             onClick={start}
                             disabled={disabled}
                         />

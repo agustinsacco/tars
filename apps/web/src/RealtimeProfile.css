@@ -36,3 +36,18 @@
     height: 32px;
     margin: 0;
 }
+.live-setup .seg button {
+    padding: 6px 2px;
+    min-height: 44px;
+}
+.live-setup .seg .mono {
+    display: block;
+    margin-top: 2px;
+}
+.live-setup .seg .sel {
+    background: #29190e;
+    color: var(--signal);
+}
+.live-setup .field select {
+    min-height: 44px;
+}

@@ -14,6 +14,10 @@ SHARED = (
     ('speech_tokenizer/model.safetensors', 682293092, '836b7b357f5ea43e889936a3709af68dfe3751881acefe4ecf0dbd30ba571258'),
 )
 MODELS = {
+    'base': ('Base', 'fd4b254389122332181a7c3db7f27e918eec64e3', SHARED + (
+        ('config.json', 4494, 'b4f01752d15a488abde3e1ab44723ae4f4b9e68a4037257b098b3737893cc1f9'),
+        ('model.safetensors', 3857413744, '38fc7fc51c5e776e840414b6fd443962e9411b9654888fd7913e4da643cb857c'),
+    )),
     'custom': ('CustomVoice', '0c0e3051f131929182e2c023b9537f8b1c68adfe', SHARED + (
         ('config.json', 4908, '17a07f527a1c25ea30b4e023a184482a23d3e279d697b1dc81b1bde498d29cf9'),
         ('model.safetensors', 3833402552, '38b1d5971bdbd982b561cccec982669a53b0537c3cf5e9bd4778ed07bb2f5137'),

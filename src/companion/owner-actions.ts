@@ -4,6 +4,7 @@ import { calculateTaskSchedule } from '../attention/task-schedule.js';
 import { openMemoryLedger } from '../memory/ledger.js';
 import { TaskFileStore } from '../supervisor/task-file-store.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { traitCommand } from './personality.js';
 import { updateProfile } from './preferences.js';
 
 const styles = {
@@ -23,6 +24,15 @@ export async function ownerAction(
     effect?: { turnId: string; committed: () => void }
 ): Promise<string | undefined> {
     signal.throwIfAborted();
+    const change = traitCommand(raw);
+    if (change) {
+        const { key, value, es, label } = change;
+        const saved = updateProfile(home, { personality: { [key]: value } }, model);
+        effect?.committed();
+        return es
+            ? `Ajusté ${label} al ${saved.personality![key]}% en todos los dispositivos.`
+            : `${key[0].toUpperCase() + key.slice(1)} set to ${saved.personality![key]}% on all devices.`;
+    }
     const text = raw
         .trim()
         .replace(/^(?:tars[, ]+)?(?:please )?/i, '')

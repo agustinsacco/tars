@@ -10,6 +10,7 @@ import {
     type Message,
     type Turn
 } from './api';
+import type { WithProvenance } from './ReplyDetails';
 import { readWorkspace, type Workspace } from './workspace';
 import { Voice, type AudioPrefs, type Stage } from './voice';
 
@@ -69,7 +70,7 @@ export function useConversation(
         queryKey: ['turns', id],
         enabled: !!id && online && !sending,
         queryFn: ({ signal }) =>
-            api.request<Turn>(resource('turns', id!), 'GET', undefined, signal),
+            api.request<Turn & WithProvenance>(resource('turns', id!), 'GET', undefined, signal),
         refetchInterval: (q) =>
             q.state.error
                 ? false
@@ -135,6 +136,7 @@ export function useConversation(
             return;
         }
         if (!turn || turn.id !== id || turn.state === 'queued' || turn.state === 'running') return;
+        const provenance = !privateMode && !submittedFiles.current.length && turn.provenance;
         clear();
         if (turn.state === 'done') {
             if (!privateMode && turn.metrics) setMetrics(turn.metrics);
@@ -145,6 +147,7 @@ export function useConversation(
                     text: turn.text,
                     id: id + '.assistant',
                     at: new Date().toISOString(),
+                    ...(provenance && { provenance }),
                     ...(!privateMode && turn.tools?.length && { tools: turn.tools })
                 }
             ]);

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CoreStage } from '../../gateway/diagnostics.js';
 import { hmacHex } from '../../gateway/gateway-secrets.js';
 import { GatewayStore, gatewayDatabasePath } from '../../gateway/gateway-store.js';
 import {
@@ -125,6 +126,45 @@ afterEach(async () => {
 });
 
 describe('GatewayTurns', () => {
+    it('derives provenance only from processing steps, not activity, wording or voice mode', async () => {
+        const cases: [CoreStage[], string | undefined][] = [
+            [[], undefined],
+            [['tool_end'], undefined],
+            [['direct', 'recall', 'waiting'], undefined],
+            [['direct'], 'local'],
+            [['direct', 'live_capabilities'], 'local'],
+            [['direct', 'tool_start', 'tool_end'], 'local'],
+            [['direct', 'live_plan', 'live_clarify'], 'gemma'],
+            [['direct', 'live_plan', 'live_answer', 'live_unverified'], 'gemma'],
+            [['direct', 'live_blocked', 'live_escalate'], 'escalation'],
+            [['direct', 'live_plan', 'live_invalid', 'live_escalate'], 'gemma_escalation'],
+            [['direct', 'recall', 'waiting', 'acquired', 'first_text'], 'core']
+        ];
+        const { turns, phone } = setup(async (id, _signal, _private, _effect, _voice, live) => {
+            live!.update({ activity: 'Thinking with Core' });
+            for (const stage of cases[Number(id)][0]) live!.trace!(stage, 'sensitive tool');
+            return 'Gemma';
+        });
+        for (const [i, [steps]] of cases.entries()) {
+            const text = String(i);
+            turns.submit(phone, {
+                id: `turn-route-${i}`,
+                text,
+                ...(!steps.includes('recall') && {
+                    voice: { transcript: text, instructions: '', live: true }
+                })
+            });
+        }
+        await until(() => turns.view(phone, `turn-route-${cases.length - 1}`).state === 'done');
+        for (const [i, [, route]] of cases.entries()) {
+            const { provenance } = turns.view(phone, `turn-route-${i}`);
+            expect(provenance).toEqual(
+                route ? { route, elapsedMs: expect.any(Number) } : undefined
+            );
+            if (provenance) expect(provenance.elapsedMs).toBeGreaterThanOrEqual(0);
+        }
+    });
+
     it('keeps Core measurements local to the submitting device and clears speculative text on tool calls', async () => {
         const { run, calls } = controllableRun();
         const { turns, phone, laptop } = setup(run);
@@ -143,12 +183,18 @@ describe('GatewayTurns', () => {
         calls[0].live!.update({ reset: true, activity: 'Reading calendar' });
         expect(turns.view(phone, id).partial).toBeUndefined();
         calls[0].live!.complete!(metrics);
+        expect(turns.view(phone, id).provenance).toBeUndefined();
         calls[0].resolve('Complete.');
         await until(() => turns.view(phone, id).state === 'done');
+        calls[0].live!.trace!('live_escalate');
         expect(turns.view(phone, id).metrics).toEqual(metrics);
+        expect(turns.view(phone, id).provenance?.route).toBe('core');
         expect(turns.view(laptop, id).metrics).toBeUndefined();
+        expect(turns.view(laptop, id).provenance).toBeUndefined();
         turns.fenceDevice(phone);
         expect(turns.view(phone, id).metrics).toBeUndefined();
+        expect(turns.view(phone, id).provenance).toBeUndefined();
+        expect(turns.history(phone, 2).at(-1)?.provenance).toBeUndefined();
     });
     it('runs turns one at a time and records shared replies in history', async () => {
         const { run, calls } = controllableRun();
@@ -424,8 +470,10 @@ describe('GatewayTurns', () => {
             state: 'cancelled',
             text: ''
         });
+        calls[0].live!.trace!('acquired');
         calls[0].signal.addEventListener('abort', () => calls[0].resolve('late reply'));
         expect((await turns.cancel(phone, 'turn-run')).state).toBe('cancelled');
+        expect(turns.view(phone, 'turn-run').provenance).toBeUndefined();
         expect(calls[0].signal.aborted).toBe(true);
         expect(calls).toHaveLength(1);
         expect(store.listHistory(10).map((message) => message.role)).toEqual(['user', 'user']);
@@ -614,7 +662,7 @@ describe('GatewayTurns', () => {
         });
     });
 
-    it('offers no tool cards or recent context to private and attachment turns', async () => {
+    it('offers no provenance, tool cards or recent context to private and attachment turns', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone } = setup(run);
         turns.submit(phone, { id: 'turn-hidden', text: 'secret', private: true });
@@ -622,12 +670,17 @@ describe('GatewayTurns', () => {
         await until(() => calls.length === 1);
         expect(calls[0].live!.tool).toBeUndefined();
         expect(calls[0].live!.recent).toBeUndefined();
+        expect(calls[0].live!.trace).toBeUndefined();
         calls[0].resolve('private');
         await until(() => calls.length === 2);
         expect(calls[1].live!.tool).toBeUndefined();
         expect(calls[1].live!.recent).toBeUndefined();
+        calls[1].live!.trace!('first_text');
         calls[1].resolve('file reply');
         await until(() => turns.view(phone, 'turn-file').state === 'done');
+        expect(turns.view(phone, 'turn-hidden').provenance).toBeUndefined();
+        expect(turns.view(phone, 'turn-file').provenance).toBeUndefined();
+        expect(turns.history(phone, 5).every((message) => !message.provenance)).toBe(true);
         expect(store.updateTurn('turn-file', 'done', 'x')).toBe(false);
         expect(store.listHistory(5).every((message) => !message.tools)).toBe(true);
     });

@@ -1,0 +1,16 @@
+.replyDetails {
+    margin-top: 6px;
+    color: var(--muted);
+    font: 12px/1.5 var(--code);
+    font-variant-numeric: tabular-nums;
+}
+.replyDetails summary {
+    width: fit-content;
+    margin: 0;
+    padding-block: 7px;
+    color: inherit;
+}
+.replyDetails summary:hover,
+.replyDetails details[open] summary {
+    color: var(--signal);
+}

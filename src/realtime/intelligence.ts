@@ -35,7 +35,7 @@ const settingsSchema = z.strictObject({
         .max(tool.options.length)
         .refine((list) => new Set(list).size === list.length),
     automatic: z.boolean(),
-    core: z.enum(['off', 'adaptive', 'frequent']),
+    core: z.enum(['off', 'adaptive', 'frequent', 'first']),
     endpoint: z.enum(['fixed', 'adaptive'])
 });
 export type Intelligence = z.infer<typeof settingsSchema>;
@@ -310,6 +310,7 @@ function mutate(home: string, input: Mutation): Store {
 
 function view({ current, previous }: Store, evaluation?: Evaluation) {
     return {
+        coreFirst: true,
         revision: current.revision,
         settings: current.settings,
         presets: structuredClone(presets),

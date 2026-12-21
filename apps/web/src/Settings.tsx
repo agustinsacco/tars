@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
     mobile,
+    preview,
     native,
     useConnection,
     useSnapshot,
@@ -8,6 +9,7 @@ import {
     type Device,
     type Settings
 } from './api';
+import { PersonalityControls } from './Personality';
 import { InstallButton } from './Install';
 import { Loading, Problem, Row, Select } from './ui';
 import { useRealtimeStatus } from './RealtimeLab';
@@ -18,17 +20,20 @@ import type { AudioPrefs, Mode } from './voice';
 import { speakingSpeeds, temporarySpeed } from './workspace';
 
 export const sections = {
-    persona: 'How I respond',
-    sound: 'Voice & touch',
-    live: 'Live voice',
-    intelligence: 'Live intelligence',
-    studio: 'Core voice',
+    updates: 'Updates',
+    advanced: 'Advanced',
+    persona: preview ? 'Assistant' : 'How I respond',
+    sound: preview ? 'Voice' : 'Voice & touch',
+    live: preview ? 'Listening & recognition' : 'Live voice',
+    compute: 'Voice infrastructure',
+    intelligence: preview ? 'Intelligence' : 'Live intelligence',
+    studio: preview ? 'Voice Studio' : 'Core voice',
     speech: 'Speech service',
-    pulse: 'Pulse & delivery',
+    pulse: preview ? 'Automations' : 'Pulse & delivery',
     models: 'Models & plans',
     memory: 'Memory',
     privacy: 'Privacy & context',
-    accounts: 'Accounts & tools',
+    accounts: preview ? 'Tools & connections' : 'Accounts & tools',
     browser: 'Browser & computer',
     host: 'Host & devices',
     activity: 'Activity',
@@ -38,6 +43,67 @@ export const sections = {
     pair: 'Pair a device'
 };
 export type Section = keyof typeof sections;
+
+export function Updates() {
+    const { host } = useConnection();
+    return (
+        <>
+            <div className="card stack">
+                <div className="eyebrow">Web · {host.host}</div>
+                <b>Development preview</b>
+                <p>
+                    This interface uses your real host, conversation and settings. Reload after a
+                    preview update. End voice and finish active work first.
+                </p>
+                <a className="chip" href="/">
+                    Return to the regular app
+                </a>
+            </div>
+            <div className="card stack">
+                <b>Server releases</b>
+                {import.meta.env.VITE_PREVIEW_VERSION && (
+                    <small>Preview built for TARS {import.meta.env.VITE_PREVIEW_VERSION}</small>
+                )}
+                <p>Server upgrades are managed on the host.</p>
+                {!mobile && (
+                    <a
+                        className="chip"
+                        href="https://github.com/agustinsacco/tars/releases/latest"
+                        target="_blank"
+                        rel="noreferrer"
+                    >
+                        Latest release &amp; notes ↗
+                    </a>
+                )}
+            </div>
+            <div className="card stack">
+                <b>Android app</b>
+                {window.__TARS_UPDATES__ ? (
+                    <button className="soft" onClick={() => native({ type: 'updates' })}>
+                        Check for Android updates
+                    </button>
+                ) : mobile ? (
+                    <p>Update checks require the signed Android app.</p>
+                ) : (
+                    <>
+                        <p>
+                            Open the newest TARS Android release on your phone. Download tars.apk
+                            and choose Update, not Uninstall.
+                        </p>
+                        <a
+                            className="chip"
+                            href="https://github.com/agustinsacco/tars/releases?q=android-&amp;expanded=true"
+                            target="_blank"
+                            rel="noreferrer"
+                        >
+                            Android downloads ↗
+                        </a>
+                    </>
+                )}
+            </div>
+        </>
+    );
+}
 
 export function SettingsView({
     open,
@@ -56,7 +122,7 @@ export function SettingsView({
             <div className="cell">
                 <Row
                     icon="wave"
-                    title={settings?.name || 'Assistant'}
+                    title={preview ? sections.persona : settings?.name || 'Assistant'}
                     detail={settings && `${settings.tone} humor · ${settings.detail} replies`}
                     signal
                     onClick={() => open('persona')}
@@ -65,9 +131,11 @@ export function SettingsView({
                     icon="mic"
                     title={sections.sound}
                     detail={
-                        privateMode
-                            ? 'Classic voice & device controls'
-                            : 'Voice identity, device & diagnostics'
+                        preview
+                            ? 'Voice Studio, listening, speed & interruptions'
+                            : privateMode
+                              ? 'Classic voice & device controls'
+                              : 'Voice identity, device & diagnostics'
                     }
                     onClick={() => open('sound')}
                 />
@@ -81,7 +149,7 @@ export function SettingsView({
                     onClick={() => open('pulse')}
                 />
             </div>
-            <div className="eyebrow label">Intelligence</div>
+            <div className="eyebrow label">{preview ? 'Personalization' : 'Intelligence'}</div>
             <div className="cell">
                 {!privateMode && (
                     <Row
@@ -91,12 +159,14 @@ export function SettingsView({
                         onClick={() => open('intelligence')}
                     />
                 )}
-                <Row
-                    icon="star"
-                    title={sections.models}
-                    detail={settings?.model || 'Check model availability'}
-                    onClick={() => open('models')}
-                />
+                {!preview && (
+                    <Row
+                        icon="star"
+                        title={sections.models}
+                        detail={settings?.model || 'Check model availability'}
+                        onClick={() => open('models')}
+                    />
+                )}
                 <Row
                     icon="memory"
                     title="Memory"
@@ -151,7 +221,31 @@ export function SettingsView({
                     />
                 </div>
             )}
-            {window.__TARS_UPDATES__ && (
+            {preview && (
+                <div className="cell">
+                    <Row
+                        icon="refresh"
+                        title={sections.updates}
+                        detail="Web, Android & server releases"
+                        onClick={() => open('updates')}
+                    />
+                    {!privateMode && (
+                        <Row
+                            icon="pulse"
+                            title={sections.diagnostics}
+                            detail="Voice timing, activity & feedback"
+                            onClick={() => open('diagnostics')}
+                        />
+                    )}
+                    <Row
+                        icon="settings"
+                        title={sections.advanced}
+                        detail="Models, services & fallback"
+                        onClick={() => open('advanced')}
+                    />
+                </div>
+            )}
+            {!preview && window.__TARS_UPDATES__ && (
                 <button className="soft" onClick={() => native({ type: 'updates' })}>
                     Check for Android updates
                 </button>
@@ -176,6 +270,7 @@ export function Preferences({
         save = useWrite('settings', close);
     const [name, setName] = useState(settings.name),
         [tone, setTone] = useState(settings.tone),
+        [personality, setPersonality] = useState(settings.personality),
         [detail, setDetail] = useState(settings.detail),
         [quiet, setQuiet] = useState(settings.quiet);
     if (section === 'models')
@@ -196,7 +291,18 @@ export function Preferences({
         );
     if (section === 'accounts') return <AccountManager />;
     const validName = name.trim().length <= 48 && /^[\p{L}\p{M}\p{N} .’'-]+$/u.test(name.trim());
-    const patch = section === 'persona' ? { name: name.trim(), tone, detail } : { quiet };
+    const patch =
+        section === 'persona'
+            ? {
+                  name: name.trim(),
+                  ...(personality
+                      ? {
+                            personality,
+                            tone: !personality.humor ? 'Off' : tone === 'Off' ? 'Dry' : tone
+                        }
+                      : { tone, detail })
+              }
+            : { quiet };
     return (
         <form
             className="stack"
@@ -222,19 +328,35 @@ export function Preferences({
                             </small>
                         )}
                     </label>
-                    <Select
-                        label="Humor"
-                        options={['Off', 'Dry', 'Playful']}
-                        value={tone}
-                        onChange={setTone}
-                    />
-                    <Select
-                        label="Answer length"
-                        options={['Short', 'Balanced', 'Detailed']}
-                        value={detail}
-                        onChange={setDetail}
-                    />
-                    <p>Style changes don’t change permissions.</p>
+                    {personality ? (
+                        <>
+                            <PersonalityControls values={personality} change={setPersonality} />
+                            {!!personality.humor && (
+                                <Select
+                                    label="Humor style"
+                                    options={['Dry', 'Playful']}
+                                    value={tone === 'Off' ? 'Dry' : tone}
+                                    onChange={setTone}
+                                />
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <Select
+                                label="Humor"
+                                options={['Off', 'Dry', 'Playful']}
+                                value={tone}
+                                onChange={setTone}
+                            />
+                            <Select
+                                label="Answer length"
+                                options={['Short', 'Balanced', 'Detailed']}
+                                value={detail}
+                                onChange={setDetail}
+                            />
+                            <p>Style changes don’t change permissions.</p>
+                        </>
+                    )}
                 </>
             ) : (
                 <>
@@ -281,38 +403,61 @@ export function Sound({
     const coreVoice = useCoreVoice();
     return (
         <>
-            <div className="eyebrow">Voice identity · All devices</div>
+            <div className="eyebrow">Saved on host · All devices</div>
             <div className="cell">
+                <Row
+                    icon="mic"
+                    title={sections.studio}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Edit tone, pitch, delivery, pace, accent & texture' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
+                    onClick={() => open('studio')}
+                />
                 {!privateMode && (
                     <Row
                         icon="wave"
                         title={sections.live}
                         signal={ready}
-                        detail={ready ? `Ready · ${language}` : `${reason} · Setup & service`}
+                        detail={`${ready ? `Ready · ${language}` : reason} · ${preview ? 'Language & pause before sending' : 'Language, pause, Gemma & service'}`}
                         onClick={() => open('live')}
                     />
                 )}
-                <Row
-                    icon="mic"
-                    title={sections.studio}
-                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
-                    onClick={() => open('studio')}
-                />
+                {!privateMode && (
+                    <Row
+                        icon="star"
+                        title={sections.intelligence}
+                        detail="How Gemma answers, when to ask Core & which tools can read"
+                        onClick={() => open('intelligence')}
+                    />
+                )}
             </div>
-            <div className="eyebrow label">This device · Audio</div>
+            {preview && !privateMode && (
+                <div className="cell">
+                    <Row
+                        icon="host"
+                        title={sections.compute}
+                        detail="Gemma compute device, memory, downloads & services"
+                        onClick={() => open('compute')}
+                    />
+                </div>
+            )}
+            <div className="eyebrow label">This device · Playback</div>
+            <small>
+                Changes save automatically here. They apply the next time you start audio.
+            </small>
             <div className="cell">
-                <Row
-                    icon="wave"
-                    title="Try Classic"
-                    detail="Hands-free · Pausing sends speech to Core"
-                    signal
-                    disabled={busy || !online}
-                    onClick={() => begin('dialogue')}
-                />
+                {!preview && (
+                    <Row
+                        icon="wave"
+                        title="Try Classic"
+                        detail="Hands-free · Pausing sends speech to Core"
+                        signal
+                        disabled={busy || !online}
+                        onClick={() => begin('dialogue')}
+                    />
+                )}
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="Cut playback when you start speaking"
+                    detail="Speak over a reply to stop playback. This doesn’t cancel work already underway."
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -320,21 +465,31 @@ export function Sound({
                     <Row
                         icon="pulse"
                         title="Haptic cues"
-                        detail="On supported Android devices"
+                        detail="Vibrate for audio cues on supported Android devices"
                         checked={prefs.haptic}
                         onClick={() => change({ ...prefs, haptic: !prefs.haptic })}
                     />
                 )}
             </div>
             {!privateMode && prefs.barge && (
-                <Select
-                    label="Live interruption"
-                    options={['Gentle', 'Balanced', 'Quick']}
-                    value={prefs.sensitivity ?? 'Balanced'}
-                    onChange={(sensitivity) =>
-                        change({ ...prefs, sensitivity: sensitivity as AudioPrefs['sensitivity'] })
-                    }
-                />
+                <>
+                    <Select
+                        label={preview ? 'Interruption sensitivity' : 'Live interruption'}
+                        options={['Gentle', 'Balanced', 'Quick']}
+                        value={prefs.sensitivity ?? 'Balanced'}
+                        onChange={(sensitivity) =>
+                            change({
+                                ...prefs,
+                                sensitivity: sensitivity as AudioPrefs['sensitivity']
+                            })
+                        }
+                    />
+                    <small>
+                        Live listens for sustained sound. Gentle (160 ms) ignores more brief noises.
+                        Balanced (100 ms) is the default. Quick (60 ms) reacts sooner. After you
+                        interrupt, pause and wait for the mic to listen before continuing.
+                    </small>
+                </>
             )}
             <Select
                 label="Speaking speed"
@@ -342,6 +497,10 @@ export function Sound({
                 value={prefs.speed}
                 onChange={(speed) => change({ ...prefs, speed })}
             />
+            <small>
+                Play replies slower or faster (0.75×–1.5×). Normal is 1.0×. This doesn’t change how
+                long TARS waits for you or how fast it prepares an answer.
+            </small>
             {temporarySpeed(prefs.speed) && (
                 <small>This speed is temporary. Update the Android app to save it.</small>
             )}
@@ -350,14 +509,14 @@ export function Sound({
                 <Row
                     icon="mic"
                     title="Test mic"
-                    detail="Up to 30 seconds · No upload"
+                    detail="Check the input level · Up to 30 seconds · No upload"
                     disabled={!online}
                     onClick={() => begin('mic test')}
                 />
                 <Row
                     icon="wave"
                     title="Local clip"
-                    detail="Up to 45 seconds · 10 MB"
+                    detail="Play a file at normal speed · Up to 45 seconds · 10 MB"
                     disabled={!online}
                     onClick={() => file.current?.click()}
                 />
@@ -372,26 +531,30 @@ export function Sound({
                     if (clip) begin('local clip', clip);
                 }}
             />
-            <div className="eyebrow label">Host controls</div>
-            <div className="cell">
-                <Row
-                    icon="host"
-                    title={sections.speech}
-                    detail="Recognition language, setup & service controls"
-                    onClick={() => open('speech')}
-                />
-                {!privateMode && (
-                    <Row
-                        icon="pulse"
-                        title={sections.diagnostics}
-                        detail="Timings and ratings · No audio or words"
-                        onClick={() => open('diagnostics')}
-                    />
-                )}
-            </div>
+            {!preview && (
+                <>
+                    <div className="eyebrow label">Host controls</div>
+                    <div className="cell">
+                        <Row
+                            icon="host"
+                            title={sections.speech}
+                            detail="Dictation & Classic recognition, setup and service controls"
+                            onClick={() => open('speech')}
+                        />
+                        {!privateMode && (
+                            <Row
+                                icon="pulse"
+                                title={sections.diagnostics}
+                                detail="Timings and ratings · No audio or words"
+                                onClick={() => open('diagnostics')}
+                            />
+                        )}
+                    </div>
+                </>
+            )}
             <p>
-                Talk and dictation send audio to your host. Leaving Talk stops capture. Wake
-                detection is off.
+                Voice conversations and dictation send audio to your host. Leaving{' '}
+                {preview ? 'Chat' : 'Talk'} stops capture. Wake detection is off.
             </p>
         </>
     );
@@ -404,7 +567,7 @@ export function Speech() {
     return (
         <>
             <VoiceManager />
-            <div className="eyebrow">Listening · All devices</div>
+            <div className="eyebrow">Dictation &amp; Classic · All devices</div>
             <fieldset
                 disabled={!online || !settings.data || recognition.isPending}
                 className="recognition"
@@ -426,7 +589,8 @@ export function Speech() {
                 />
                 <p className="sub">
                     Choose one language for faster Whisper transcription, or use automatic detection
-                    if you switch languages. Qwen ASR detects the language automatically.
+                    if you switch languages. Qwen ASR detects the language automatically. Live has
+                    its own recognition settings.
                 </p>
                 <Problem error={recognition.error} />
             </fieldset>
@@ -489,7 +653,7 @@ export function Devices({ pair }: { pair: () => void }) {
                     <span className="signal">{online ? 'Connected' : 'Offline'}</span>
                 </div>
                 <span className="mono">
-                    {location.host} · v{host.version}
+                    {location.host} · Protocol v{host.version}
                 </span>
                 <small>{host.fingerprint}</small>
             </div>

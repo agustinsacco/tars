@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useConnection } from './api';
+import { ApiError, preview, useConnection } from './api';
 import { IconButton, Row, Tile } from './ui';
 import './RealtimeProfile.css';
 
@@ -28,6 +28,12 @@ type Action =
     | { action: 'stop' | 'start' | 'disable' | 'restart' }
     | { action: 'configure'; language: LiveSetupView['language']; pauseMs: number };
 
+const devices = { cpu: 'CPU', vulkan: 'AMD GPU · Vulkan' };
+const pauses = [
+    ['Quick', 590],
+    ['Default', 820],
+    ['Patient', 1200]
+] as const;
 const key = ['realtime/setup'];
 const busy = (view?: LiveSetupView) =>
     !!view && ['downloading', 'starting', 'stopping'].includes(view.stage);
@@ -62,7 +68,13 @@ function guidance(problem?: string) {
     }
 }
 
-export function LiveSetup({ studio }: { studio: () => void }) {
+export function LiveSetup({
+    screen,
+    open
+}: {
+    screen: 'listening' | 'compute' | 'both';
+    open: (section: 'studio' | 'compute' | 'speech' | 'live') => void;
+}) {
     const { api, online } = useConnection();
     const cache = useQueryClient();
     const [backendChoice, setBackend] = useState<LiveSetupView['backend']>();
@@ -110,6 +122,9 @@ export function LiveSetup({ studio }: { studio: () => void }) {
         typeof view.supported !== 'boolean' ||
         (view.supported &&
             (!['cpu', 'vulkan'].includes(view.backend) ||
+                (view.backends !== undefined &&
+                    (!Array.isArray(view.backends) ||
+                        view.backends.some((name) => !['cpu', 'vulkan'].includes(name)))) ||
                 !['auto', 'en', 'es'].includes(view.language) ||
                 !['idle', 'downloading', 'starting', 'stopping', 'failed'].includes(view.stage) ||
                 !Number.isInteger(view.pauseMs) ||
@@ -127,6 +142,8 @@ export function LiveSetup({ studio }: { studio: () => void }) {
             </>
         );
     const backend = backendChoice ?? view.backend;
+    // Older hosts report installation without an inventory of individual runtimes.
+    const installed = view.supported && (view.backends?.includes(backend) ?? view.installed);
     const language = languageChoice ?? view.language;
     const pauseMs = pauseChoice ?? view.pauseMs;
     const locked = write.isPending || busy(view);
@@ -140,9 +157,14 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                     <Tile name="wave" signal={view.ready} />
                     <div className="grow" role="status">
                         <h3>{status(view)}</h3>
-                        <p className="sub">
-                            {gib(view.availableMiB)} memory · {gib(view.freeMiB)} disk free
-                        </p>
+                        {view.supported && (
+                            <p className="sub">
+                                {view.installed &&
+                                    screen !== 'listening' &&
+                                    `Gemma: ${devices[view.backend]} · `}
+                                {view.enabled ? 'Starts at login' : 'Auto-start off'}
+                            </p>
+                        )}
                     </div>
                     <IconButton
                         label="Refresh Live status"
@@ -154,6 +176,12 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                         }}
                     />
                 </div>
+                {view.supported && screen !== 'listening' && (
+                    <small>
+                        Host · {gib(view.availableMiB)} RAM available · {gib(view.freeMiB)} disk
+                        free. Live needs 10 GiB of available RAM at startup.
+                    </small>
+                )}
                 {busy(view) && (
                     <>
                         <progress
@@ -171,69 +199,186 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                 )}
                 {!view.supported ? (
                     <p>
-                        Use Classic on this host. Live needs a supported Linux host with local model
-                        support.
+                        Use Classic on this host. Live requires Linux x86-64, Python 3.12,
+                        Bubblewrap and a systemd user service.
                     </p>
                 ) : (
-                    (write.error || view.problem || view.stage === 'failed') && (
+                    ((write.error && write.variables.action !== 'configure') ||
+                        view.problem ||
+                        view.stage === 'failed') && (
                         <p className="notice" role="alert">
-                            {guidance(view.problem)}
+                            {write.error instanceof ApiError && write.error.status === 409
+                                ? 'Wait for setup to finish or end active Live audio, then refresh.'
+                                : guidance(view.problem)}
                         </p>
                     )
                 )}
             </div>
-            {view.supported && (
-                <>
-                    <div className="eyebrow">Local processing · All devices</div>
+            {view.supported && screen !== 'compute' && (
+                <div className="card stack">
+                    <div className="eyebrow">Next Live session · All devices</div>
+                    <h3>Speech to text</h3>
+                    <p className="sub">
+                        Nemotron 3.5 transcribes speech on the host CPU. Choose the language you
+                        speak, or use automatic detection if you switch languages.
+                    </p>
                     <label className="field">
-                        Compute device
+                        Recognition language
                         <select
                             disabled={locked}
-                            value={backend}
-                            onChange={(e) => {
-                                setBackend(e.target.value as LiveSetupView['backend']);
-                                setConsent(false);
-                            }}
+                            value={language}
+                            onChange={(e) =>
+                                setLanguage(e.target.value as LiveSetupView['language'])
+                            }
                         >
-                            <option value="cpu">CPU</option>
-                            <option value="vulkan">AMD GPU · Vulkan</option>
+                            <option value="auto">Detect automatically</option>
+                            <option value="en">English</option>
+                            <option value="es">Spanish</option>
                         </select>
                     </label>
-                    {!(view.backends?.includes(backend) ?? view.installed) ? (
-                        <>
-                            <p>
-                                {view.installed
-                                    ? 'Download the additional llama.cpp runtime from GitHub. Your existing models will be reused.'
-                                    : 'Download about 5 GiB to your host: Gemma 4 E4B from Hugging Face, llama.cpp and Nemotron 3.5 ASR from GitHub, and runtime packages from PyPI.'}
-                            </p>
-                            <p className="sub">
-                                Recognition and local replies run on your host. Setup enables the
-                                service at login. Your microphone stays off until you start Live in
-                                Talk.
-                            </p>
-                            <label className="live-consent">
-                                <input
-                                    type="checkbox"
-                                    disabled={locked}
-                                    checked={consent}
-                                    onChange={(e) => setConsent(e.target.checked)}
-                                />
-                                I agree to download and enable Live on this host.
-                            </label>
+                    <label className="stack live-pause">
+                        <span className="between">
+                            Pause before sending <b className="mono signal">{pauseMs} ms</b>
+                        </span>
+                        <input
+                            type="range"
+                            aria-label="Pause before sending"
+                            aria-valuetext={`${pauseMs} milliseconds`}
+                            aria-describedby="live-pause-hint"
+                            min={480}
+                            max={1500}
+                            step={1}
+                            value={pauseMs}
+                            disabled={locked}
+                            onChange={(e) => setPause(e.target.valueAsNumber)}
+                        />
+                    </label>
+                    <div className="seg" role="group" aria-label="Pause presets">
+                        {pauses.map(([label, ms]) => (
                             <button
-                                className="solid"
-                                disabled={locked || !consent}
+                                key={ms}
+                                className={pauseMs === ms ? 'sel' : ''}
+                                aria-pressed={pauseMs === ms}
+                                disabled={locked}
+                                onClick={() => setPause(ms)}
+                            >
+                                {label}
+                                <span className="mono">{ms} ms</span>
+                            </button>
+                        ))}
+                    </div>
+                    <small id="live-pause-hint">
+                        Set how much silence ends your turn (480–1500 ms). Shorter pauses feel
+                        faster but can cut off corrections. Unfinished phrases can take longer,
+                        especially with Adaptive pause in{' '}
+                        {preview ? 'Intelligence' : 'Live intelligence'}.
+                    </small>
+                    <div className="flex">
+                        {changed && (
+                            <button
+                                className="soft"
+                                disabled={locked}
                                 onClick={() => {
-                                    setConsent(false);
-                                    write.mutate({ action: 'install', consent: true, backend });
+                                    setLanguage(undefined);
+                                    setPause(undefined);
                                 }}
                             >
-                                Download &amp; enable Live
+                                Discard
                             </button>
-                        </>
-                    ) : (
-                        <>
-                            {(!view.enabled || backend !== view.backend) && (
+                        )}
+                        <button
+                            className="soft grow"
+                            disabled={locked || !changed}
+                            onClick={() => write.mutate({ action: 'configure', language, pauseMs })}
+                        >
+                            Save recognition
+                        </button>
+                    </div>
+                    {write.error && write.variables.action === 'configure' && (
+                        <small role="alert">
+                            Couldn’t confirm recognition settings. Reopen this screen to check.
+                        </small>
+                    )}
+                    {!changed && write.isSuccess && write.variables.action === 'configure' && (
+                        <small role="status">
+                            Saved for the next Live session. No restart needed.
+                        </small>
+                    )}
+                </div>
+            )}
+            {view.supported && screen !== 'listening' && (
+                <>
+                    <div className="card stack">
+                        <div className="eyebrow">Host · All devices</div>
+                        <h3>Local replies</h3>
+                        <p className="sub">
+                            Gemma 4 E4B runs through llama.cpp. Use CPU without a GPU, or Vulkan to
+                            offload work to a compatible AMD GPU with Mesa RADV. The host checks
+                            compatibility when you install or start Live.
+                        </p>
+                        <label className="field">
+                            Gemma compute device
+                            <select
+                                disabled={locked}
+                                value={backend}
+                                onChange={(e) => {
+                                    setBackend(e.target.value as LiveSetupView['backend']);
+                                    setConsent(false);
+                                }}
+                            >
+                                <option value="cpu">{devices.cpu}</option>
+                                <option value="vulkan">{devices.vulkan}</option>
+                            </select>
+                        </label>
+                        {!!view.backends?.length && (
+                            <small>
+                                Installed runtimes:{' '}
+                                {view.backends.map((name) => devices[name]).join(', ')}.
+                            </small>
+                        )}
+                        <small>
+                            This only changes Gemma. Recognition stays on CPU. Speech output is
+                            separate, including optional Gufo on ROCm. Core uses its own model and
+                            provider.
+                        </small>
+                        {(!view.enabled || backend !== view.backend || !installed) && (
+                            <small>
+                                End Live audio first. Applying this choice starts or restarts Live
+                                and enables it at login.
+                            </small>
+                        )}
+                        {!installed ? (
+                            <>
+                                <p>
+                                    {view.installed || view.backends?.length
+                                        ? 'Download the additional llama.cpp runtime from GitHub. Your existing models will be reused. Allow 1 GiB of free disk space.'
+                                        : 'Download about 5 GiB to your host: Gemma 4 E4B from Hugging Face, llama.cpp and Nemotron 3.5 ASR from GitHub, and runtime packages from PyPI. Allow 8 GiB of free disk space.'}
+                                </p>
+                                <small>
+                                    Your microphone stays off until you start a conversation.
+                                </small>
+                                <label className="live-consent">
+                                    <input
+                                        type="checkbox"
+                                        disabled={locked}
+                                        checked={consent}
+                                        onChange={(e) => setConsent(e.target.checked)}
+                                    />
+                                    I agree to download and enable Live on this host.
+                                </label>
+                                <button
+                                    className="solid"
+                                    disabled={locked || !consent}
+                                    onClick={() => {
+                                        setConsent(false);
+                                        write.mutate({ action: 'install', consent: true, backend });
+                                    }}
+                                >
+                                    Download &amp; enable Live
+                                </button>
+                            </>
+                        ) : (
+                            (!view.enabled || backend !== view.backend) && (
                                 <button
                                     className="solid"
                                     disabled={locked}
@@ -243,104 +388,91 @@ export function LiveSetup({ studio }: { studio: () => void }) {
                                         ? 'Apply device & restart'
                                         : 'Enable & start Live'}
                                 </button>
-                            )}
-                            {view.enabled && (
-                                <>
-                                    <div className="live-actions">
-                                        {view.running ? (
-                                            <>
-                                                <button
-                                                    className="soft"
-                                                    disabled={locked}
-                                                    onClick={() => write.mutate({ action: 'stop' })}
-                                                >
-                                                    Stop service
-                                                </button>
-                                                <button
-                                                    className="soft"
-                                                    disabled={locked}
-                                                    onClick={() =>
-                                                        write.mutate({ action: 'restart' })
-                                                    }
-                                                >
-                                                    Restart service
-                                                </button>
-                                            </>
-                                        ) : (
-                                            <button
-                                                className="soft"
-                                                disabled={locked}
-                                                onClick={() => write.mutate({ action: 'start' })}
-                                            >
-                                                Start service
-                                            </button>
-                                        )}
+                            )
+                        )}
+                    </div>
+                    {view.enabled && (
+                        <div className="card stack">
+                            <h3>Live service · {devices[view.backend]}</h3>
+                            <small>
+                                End Live audio on all devices first. Start and Stop don’t change
+                                startup at login. Restart reloads the models on the host. Disable
+                                stops Live and turns off automatic startup without removing
+                                downloads.
+                            </small>
+                            <div className="live-actions">
+                                {view.running ? (
+                                    <>
                                         <button
                                             className="soft"
                                             disabled={locked}
-                                            onClick={() => write.mutate({ action: 'disable' })}
+                                            onClick={() => write.mutate({ action: 'stop' })}
                                         >
-                                            Disable Live
+                                            Stop service
                                         </button>
-                                    </div>
-                                    <small>
-                                        Stopping or restarting interrupts Live sessions. Disable to
-                                        prevent automatic startup at login. Downloads stay on your
-                                        host.
-                                    </small>
-                                </>
-                            )}
-                            <div className="card stack">
-                                <div className="eyebrow">Next Live session</div>
-                                <label className="field">
-                                    Recognition language
-                                    <select
+                                        <button
+                                            className="soft"
+                                            disabled={locked}
+                                            onClick={() => write.mutate({ action: 'restart' })}
+                                        >
+                                            Restart service
+                                        </button>
+                                    </>
+                                ) : (
+                                    <button
+                                        className="soft"
                                         disabled={locked}
-                                        value={language}
-                                        onChange={(e) =>
-                                            setLanguage(e.target.value as LiveSetupView['language'])
-                                        }
+                                        onClick={() => write.mutate({ action: 'start' })}
                                     >
-                                        <option value="auto">Detect automatically</option>
-                                        <option value="en">English</option>
-                                        <option value="es">Spanish</option>
-                                    </select>
-                                </label>
-                                <label className="stack live-pause">
-                                    <span className="between">
-                                        Pause before sending <b className="mono">{pauseMs} ms</b>
-                                    </span>
-                                    <input
-                                        type="range"
-                                        min={480}
-                                        max={1500}
-                                        step={1}
-                                        value={pauseMs}
-                                        disabled={locked}
-                                        onChange={(e) => setPause(e.target.valueAsNumber)}
-                                    />
-                                </label>
-                                <small>Use a longer pause for corrections. Default: 820 ms.</small>
+                                        Start service
+                                    </button>
+                                )}
                                 <button
                                     className="soft"
-                                    disabled={locked || !changed}
-                                    onClick={() =>
-                                        write.mutate({ action: 'configure', language, pauseMs })
-                                    }
+                                    disabled={locked}
+                                    onClick={() => write.mutate({ action: 'disable' })}
                                 >
-                                    Save recognition
+                                    Disable Live
                                 </button>
                             </div>
-                        </>
+                        </div>
                     )}
                 </>
             )}
             <div className="cell">
+                {screen === 'listening' && (
+                    <Row
+                        icon="host"
+                        title="Voice infrastructure"
+                        detail="Gemma compute device, downloads & services"
+                        onClick={() => open('compute')}
+                    />
+                )}
+                {screen === 'compute' && (
+                    <>
+                        <Row
+                            icon="wave"
+                            title="Listening & recognition"
+                            detail="Nemotron on CPU · Language & pause"
+                            onClick={() => open('live')}
+                        />
+                        <Row
+                            icon="host"
+                            title="Speech service"
+                            detail="Dictation, Classic recognition & Piper fallback"
+                            onClick={() => open('speech')}
+                        />
+                    </>
+                )}
                 <Row
                     icon="mic"
                     title="Voice Studio"
-                    detail="Choose the voice shared by Live and Classic"
-                    onClick={studio}
+                    detail={
+                        preview
+                            ? 'Choose the voice for spoken replies'
+                            : 'Choose the voice shared by Live and Classic'
+                    }
+                    onClick={() => open('studio')}
                 />
             </div>
         </section>

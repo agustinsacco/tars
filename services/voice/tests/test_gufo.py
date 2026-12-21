@@ -134,6 +134,29 @@ class GufoTests(unittest.TestCase):
         self.podman.assert_called_once()
         self.prepare.assert_called_with(self.runtime.root / 'design', 'design', install=True)
 
+    def test_reference_is_fixed_private_pcm_and_checked_before_unloading(self):
+        self.runtime.private(True)
+        path = self.runtime.root / 'reference.wav'
+        with patch.object(self.runtime, 'container', return_value=(self.cid, 'custom', 456)), \
+                patch.object(self.runtime, 'stop') as stop:
+            self.runtime.work('load', 'base')
+            self.assertIn('error:reference', self.runtime.state.read_text())
+            stop.assert_not_called()
+        path.symlink_to(self.runtime.state)
+        with self.assertRaises(gufo.Failure):
+            self.runtime.reference_mount()
+        path.unlink()
+        with gufo.wave.open(str(path), 'wb') as out:
+            out.setparams((1, 2, 24000, 0, 'NONE', 'not compressed'))
+            out.writeframes(b'\\0' * 96000)
+        path.chmod(0o644)
+        with self.assertRaises(gufo.Failure):
+            self.runtime.reference_mount()
+        path.chmod(0o600)
+        self.assertEqual(self.runtime.reference_mount(), ['-v', f'{path}:/reference.wav:ro'])
+        self.assertEqual(gufo.serve_args('base')[-2:], ['--voice', 'local=/reference.wav'])
+        self.assertEqual(gufo.serve_args('custom'), gufo.SERVE)
+
     def test_gpu_launch_uses_fixed_args_and_verified_container_for_stop(self):
         self.runtime.dispatch('load', 'custom')
         def podman(*args, **kwargs):

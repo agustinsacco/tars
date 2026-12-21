@@ -3,6 +3,7 @@ import { voiceInfer, type InferenceMessage } from '../realtime/engine.js';
 import type { Intelligence, Scenario, Evaluation } from '../realtime/intelligence.js';
 import { GatewayError } from '../gateway/gateway-types.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { withoutAddressReply } from './live-facts.js';
 
 export const days = [
     'today',
@@ -54,7 +55,7 @@ export const plannerInstruction =
 /** Use an extractive recap, not invented model memory. No raw tool messages or reasoning. */
 export function liveContext(history: History, settings: Intelligence): History {
     const cap = settings.history === 'recent' ? 6 : settings.context === 4096 ? 10 : 16;
-    const rows = history.filter((x) => x.text.trim()).slice(-cap);
+    const rows = history.filter((x) => x.text.trim() && withoutAddressReply(x)).slice(-cap);
     return rows.map(({ role, text, calendarRead }, i) => {
         const recent = settings.history === 'summary' ? 2 : 6;
         const limit = i < rows.length - recent ? 110 : settings.context === 4096 ? 420 : 850;
@@ -110,7 +111,8 @@ export async function plan(
     settings: Intelligence,
     history: History,
     text: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    invalid?: (stage: 'live_no_call' | 'live_bad_call') => void
 ): Promise<Decision[]> {
     const tools = actions(settings);
     const thinking = settings.thinking === 'on';
@@ -133,11 +135,12 @@ export async function plan(
     if (
         !parsed.success ||
         result.text.trim() ||
-        parsed.data.some((x) => !tools.some((t) => t.function.name === x.name))
-    )
+        parsed.data.some((x) => !tools.some((t) => t.function.name === x.name)) ||
+        (parsed.data.length > 1 && parsed.data.some((x) => controls.some((k) => k === x.name)))
+    ) {
+        invalid?.(result.calls.length ? 'live_bad_call' : 'live_no_call');
         return [];
-    if (parsed.data.length > 1 && parsed.data.some((x) => controls.some((k) => k === x.name)))
-        return [];
+    }
     return parsed.data;
 }
 const scenarios: Record<Scenario, { text: string; expected: string; history?: History }> = {

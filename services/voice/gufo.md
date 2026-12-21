@@ -4,11 +4,17 @@ This is an optional provider for Voice Studio, independent of the Whisper/Piper 
 
 ## Consent and storage
 
-Use Voice Studio to install **CustomVoice** (nine named speakers) or **VoiceDesign** (a text description and seed). These are the public Qwen3-TTS 12Hz 1.7B checkpoints, not voice cloning. Only an explicitly approved install can fetch files. Allow space for the shared image (~4 GB of layers), ~4.52 GB per model and temporary Podman storage. Install does not start speech. Loading needs at least 8 GiB `MemAvailable`; this is a preflight check on shared system memory, not a reservation or guarantee.
+Use Voice Studio to install **CustomVoice** (nine named speakers) or **VoiceDesign** (a text description and seed). These are the public Qwen3-TTS 12Hz 1.7B checkpoints. **Reference voice** uses the [Base checkpoint](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/tree/fd4b254389122332181a7c3db7f27e918eec64e3) instead. Only an explicitly approved install can fetch files. Allow space for the shared image (~4 GB of layers), ~4.52 GB per model and temporary Podman storage. Install does not start speech. Loading needs at least 8 GiB `MemAvailable`; this is a preflight check on shared system memory, not a reservation or guarantee.
 
 - [Gufo 0.43.0](https://github.com/gufo-org/gufo/tree/v0.43.0) (MIT; bundled dependencies retain their licenses): `ghcr.io/gufo-org/toolboxes/gufo-runtime@sha256:c4595aabf4e4222b0daa2966e851ef05612c3bc3704e12569fb838c4ae34cf6d`. The anonymous Podman pull uses an empty auth file and TLS. `gufo.py` also pins the linux/amd64 image config ID.
 - Qwen weights (Apache 2.0): [CustomVoice](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice/tree/0c0e3051f131929182e2c023b9537f8b1c68adfe) and [VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign/tree/5ecdb67327fd37bb2e042aab12ff7391903235d3). `gufo_models.py` fixes revisions, sizes and SHA-256 hashes for the seven required files. No hub SDK, token, remote model code or credentials are needed.
 - Keep `TARS_HOME/voice/` and `voice/gufo-v1/` owner-only (0700). Under `gufo-v1/`, `custom/` and `design/` contain `config.json`, `model.safetensors`, `merges.txt`, `vocab.json`, `tokenizer_config.json`, `speech_tokenizer/config.json` and `speech_tokenizer/model.safetensors`. Use real files, not symlinks. Install reuses verified files; only one model directory mounts read-only at a time. Interrupted downloads can be retried. A corrupt existing file is rejected rather than overwritten.
+
+## Reference voice
+
+Use a recording you are authorized to use. Keep it private. On the host place a 2–12 second mono, 24 kHz, 16-bit PCM WAV at `$TARS_HOME/voice/gufo-v1/reference.wav`. Use a regular file owned by the TARS user with mode 0600, no links. Select **Reference voice**, install the model if needed, load and preview it. Loading replaces the active GPU voice. It does not save a new default. Reload your previous model to return to its saved voice. To replace the sample, unload the reference model first.
+
+Gufo mounts only that fixed file as a read-only reference, with no transcript. The API sends the opaque voice name `local`, seed and text. Neither the sample nor its path is part of an exported recipe. The result approximates the speaker, not an exact recording. The reference stays on the host and is not part of the npm package or APK. Use the seed and device playback speed for variations. VoiceDesign is a different model for shaping delivery with descriptions.
 
 ## Local contract and troubleshooting
 

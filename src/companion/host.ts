@@ -7,6 +7,7 @@ import { RealtimeSessions } from '../realtime/session.js';
 import { intelligenceRequest } from '../realtime/intelligence.js';
 import { testPlanner, evaluation } from './live-planner.js';
 import { liveReply } from './live-turn.js';
+import { withoutAddressReply } from './live-facts.js';
 import { workspaceReviewInstruction } from './workspace-review.js';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -42,7 +43,8 @@ import { finishOAuthReturn, handleAccountManagement } from '../connectors/manage
 import { coreTools, initialCoreRead } from './core-tools.js';
 import { ownerAction } from './owner-actions.js';
 import { directReminder } from './reminders.js';
-import { listener, profile, updateProfile, conversationStyle } from './preferences.js';
+import { traitCommand, reviewStyle } from './personality.js';
+import { listener, personality, profile, updateProfile, conversationStyle } from './preferences.js';
 
 interface HostOptions {
     home: string;
@@ -108,7 +110,9 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
             );
         live?.trace?.('direct');
         // Automatic microphone turns never reach action parsers, even when the model is offline.
-        if (voice?.live)
+        if (voice?.live) {
+            const proposed = traitCommand(text);
+            if (proposed) return reviewStyle(proposed);
             return liveReply(home, text, signal, live, listWorkers, (history, purpose) =>
                 supervisor.runCompanion(
                     // Use an ephemeral inference session: the Pi prefix may contain
@@ -128,6 +132,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
                     []
                 )
             );
+        }
         const action = await ownerAction(home, model, text, signal, effect);
         if (action) return action;
         const reminder = await directReminder(
@@ -184,6 +189,7 @@ export function companionTurn({ home, model, supervisor, listWorkers }: HostOpti
         // Only bridge recent Live exchanges. Ordinary chat already has its Pi prefix.
         const recentLive = live
             ?.recent?.(true)
+            .filter(withoutAddressReply)
             .map(({ role, text }) => ({ role, text: text.slice(0, 360) }));
         const context = {
             mode: voice ? ('voice' as const) : ('text' as const),
@@ -248,6 +254,7 @@ export function companionRoutes(
                 ];
                 return {
                     ...settings,
+                    personality: personality(settings),
                     quiet: getAttentionQuietHours(home).enabled,
                     model,
                     models: [model],

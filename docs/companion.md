@@ -67,6 +67,20 @@ Try “What’s on my calendar tomorrow?”, “How many workers are running?”
 
 If Core is enabled, Live can pass a mail or calendar change request to Core for review. Core can ask for missing details or propose an unsent message or calendar change using words from the current request. It cannot use tools, resolve contacts or save a draft. No spoken confirmation executes a change. Review and apply it in your mail or calendar app.
 
+### Personality and voice
+
+In **Assistant** (regular layout: **How I respond**), set humor, sarcasm, directness, warmth, formality, verbosity and initiative. These are style targets for personal conversation, not guarantees or permissions. Gemma and Core use the same targets. Zero humor pauses sarcasm. Existing humor and length preferences still apply. Private and attachment turns stay separate.
+
+Type “TARS, set humor to 75%” to apply a change. During streaming voice, say it and confirm the proposed value on screen. A transcript alone does not change settings. “Ajusta el sarcasmo al 40 por ciento” also works. The host accepts one supported setting per command. Honesty, access and safety are not adjustable traits.
+
+Voice Studio changes how replies sound. In the preview, open **Settings → Voice**:
+
+- **Voice Studio → VoiceDesign** shows **Voice directions** above Preview. Relay starts with six directions. Change tone, pitch, delivery, pace, accent or texture. Each choice edits one line of the 500-character description. These are suggestions, not precise audio filters. For a private design, select **Show description** first. Compare up to five drafts with the same phrase. Only **Save voice** changes the default for all devices. **Voice recipe** is for copying and pasting.
+- **CustomVoice** uses a named speaker. [Reference voice](../services/voice/gufo.md#reference-voice) uses a private host recording. Neither supports the VoiceDesign directions. A seed varies the result. It does not guarantee identical audio.
+- **Listening & recognition** sets the language and the pause before sending for the next session. Quick (590 ms) can interrupt corrections. Default (820 ms) leaves more time. Patient (1200 ms) suits longer pauses. You can also choose a value from 480 to 1500 ms.
+- **Intelligence** controls how Gemma answers, which reads it can propose and when it asks Core. **Voice infrastructure** controls Gemma’s CPU or Vulkan runtime, downloads and host service. It does not change Nemotron recognition on CPU, Gufo speech on ROCm or Core’s model. The regular layout groups recognition and the service under **Live voice**.
+- **Speaking speed** changes playback on this device, not the generated voice’s pace. **Interruption sensitivity** changes how long you must speak over a reply to stop playback. It does not change the pause before sending.
+
 ### Live intelligence
 
 Open **Live intelligence** in personal settings. Start with Balanced. Fast limits the reply and keeps reasoning local to Gemma. Thoughtful allows longer replies, more history and extra time for incomplete speech. A preset preserves your instructions, tool choices and a disabled Core. Saving applies to the next turn. Start a new Live session for endpoint changes. Restore a previous version to undo a change, including its previous tool choices.
@@ -77,7 +91,13 @@ Open **Live intelligence** in personal settings. Start with Balanced. Fast limit
 - **Automatic tool use** limits reads in Live only. Turning it off does not revoke account grants. The capabilities answer still explains Live without checking accounts. Use Accounts & tools for account access. The host checks a proposed read against the current request before using any tool.
 - **Test** asks the local planner to classify a fixed example with the selected settings. It does not run the tool or change the conversation. A planner mismatch does not imply the host would execute the proposal. Host safety checks run separately.
 
-Gemma handles short conversation. Core handles deeper questions without tools in Live. You can continue speaking while a reply is pending. Interrupting speech or stopping audio does not cancel work. Use the separate cancellation control. Check history after a disconnect rather than repeating a request. Start the microphone again yourself.
+**Voice routing** is separate from the sampling preset. Instant disables Core for Live. Adaptive can delegate harder questions or retry rejected general answers once. Core first prefers Core for eligible questions, not greetings or scoped reads. Existing Frequent settings remain supported. Typed conversation generally uses Core. Live escalations use an isolated Core call without tools.
+
+**Personal memory.** With automatic reads and Memory enabled, Live can answer direct questions about your name, city or home address without asking a model to choose a tool. “Where do I live?” requests the city only. “What’s my home address?” requests the street address and can speak it aloud. The reply appears in shared history. Live uses current personal facts, not guesses from past conversation. It leaves out extra notes, identifies imported information and won’t verify an address from incomplete or conflicting results. If a saved location differs from the city on an imported home address, Live flags the difference. Private and attachment turns do not use these reads.
+
+**Reply details** reports observed processing steps, not proof that a model wrote the final answer. Host time includes queuing, not recording or playback. Details are available on the originating device for up to 200 recent eligible turns in memory. A restart clears details, not conversation history.
+
+You can continue speaking while a reply is pending. Interrupting speech or stopping audio does not cancel work. Use the separate cancellation control. Check history after a disconnect rather than repeating a request. Start the microphone again yourself.
 
 ## Existing installation: migration and rollback
 

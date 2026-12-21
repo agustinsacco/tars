@@ -164,6 +164,14 @@ test('draft controls stay local until a synthetic test or save and show the sepa
     await expect(panel).toContainText('500 of 520 routes matched · 1 unexpected read');
     await expect(panel).toContainText('Synthetic examples in two languages');
     await expect(panel).toContainText('830 ms');
+    await expect(panel).toContainText('next Live turn on all devices');
+    await expect(panel).toContainText('End of speech changes when you start a new session');
+    await expect(
+        panel.getByLabel('Ask Core for help').locator('option[value="first"]')
+    ).toHaveCount(0);
+    await expect(
+        panel.getByLabel('Ask Core for help').locator('option[value="frequent"]')
+    ).toHaveCount(1);
     const input = panel.getByLabel('Live instructions');
     await input.fill('a'.repeat(801));
     await expect(input).toHaveValue('a'.repeat(800));
@@ -173,7 +181,15 @@ test('draft controls stay local until a synthetic test or save and show the sepa
     await panel.getByLabel('Conversation history').selectOption('summary');
     await panel.getByLabel('Context budget').selectOption('32768');
     await panel.getByLabel('End of speech').selectOption('adaptive');
+    await expect(panel).toContainText('Next Live session only');
+    await expect(panel).toContainText('Adaptive pause');
     await panel.getByText('Reply length & sampling').click();
+    await expect(panel.getByRole('slider', { name: 'Reply limit' })).toHaveAccessibleDescription(
+        /40–512.*Gemma/
+    );
+    await expect(panel.getByRole('slider', { name: 'Top P' })).toHaveAccessibleDescription(
+        /0.1–1.*90%/
+    );
     for (const name of ['Reply temperature', 'Tool temperature', 'Reply limit'])
         await panel.getByRole('slider', { name }).press('End');
     for (const name of ['Top P', 'Top K']) await panel.getByRole('slider', { name }).press('Home');
@@ -354,5 +370,24 @@ test('an incompatible host does not expose controls or issue writes until an exp
     await panel.getByRole('button', { name: 'Try again' }).click();
     await expect(panel.getByLabel('Live instructions')).toBeVisible();
     await expect(panel).not.toContainText('Host evaluation');
+    expect(writes).toEqual([]);
+});
+
+test('Core first is host-gated and opening Intelligence from Voice preserves a saved Frequent route', async ({
+    page
+}) => {
+    const { settings, state, panel, writes } = await launch(page);
+    state.coreFirst = true;
+    state.settings = { ...balanced, core: 'frequent' };
+    await settings.click();
+    await page.getByText('Voice & touch', { exact: true }).click();
+    await page.getByRole('dialog').getByText('Live intelligence', { exact: true }).click();
+    const route = panel.getByLabel('Ask Core for help');
+    await expect(route).toHaveValue('frequent');
+    await route.selectOption('first');
+    await expect(panel).toContainText('not greetings or personal lookups');
+    await expect(panel).toContainText('without giving it tools');
+    await panel.getByRole('button', { name: 'Discard' }).click();
+    await expect(route).toHaveValue('frequent');
     expect(writes).toEqual([]);
 });

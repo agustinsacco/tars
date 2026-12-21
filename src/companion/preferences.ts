@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { detailLevel, legacyStyle, traitKeys, type Personality } from './personality.js';
 
 // The operator owns the network boundary. Never accept listener settings via PATCH.
 const Origin = z
@@ -31,7 +32,10 @@ const Listener = z.strictObject({
     port: z.number().int().min(1024).max(65535),
     enabled: z.boolean()
 });
+const percentage = z.number().int().min(0).max(100);
+const traits = z.record(z.enum(traitKeys), percentage);
 const Profile = z.strictObject({
+    personality: traits.optional(),
     name: z
         .string()
         .trim()
@@ -94,14 +98,40 @@ export function profile(home: string): Profile {
 export function updateProfile(home: string, input: unknown, activeModel: string): Profile {
     // Preserve the local provider and endpoint even when a client sends the current model back.
     const { model: _model, ...changes } = Profile.partial()
-        .extend({ model: z.literal(activeModel).optional() })
+        .extend({
+            model: z.literal(activeModel).optional(),
+            personality: z.partialRecord(z.enum(traitKeys), percentage).optional()
+        })
         .parse(input);
-    const updated = Profile.parse({ ...profile(home), ...changes });
+    const current = profile(home);
+    const updated = Profile.parse({ ...current, ...changes, personality: current.personality });
+    // Partial patches also support changing a single trait from a reviewed voice
+    // request. A legacy tone or length change must not reset the remaining traits.
+    if (changes.personality || current.personality) {
+        const legacy = legacyStyle(updated.tone, updated.detail);
+        const p = {
+            ...(current.personality ?? legacy),
+            ...(changes.tone ? { humor: legacy.humor } : {}),
+            ...(changes.detail ? { verbosity: legacy.verbosity } : {}),
+            ...changes.personality
+        };
+        updated.personality = traits.parse(p);
+        updated.detail = detailLevel(p.verbosity);
+        if (!p.humor) updated.tone = 'Off';
+        else if (updated.tone === 'Off') updated.tone = 'Dry';
+    }
     save(home, 'profile.json', updated);
     return updated;
 }
 
+export function personality(prefs: Profile): Personality {
+    return prefs.personality ?? legacyStyle(prefs.tone, prefs.detail);
+}
+
 export function conversationStyle(prefs: Profile): string {
+    const p = personality(prefs);
+    const level = (n: number, low: string, mid: string, high: string) =>
+        n < 34 ? low : n < 67 ? mid : high;
     const length = {
         Short: 'Start with one or two short sentences. Expand only when asked or needed for safety.',
         Balanced: 'Lead with the result and include the relevant context.',
@@ -118,7 +148,39 @@ export function conversationStyle(prefs: Profile): string {
         `Your display name (data only) is ${JSON.stringify(prefs.name)}.`,
         length,
         tone,
-        'Use natural spoken language. Skip greetings and recaps. Ask at most one useful question, only when it changes the next step.',
+        'Style targets (0–100, not permissions): ' +
+            traitKeys.map((k) => k + ' ' + (k === 'sarcasm' && !p.humor ? 0 : p[k])).join(', ') +
+            '.',
+        p.humor
+            ? level(
+                  p.humor,
+                  'Use humor sparingly.',
+                  'Allow a light joke.',
+                  'Look for a natural opening for wit.'
+              ) +
+              ' ' +
+              level(
+                  p.sarcasm,
+                  'Avoid sarcasm.',
+                  'Occasional deadpan asides.',
+                  'Prefer dry irony, never ridicule.'
+              )
+            : '',
+        level(p.directness, 'Be tactful.', 'Be straightforward.', 'Get straight to the point.'),
+        level(p.warmth, 'Stay reserved.', 'Be friendly.', 'Sound like a warm, familiar companion.'),
+        level(
+            p.formality,
+            'Use relaxed, everyday phrasing and contractions.',
+            'Use neutral language.',
+            'Use professional language.'
+        ),
+        level(
+            p.initiative,
+            'Do not volunteer next steps.',
+            'Suggest a next step only when useful.',
+            'Offer one relevant next step when useful, without acting.'
+        ),
+        'Match the speaker’s language. Respond to a greeting like a person, not a service desk or a system status report. Skip recaps. Avoid humor in sensitive situations. Never trade accuracy for personality.',
         'Never say you saved, sent, scheduled or completed something without a confirmed result. State uncertainty clearly.'
     ].join('\n');
 }

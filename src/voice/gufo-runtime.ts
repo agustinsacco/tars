@@ -8,7 +8,7 @@ import type { SpeechProfile, SpeechRuntime } from './runtime.js';
 
 const gufo = fileURLToPath(new URL('../../services/voice/gufo.py', import.meta.url));
 const execute = promisify(execFile);
-const engine = z.enum(['custom', 'design']);
+const engine = z.enum(['custom', 'design', 'base']);
 const state = z.object({
     supported: z.boolean(),
     canUnload: z.boolean().optional(),
@@ -27,9 +27,9 @@ export function gufoRequest(profile: SpeechProfile, text: string) {
         response_format: 'pcm',
         seed: profile.seed,
         max_new_tokens: 375,
-        ...(profile.engine === 'custom'
-            ? { voice: profile.speaker }
-            : { instructions: profile.instructions })
+        ...(profile.engine === 'design'
+            ? { instructions: profile.instructions }
+            : { voice: profile.engine === 'base' ? 'local' : profile.speaker })
     };
 }
 
@@ -59,6 +59,14 @@ export const gufoRuntime: SpeechRuntime = {
             description: '1.7B · Describe tone, pace and delivery in your own words.',
             controls: ['instructions', 'seed'],
             speakers: []
+        },
+        {
+            id: 'base',
+            label: 'Qwen3-TTS · Reference voice',
+            description:
+                '1.7B · Match an authorized recording. Requires a private reference.wav on your host. Audition before saving. This is a synthesized approximation.',
+            controls: ['speaker', 'seed'],
+            speakers: ['local']
         }
     ],
     async manage(home, action, model) {

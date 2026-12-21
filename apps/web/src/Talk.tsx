@@ -1,6 +1,8 @@
 import { useCallback, useRef } from 'react';
 import { useConnection } from './api';
 import type { Conversation } from './conversation';
+import { preview } from './api';
+import './preview.css';
 import { LiveConsent, RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
 import { Mark } from './Mark';
 import { Icon, IconButton, Problem } from './ui';
@@ -174,7 +176,7 @@ export function Talk({
     const hour = new Date().getHours();
     const realtime = useRealtimeTalk(
         !privateMode,
-        panelOpen || showChat || !!stage || !!id,
+        panelOpen || (!preview && showChat) || !!stage || !!id,
         core,
         voice.prefs
     );
@@ -183,6 +185,12 @@ export function Talk({
     const realtimeSelected = ready && !classic;
     const start = () => {
         if (!online || id) return;
+        if (preview && !privateMode) {
+            if (core.uncertain || core.pending) realtime.setShow(true);
+            else if (ready) realtime.start();
+            else setup();
+            return;
+        }
         // The chat mic returns to the mode and its consent notice before streaming.
         if (showChat && ready) openHome();
         else if (realtimeSelected) liveAction.current?.focus();
@@ -323,18 +331,22 @@ export function Talk({
                 </section>
             )}
             <div className="dock stack chatDock">
-                {!privateMode && !id && core.receipts.length > 0 && (
-                    <button
-                        className="chip"
-                        onClick={() => {
-                            openHome();
-                            realtime.setShow(true);
-                        }}
-                    >
-                        <Icon name="shield" />{' '}
-                        {core.pending ? 'Check live work' : 'Last live request'} <Icon name="go" />
-                    </button>
-                )}
+                {!privateMode &&
+                    !id &&
+                    core.receipts.length > 0 &&
+                    (!preview || core.pending || core.uncertain) && (
+                        <button
+                            className="chip"
+                            onClick={() => {
+                                openHome();
+                                realtime.setShow(true);
+                            }}
+                        >
+                            <Icon name="shield" />{' '}
+                            {core.pending ? 'Check live work' : 'Last live request'}{' '}
+                            <Icon name="go" />
+                        </button>
+                    )}
                 {!showChat && !privateMode && !id && !core.receipts.length && peek}
                 <Problem error={chat.error} />
                 {id && (
@@ -355,6 +367,33 @@ export function Talk({
                         <Problem error={chat.status.error} retry={chat.status.refetch} />
                         <Problem error={chat.cancel.error} />
                     </>
+                )}
+                {preview && !privateMode && !id && !chat.attachments.length && (
+                    <div id="voiceNotice" className="voiceNotice">
+                        {ready ? (
+                            <>
+                                <Icon name="wave" />{' '}
+                                <span>
+                                    Mic streams to your host. Pauses save turns and can run
+                                    authorized reads. Replies play aloud.
+                                </span>
+                            </>
+                        ) : (
+                            <>
+                                <span>{reason}</span>{' '}
+                                <button className="signal" onClick={setup}>
+                                    Voice settings
+                                </button>
+                                {retry && (
+                                    <IconButton
+                                        name="refresh"
+                                        label="Retry voice"
+                                        onClick={() => void retry()}
+                                    />
+                                )}
+                            </>
+                        )}
+                    </div>
                 )}
                 <Composer
                     key={scope}

@@ -699,7 +699,8 @@ export class GatewayServer {
         const [resource, id, action] = segments;
         if (resource === 'history' && segments.length === 1) {
             if (method === 'POST') {
-                const page = this.store.listHistory(
+                const page = this.turns.history(
+                    device.id,
                     HISTORY_PAGE_SIZE + 1,
                     parse(HistoryBody, body)
                 );
@@ -710,7 +711,7 @@ export class GatewayServer {
                 return;
             }
             if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
-            sendJson(response, 200, { messages: this.store.listHistory(HISTORY_LIMIT) });
+            sendJson(response, 200, { messages: this.turns.history(device.id, HISTORY_LIMIT) });
             return;
         }
         if (resource === 'devices') {

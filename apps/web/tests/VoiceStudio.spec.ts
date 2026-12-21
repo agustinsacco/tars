@@ -298,8 +298,9 @@ test('VoiceDesign cards audition a reproducible draft without replacing the save
     const { studio, button, writes } = await openStudio(page, piper, localModels);
     await studio.getByRole('button', { name: /^Qwen3-TTS · VoiceDesign/ }).click();
     await expect(studio.getByText('Warm · measured')).toBeVisible();
-    await expect(studio.getByText(/A warm, low voice/).first()).toBeVisible();
-    await expect(studio.getByLabel('Seed', { exact: true })).not.toBeVisible();
+    await expect(studio.getByLabel('Voice description')).toHaveValue(/^A warm, low voice/);
+    await expect(studio.getByLabel('Seed', { exact: true })).toBeVisible();
+    await expect(button('Copy recipe')).not.toBeVisible();
     await studio.getByLabel('Preview text').fill('Long sample');
     await button('Listen to Spark').click();
     await expect(button('Stop Spark')).toBeVisible();
@@ -316,7 +317,6 @@ test('VoiceDesign cards audition a reproducible draft without replacing the save
         .toEqual([{ path: 'studio/stream', body: { text: 'Long sample', preview } }]);
     await button('Stop Spark').click();
     await expect(studio.getByText('Saved voice · Piper')).toBeVisible();
-    await studio.getByText(/Voice recipe/).click();
     await expect(studio.getByLabel('Voice description')).toHaveValue(preview.instructions);
     await expect(studio.getByLabel('Seed', { exact: true })).toHaveValue('318');
     await button('Save voice').click();
@@ -342,6 +342,10 @@ test('CustomVoice lists only host speakers, keeps loading explicit, and rejects 
     await studio.getByRole('button', { name: /Uncle Fu/ }).click();
     expect(writes).toEqual([]);
     await button('Load model').click();
+    await expect(studio.getByRole('heading', { name: 'Voice directions' })).toHaveCount(0);
+    await expect(studio.getByLabel('Voice description')).toHaveCount(0);
+    await expect(studio.getByRole('combobox', { name: 'Accent' })).toHaveCount(0);
+    await expect(studio.getByRole('combobox', { name: 'Speaker' })).toBeVisible();
     await expect(studio.getByRole('button', { name: /^Listen to / })).toHaveCount(9);
     await expect(studio.getByRole('button', { name: /^Uncle Fu/ })).toHaveAttribute(
         'aria-pressed',
@@ -409,13 +413,15 @@ test('private designs require reveal before copy; recall and return to saved sta
         instructions: 'Private description for a low, soft voice.'
     };
     const { studio, button, writes } = await openStudio(page, saved, localModels);
-    await studio.getByText(/Voice recipe/).click();
     const masked = async () => {
         await expect(studio).not.toContainText(saved.instructions);
         await expect(studio.getByLabel('Voice description')).toHaveCount(0);
+        await expect(studio.getByRole('combobox', { name: 'Tone' })).toHaveCount(0);
         await expect(button('Copy recipe')).toHaveCount(0);
         await expect(button('Show description')).toBeVisible();
     };
+    await masked();
+    await studio.getByText(/Voice recipe/).click();
     await masked();
     await studio.getByLabel('Seed', { exact: true }).fill('28');
     await masked();
@@ -446,4 +452,297 @@ test('private designs require reveal before copy; recall and return to saved sta
     await expect
         .poll(() => writes)
         .toEqual([{ path: 'studio/stream', body: { text: expect.any(String), preview: saved } }]);
+});
+
+test('saved Relay opens directly on its exact directions and swaps English and Spanish accent cues', async ({
+    page
+}) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const saved = {
+        ...piper,
+        engine: 'design',
+        seed: 614,
+        instructions: [
+            'Keep the tone warm and reassuring, even on short replies.',
+            'Use a low, resonant speaking register without vocal fry.',
+            'Deliver dry humor with an understated, wry inflection, as if stating a fact.',
+            'Keep a measured rhythm, with a short beat before an aside.',
+            'Speak with a General American accent and clear final R sounds.',
+            'Give the voice a subtle machine-like precision, with clean consonants and little breath noise.'
+        ].join('\n')
+    };
+    const { studio, button, writes } = await openStudio(page, saved, localModels);
+    const active = studio.getByRole('status').filter({ hasText: 'Streaming from this host' });
+    await expect(active).toContainText('Active · Relay');
+    await expect(studio.getByRole('heading', { name: 'Voice directions' })).toBeInViewport();
+    const direction = (name: string) => studio.getByRole('combobox', { name, exact: true });
+    await expect(direction('Tone')).toBeInViewport();
+    const description = studio.getByLabel('Voice description');
+    await expect(description).toHaveValue(saved.instructions);
+    await expect(button('Voice saved')).toBeDisabled();
+    const previewText = studio.getByLabel('Preview text');
+    const previewTop = await previewText.evaluate((el) => el.getBoundingClientRect().top);
+    for (const [name, label] of Object.entries({
+        Tone: 'Warm',
+        Pitch: 'Low',
+        Delivery: 'Wry',
+        Pace: 'Measured',
+        Accent: 'American',
+        Texture: 'Mechanical'
+    })) {
+        const select = direction(name);
+        await expect(select).toBeVisible();
+        await expect(select).toHaveAccessibleDescription(/.+/);
+        await expect(select.locator('option:checked')).toHaveText(label);
+        expect(await select.evaluate((el) => el.closest('details') === null)).toBe(true);
+        expect(await select.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(
+            previewTop
+        );
+    }
+    const accent = direction('Accent');
+    await expect(accent.locator('optgroup[label="English"]')).toContainText('Irish');
+    await expect(accent.locator('optgroup[label="Spanish"]')).toContainText('Rioplatense');
+    await accent.selectOption({ label: 'Irish' });
+    await expect(description).toHaveValue(/Irish English/);
+    await accent.selectOption({ label: 'Rioplatense' });
+    await direction('Delivery').selectOption({ label: 'Deadpan' });
+    const edited = await description.inputValue();
+    expect(edited).toContain('Rioplatense Spanish');
+    expect(edited).toContain('deadpan');
+    expect(edited).not.toMatch(/Irish English|American|wry/);
+    expect(edited.split('\n')).toHaveLength(6);
+    await expect(active).toContainText('Active · Relay');
+    await expect(studio.getByRole('status').filter({ hasText: 'Draft' })).toContainText(
+        'Custom design'
+    );
+    await expect(button('Save voice')).toBeEnabled();
+    for (const width of [360, 1024]) {
+        await page.setViewportSize({ width, height: 740 });
+        expect(
+            await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)
+        ).toBe(true);
+    }
+    expect(writes).toEqual([]);
+    const text = 'Buenos días. ¿Cómo estás?';
+    await previewText.fill(text);
+    await button('Preview').click();
+    await expect
+        .poll(() => writes)
+        .toEqual([
+            { path: 'studio/stream', body: { text, preview: { ...saved, instructions: edited } } }
+        ]);
+    await button('Return to saved voice').click();
+    await expect(description).toHaveValue(saved.instructions);
+    await button('Voice library ↓').click();
+    await expect(studio.getByRole('heading', { name: 'Voice library' })).toBeInViewport();
+    await expect(studio.getByRole('button', { name: /^Relay/ })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+    );
+    await studio.getByRole('button', { name: /^Harbor/ }).click();
+    await expect(studio.getByRole('heading', { name: 'Voice directions' })).toBeInViewport();
+    await expect(description).toHaveValue(/^A warm, low voice/);
+});
+
+test('VoiceDesign shapes Relay and compares snapshots without replacing Uncle Fu until Save voice', async ({
+    page
+}) => {
+    const uncle = { ...piper, engine: 'custom', speaker: 'uncle_fu', seed: 81 };
+    const { studio, button, model, writes, runtime } = await openStudio(page, uncle, localModels);
+    runtime.active = 'custom';
+    await button('Refresh studio status').click();
+    await expect(studio.getByText('Loaded · Qwen3-TTS · CustomVoice')).toBeVisible();
+    await model.selectOption('design');
+    await studio.getByRole('button', { name: /^Relay/ }).click();
+    await expect(button('Listen to Relay')).toHaveCount(0);
+    await expect(button('Add draft as A')).toHaveCount(0);
+    await expect(studio.getByText(/This replaces Qwen3-TTS · CustomVoice/)).toBeVisible();
+    await expect(studio.getByRole('combobox', { name: 'Delivery' })).toBeVisible();
+    await expect(button('Save voice')).toHaveCount(0);
+    expect(writes).toEqual([]);
+    await button('Load model').click();
+    await expect(studio.getByText(/Piper fallback/)).toBeVisible();
+    const description = studio.getByLabel('Voice description');
+    const relay = await description.inputValue();
+    for (const cue of ['warm', 'low', 'understated', 'wry', 'measured', 'American', 'machine-like'])
+        expect(relay).toContain(cue);
+    const phrase = 'The odds are excellent. For someone.';
+    const text = studio.getByLabel('Preview text');
+    await text.fill('   ');
+    await expect(button('Add draft as A')).toBeDisabled();
+    await text.fill(phrase);
+    await button('Add draft as A').click();
+    await expect(button('Draft is A')).toBeDisabled();
+    await studio.getByLabel('Label for A').fill('Baseline');
+    for (const [name, label] of [
+        ['Pace', 'Brisk'],
+        ['Accent', 'Australian'],
+        ['Texture', 'Airy']
+    ]) {
+        await studio.getByRole('combobox', { name, exact: true }).selectOption({ label });
+    }
+    const tuned = await description.inputValue();
+    expect(tuned).toContain('briskly');
+    expect(tuned).toContain('Australian');
+    expect(tuned).toContain('airy');
+    expect(tuned).not.toMatch(/measured|American|machine-like/);
+    expect(tuned).toContain('wry');
+    const seed = studio.getByLabel('Seed', { exact: true });
+    await seed.fill('0');
+    await expect(button('Add draft as B')).toBeDisabled();
+    await seed.fill('134');
+    await button('Add draft as B').click();
+    await studio.getByLabel('Label for B').fill('Brisk');
+    await text.fill('A different sentence.');
+    await studio.getByRole('button', { name: /^Willow/ }).click();
+    await button('Refresh studio status').click();
+    await expect(studio.getByLabel('Label for A')).toHaveValue('Baseline');
+    const load = { path: 'studio/load', body: { engine: 'design' } };
+    expect(writes).toEqual([load]);
+    const original = { ...piper, engine: 'design', instructions: relay, seed: 614 };
+    const favorite = { ...original, instructions: tuned, seed: 134 };
+    for (const letter of ['B', 'A', 'B']) await button(`Replay ${letter}`).click();
+    await expect(button('Use B as draft')).toBeEnabled();
+    await expect(seed).toHaveValue('1053');
+    await button('Use B as draft').click();
+    await expect(seed).toHaveValue('134');
+    await expect(button('Use B as draft')).toHaveAttribute('aria-pressed', 'true');
+    await expect(description).toHaveCount(0);
+    await expect(studio).not.toContainText(tuned);
+    await expect(button('Copy recipe')).toHaveCount(0);
+    await expect(studio.getByRole('status').filter({ hasText: 'Saved voice' })).toContainText(
+        'Uncle Fu'
+    );
+    expect(writes).toEqual([
+        load,
+        ...[favorite, original, favorite].map((preview) => ({
+            path: 'studio/stream',
+            body: { text: phrase, preview }
+        }))
+    ]);
+    await button('Show description').click();
+    await expect(description).toHaveValue(tuned);
+    await expect(
+        studio.getByRole('combobox', { name: 'Pace' }).locator('option:checked')
+    ).toHaveText('Brisk');
+    await button('Save voice').click();
+    await expect(button('Voice saved')).toBeDisabled();
+    expect(writes.at(-1)).toEqual({ path: 'studio/profile', body: favorite });
+    await expect(description).toHaveCount(0);
+    await expect(button('Show description')).toBeVisible();
+});
+
+test('comparison keeps five stable labels, shares a new phrase only on request and stops safely', async ({
+    page
+}) => {
+    const privateVoice = {
+        ...piper,
+        engine: 'design',
+        instructions: 'Private comparison description'
+    };
+    const { studio, button, model, writes } = await openStudio(page, privateVoice, localModels);
+    const seed = studio.getByLabel('Seed', { exact: true });
+    for (const [i, letter] of [...'ABCDE'].entries()) {
+        await seed.fill(String(i + 50));
+        await button(`Add draft as ${letter}`).click();
+    }
+    await seed.fill('55');
+    await expect(button('Remove a variation to add another')).toBeDisabled();
+    await expect(studio.getByRole('button', { name: /^Replay / })).toHaveCount(5);
+    await button('Remove B').click();
+    await button('Add draft as B').click();
+    await studio.getByLabel('Label for B').fill('Quiet variation');
+    await expect(studio).not.toContainText(privateVoice.instructions);
+    await expect(studio.getByRole('combobox', { name: 'Tone' })).toHaveCount(0);
+    await studio.getByLabel('Preview text').fill('Long sample');
+    await button('Use current preview text for all').click();
+    await button('Replay B').click();
+    await expect(button('Stop B')).toBeVisible();
+    await expect(button('Replay A')).toBeDisabled();
+    await expect(button('Use A as draft')).toBeDisabled();
+    await expect(button('Save voice')).toBeDisabled();
+    await expect(model).toBeDisabled();
+    await expect.poll(() => writes.length).toBe(1);
+    await button('Stop B').click();
+    await button('Replay D').click();
+    await expect.poll(() => writes.length).toBe(2);
+    await page.evaluate(() => window.dispatchEvent(new Event('tars:interrupt')));
+    await expect(button('Replay D')).toBeEnabled();
+    expect(writes).toEqual(
+        [55, 53].map((seed) => ({
+            path: 'studio/stream',
+            body: { text: 'Long sample', preview: { ...privateVoice, seed } }
+        }))
+    );
+    await expect(studio).not.toContainText(privateVoice.instructions);
+    await model.selectOption('custom');
+    await model.selectOption('design');
+    await expect(studio.getByRole('button', { name: /^Replay / })).toHaveCount(0);
+    await expect(button('Add draft as A')).toBeEnabled();
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toMatch(
+        /Private comparison description|Quiet variation|Long sample/
+    );
+    expect(writes).toHaveLength(2);
+});
+
+test('VoiceDesign directions preserve free text, fit on mobile and never truncate a recipe', async ({
+    page
+}) => {
+    const { studio, button, writes } = await openStudio(
+        page,
+        { ...piper, engine: 'design', instructions: 'A little gravel.' },
+        localModels
+    );
+    await button('Show description').click();
+    const description = studio.getByLabel('Voice description');
+    const tone = studio.getByRole('combobox', { name: 'Tone', exact: true });
+    await tone.selectOption({ label: 'Cool' });
+    await expect(description).toHaveValue(/^A little gravel\.\nSound cool/);
+    await tone.selectOption({ label: 'Bright' });
+    await expect(description).toHaveValue(/^A little gravel\.\nBring a smile/);
+    await tone.selectOption('');
+    await expect(description).toHaveValue('A little gravel.');
+    await description.fill('a'.repeat(500));
+    await expect(studio.getByText('500/500')).toBeVisible();
+    await expect(tone.getByRole('option', { name: 'Warm' })).toBeDisabled();
+    await expect(description).toHaveValue('a'.repeat(500));
+    await button('Add draft as A').click();
+    for (const width of [320, 390, 1024]) {
+        await page.setViewportSize({ width, height: 740 });
+        expect(
+            await page.getByRole('dialog').evaluate((el) => el.scrollWidth <= el.clientWidth)
+        ).toBe(true);
+    }
+    expect(writes).toEqual([]);
+});
+
+test('CustomVoice replays a different speaker without selecting it and handles preview failure', async ({
+    page
+}) => {
+    const uncle = { ...piper, engine: 'custom', speaker: 'uncle_fu', seed: 9 };
+    const { studio, button, writes, runtime } = await openStudio(page, uncle, localModels);
+    runtime.active = 'custom';
+    await button('Refresh studio status').click();
+    await button('Add draft as A').click();
+    await studio.getByRole('button', { name: /^Ryan/ }).click();
+    await button('Add draft as B').click();
+    await button('Use A as draft').click();
+    await expect(button('Voice saved')).toBeDisabled();
+    await page.route(
+        '**/v2/studio/stream',
+        (r) => r.fulfill({ status: 409, json: { error: 'Model busy' } }),
+        { times: 1 }
+    );
+    await button('Replay B').click();
+    await expect(studio.getByRole('alert')).toHaveText('Model busy');
+    await button('Replay B').click();
+    await expect(button('Replay B')).toBeEnabled();
+    await expect(studio.getByRole('alert')).toHaveCount(0);
+    await expect(button('Voice saved')).toBeDisabled();
+    expect(writes).toEqual([
+        {
+            path: 'studio/stream',
+            body: { text: expect.any(String), preview: { ...piper, engine: 'custom' } }
+        }
+    ]);
 });
