@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.64.0](https://github.com/agustinsacco/tars/compare/v1.63.0...v1.64.0) (2026-12-21)
+
+
+### Features
+
+* preserve voice interruptions and recover from brief audio stalls ([#226](https://github.com/agustinsacco/tars/issues/226)) ([eeafda4](https://github.com/agustinsacco/tars/commit/eeafda49f1340a27206dd7c1e903bb8ffbbe2a48))
+
 ## [1.63.0](https://github.com/agustinsacco/tars/compare/v1.62.0...v1.63.0) (2026-12-21)
 
 
