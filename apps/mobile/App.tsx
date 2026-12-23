@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { recovery, readInvite } from './recovery';
 import {
     Alert,
     AppState,
@@ -16,7 +17,7 @@ import {
 } from 'react-native';
 
 type Identity = { origin: string; fingerprint: string };
-type ReminderStatus = 'off' | 'on' | 'blocked';
+type ReminderStatus = 'off' | 'on' | 'blocked' | 'paused';
 type Pairing = {
     supportsUpdates: boolean;
     updates(): void;
@@ -27,6 +28,7 @@ type Pairing = {
     open(): Promise<string | null>;
     scan(): Promise<string | null>;
     forget(): Promise<void>;
+    lastIssue(): Promise<string | null>;
     reminderStatus(): Promise<ReminderStatus>;
     setReminders(enabled: boolean): Promise<ReminderStatus>;
 };
@@ -60,6 +62,7 @@ function Action({
 }
 
 export default function App() {
+    const hostInput = useRef<TextInput>(null);
     const [url, setUrl] = useState('');
     const [code, setCode] = useState('');
     const [name, setName] = useState('Android');
@@ -70,6 +73,10 @@ export default function App() {
     const [reminders, setReminders] = useState<ReminderStatus>('off');
     const [busy, setBusy] = useState(true);
     const [launching, setLaunching] = useState(true);
+    const [lastIssue, setLastIssue] = useState<string | null>(null);
+    const [manual, setManual] = useState(false);
+    const [retry, setRetry] = useState<{ delay: number; attempt: number }>();
+    const [foreground, setForeground] = useState(AppState.currentState === 'active');
     const [claiming, setClaiming] = useState(false);
     const [error, setError] = useState('');
 
@@ -85,13 +92,18 @@ export default function App() {
         }
     }
 
-    async function open() {
+    async function open(attempt = 0) {
+        setRetry(undefined);
         setLaunching(true);
         try {
             const status = await pairing.open();
-            setSaved(await pairing.saved());
-            setReminders(await pairing.reminderStatus());
-            if (status) setError(status);
+            const origin = await pairing.saved();
+            setSaved(origin);
+            const { message, delay } = recovery(status, attempt);
+            setError(message);
+            if (origin && delay) setRetry({ delay, attempt: attempt + 1 });
+            setLastIssue(origin ? await pairing.lastIssue().catch(() => null) : null);
+            if (origin) setReminders(await pairing.reminderStatus().catch(() => 'off' as const));
         } finally {
             setLaunching(false);
         }
@@ -99,6 +111,7 @@ export default function App() {
 
     useEffect(() => {
         const subscription = AppState.addEventListener('change', (state) => {
+            setForeground(state === 'active');
             if (state === 'active') void pairing.reminderStatus().then(setReminders, () => {});
         });
         return () => subscription.remove();
@@ -117,6 +130,14 @@ export default function App() {
             if (origin) await open();
         }).finally(() => setLaunching(false));
     }, []);
+
+    useEffect(() => {
+        if (!retry || !foreground || busy || !saved) return;
+        const timer = setTimeout(() => {
+            if (AppState.currentState === 'active') void run(() => open(retry.attempt));
+        }, retry.delay);
+        return () => clearTimeout(timer);
+    }, [retry, foreground, busy, saved]);
 
     useEffect(() => {
         if (!pending) return;
@@ -148,23 +169,24 @@ export default function App() {
         };
     }, [pending]);
 
+    useEffect(() => {
+        if (manual && !busy && foreground) {
+            hostInput.current?.focus();
+            setManual(false);
+        }
+    }, [manual, busy, foreground]);
+
     async function scan() {
         const raw = await pairing.scan();
-        if (!raw) return;
-        try {
-            const invite = JSON.parse(raw);
-            if (
-                ![invite.url, invite.code, invite.fingerprint].every(
-                    (value) => typeof value === 'string' && value.trim()
-                )
-            )
-                throw new Error();
-            setUrl(invite.url);
-            setCode(invite.code);
-            setExpected(invite.fingerprint);
-        } catch {
-            throw new Error('Scan a Tars invite, or enter your host manually.');
+        if (raw === '') {
+            setManual(true);
+            return;
         }
+        if (!raw) return;
+        const invite = readInvite(raw);
+        setUrl(invite.url);
+        setCode(invite.code);
+        setExpected(invite.fingerprint);
     }
 
     async function changeReminders(enabled: boolean) {
@@ -186,6 +208,7 @@ export default function App() {
     }
 
     function forget() {
+        setRetry(undefined);
         Alert.alert(
             'Forget this phone?',
             'This deletes the local key and cancels phone reminders. Revoke this device on your host too.',
@@ -213,9 +236,7 @@ export default function App() {
             <View style={styles.launch} accessible accessibilityLabel="Opening Tars">
                 <Image source={{ uri: 'tars' }} style={{ width: 96, height: 96 }} />
                 <Text style={[styles.wordmark, styles.launchWordmark]}>TARS</Text>
-                <View style={styles.launchTrack}>
-                    <View style={styles.launchAccent} />
-                </View>
+                <Text style={styles.kicker}>VERIFYING CONNECTION…</Text>
             </View>
         );
     return (
@@ -229,7 +250,15 @@ export default function App() {
                     <Image source={{ uri: 'tars' }} style={styles.logo} />
                     <Text style={styles.wordmark}>TARS</Text>
                 </View>
-                <Text style={styles.kicker}>PRIVATE CONNECTION / V2</Text>
+                <Text style={styles.kicker}>
+                    {saved
+                        ? 'PRIVATE CONNECTION'
+                        : pending
+                          ? '03  /  APPROVE'
+                          : identity
+                            ? '02  /  VERIFY'
+                            : '01  /  CONNECT'}
+                </Text>
                 <Text accessibilityRole="header" style={styles.heading}>
                     {saved
                         ? 'Your host'
@@ -242,11 +271,31 @@ export default function App() {
                 {saved ? (
                     <>
                         <Text style={styles.mono}>{saved}</Text>
+                        {!!lastIssue && (
+                            <Text style={styles.kicker}>LAST CONNECTION ISSUE · {lastIssue}</Text>
+                        )}
+                        {!!error && (
+                            <Text accessibilityRole="alert" style={styles.error}>
+                                {error}
+                            </Text>
+                        )}
+                        {retry && (
+                            <Text accessibilityLiveRegion="polite" style={styles.copy}>
+                                Retrying automatically…
+                            </Text>
+                        )}
                         <Action
-                            label={busy ? 'Opening…' : 'Open Tars'}
+                            label={busy ? 'Opening…' : error ? 'Retry connection' : 'Open Tars'}
                             disabled={busy}
                             onPress={() => run(open)}
                         />
+                        {retry && (
+                            <Action
+                                label="Stop retrying"
+                                secondary
+                                onPress={() => setRetry(undefined)}
+                            />
+                        )}
                         {saved !== 'Locked pairing' && (
                             <>
                                 <Text accessibilityRole="header" style={styles.kicker}>
@@ -255,9 +304,11 @@ export default function App() {
                                 <Text accessibilityLiveRegion="polite" style={styles.copy}>
                                     {reminders === 'on'
                                         ? 'On for this phone. '
-                                        : reminders === 'blocked'
-                                          ? 'Paused: Android notifications are blocked. '
-                                          : 'Off for this phone. '}
+                                        : reminders === 'paused'
+                                          ? 'Paused until the host verifies this phone. '
+                                          : reminders === 'blocked'
+                                            ? 'Paused: Android notifications are blocked. '
+                                            : 'Off for this phone. '}
                                     Alerts show no reminder details. The phone must reach your
                                     private Tars host; Android can delay checks. Inbox still works
                                     without phone alerts.
@@ -322,7 +373,7 @@ export default function App() {
                             access is optional.
                         </Text>
                         <Action
-                            label="Matches · Request pairing"
+                            label={busy ? 'Requesting approval…' : 'Matches · Request pairing'}
                             disabled={busy}
                             onPress={() =>
                                 run(async () => {
@@ -348,13 +399,21 @@ export default function App() {
                             your private network, then scan or enter the invite.
                         </Text>
                         <Action
-                            label="Scan invite QR"
-                            secondary
+                            label={expected ? 'Scan again' : 'Scan invite QR'}
+                            secondary={!!expected}
                             disabled={busy}
                             onPress={() => run(scan)}
                         />
+                        {expected ? (
+                            <Text accessibilityLiveRegion="polite" style={styles.kicker}>
+                                INVITE SCANNED · CHECK THE HOST BELOW
+                            </Text>
+                        ) : (
+                            <Text style={styles.kicker}>OR ENTER MANUALLY</Text>
+                        )}
                         <Text style={styles.label}>Private HTTPS host</Text>
                         <TextInput
+                            ref={hostInput}
                             accessibilityLabel="Private HTTPS host"
                             style={styles.input}
                             value={url}
@@ -412,7 +471,7 @@ export default function App() {
                         onPress={() => pairing.updates()}
                     />
                 )}
-                {!!error && (
+                {!saved && !!error && (
                     <Text accessibilityRole="alert" style={styles.error}>
                         {error}
                     </Text>
@@ -431,8 +490,6 @@ const styles = StyleSheet.create({
         marginTop: 16,
         marginBottom: 22
     },
-    launchTrack: { height: 2, width: 88, backgroundColor: '#29292c' },
-    launchAccent: { height: 2, width: 40, backgroundColor: '#fb923c' },
     page: { backgroundColor: '#050505' },
     scroll: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
     content: { width: '100%', maxWidth: 440, gap: 12 },

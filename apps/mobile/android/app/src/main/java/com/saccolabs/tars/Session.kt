@@ -41,7 +41,8 @@ internal class SessionStore(context: Context) {
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
             }.generateKey()
-        check(prefs.edit().putString("sealed", seal(data, secret)).remove("reminders").remove("workspace").commit())
+        check(prefs.edit().putString("sealed", seal(data, secret)).remove("reminders").remove("workspace")
+            .remove("suspended").remove("issue").commit())
     }
 
     fun load(): Session? = synchronized(lock) {
@@ -79,6 +80,21 @@ internal class SessionStore(context: Context) {
             data.put("pending", id)
         }
         check(prefs.edit().putString("workspace", seal(data, checkNotNull(key()), "workspace")).commit())
+    }
+
+    // Never discard a key, draft or reminder history on a network response.
+    // One local reason, no logs, timestamps, host details, or user content.
+    fun noteIssue(session: Session, issue: String) = synchronized(lock) {
+        if (issue in setOf("AUTH", "NETWORK", "IDENTITY", "LOCKED", "VERIFY", "REMINDERS") &&
+            session.matches(load())) prefs.edit().putString("issue", issue).apply()
+    }
+
+    fun lastIssue(): String? = prefs.getString("issue", null)
+
+    fun suspended() = prefs.getBoolean("suspended", false)
+
+    fun suspendReminders(value: Boolean) {
+        if (suspended() != value) check(prefs.edit().putBoolean("suspended", value).commit())
     }
 
     fun reminders(): ReminderState = synchronized(lock) {

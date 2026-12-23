@@ -20,6 +20,8 @@
             android:exported="false" android:grantUriPermissions="true" />
         <service android:name=".ReminderJobService" android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name=".InviteScanner" android:exported="false"
+            android:screenOrientation="portrait" />
         <activity android:name=".CompanionActivity" android:exported="false"
             android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:windowSoftInputMode="adjustResize" />
