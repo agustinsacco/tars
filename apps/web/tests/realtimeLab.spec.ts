@@ -81,7 +81,7 @@ async function open(
         pause: undefined as Promise<void> | undefined,
         checks: 0,
         historyReads: 0,
-        diagnostics: [] as { id: string; event: string }[],
+        diagnostics: [] as { id: string; event: string; turnId?: string }[],
         sends: [] as { id: string }[],
         turn: { id: '', state: 'running', text: '', activity: '' },
         cancellations: 0,
@@ -409,6 +409,110 @@ test('stream 2 sends one automatic personal turn per final and reads only the ma
     );
 });
 
+test('seven completed replies play once each despite local noise before delivery and during synthesis', async ({
+    page
+}) => {
+    const host = await open(page);
+    await start(page);
+    const synthesis = Promise.withResolvers<void>();
+    await page.route('**/v2/studio/stream', async (route) => {
+        const { text } = route.request().postDataJSON();
+        host.speech.push(text);
+        if (text === 'Answer 5') await synthesis.promise;
+        await route.fulfill({ json: { id: 'stream', pcm: playback, done: true } });
+    });
+    const events = (id: string) =>
+        host.diagnostics.filter((d) => d.turnId === id).map((d) => d.event);
+    for (let i = 0; i < 7; i++) {
+        host.replies.push({ final: `Request ${i}` });
+        await expect.poll(() => host.sends.length, { intervals: [50] }).toBe(i + 1);
+        const turn = host.turn;
+        const done = () => Object.assign(turn, { state: 'done', text: `Answer ${i}` });
+        if (i === 5) {
+            done();
+            await expect.poll(() => host.speech.length).toBe(i + 1);
+        }
+        if (i === 2 || i === 5) {
+            const ack = Promise.withResolvers<void>();
+            host.pause = ack.promise;
+            const before = host.frames.length;
+            await page.evaluate(() => window.talkMic.speak(0.14));
+            await expect
+                .poll(
+                    () =>
+                        host.frames
+                            .slice(before)
+                            .filter((f) => Buffer.from(f.pcm, 'base64').some(Boolean)).length,
+                    { intervals: [30] }
+                )
+                .toBeGreaterThan(0);
+            await page.waitForTimeout(140);
+            if (i === 2) done();
+            else synthesis.resolve();
+            await expect
+                .poll(() => events(turn.id), { intervals: [30] })
+                .toContain('playback_wait');
+            expect(await page.evaluate(() => window.talkMic.frames.length)).toBe(i);
+            ack.resolve();
+        } else done();
+        await expect
+            .poll(() => host.diagnostics.filter((d) => d.event === 'mic_ready').length, {
+                intervals: [50]
+            })
+            .toBe(i + 1);
+        expect(events(turn.id)).toEqual(
+            expect.arrayContaining([
+                'playback_pending',
+                'playback_prepare',
+                'playback_web',
+                'playback_drained',
+                'playback_end'
+            ])
+        );
+    }
+    expect(host.speech).toEqual(Array.from({ length: 7 }, (_, i) => `Answer ${i}`));
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual(Array(7).fill(3200));
+    expect(host.diagnostics.filter((d) => d.event.startsWith('playback_cancel'))).toEqual([]);
+    expect(JSON.stringify(host.diagnostics)).not.toMatch(/Answer|Request|pcm|transcript|caption/);
+    await button(page, 'Stop audio').click();
+});
+
+test('late host speech cancels a prepared reply before its first frame without fallback or replay', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host);
+    const ack = Promise.withResolvers<void>();
+    host.pause = ack.promise;
+    await page.evaluate(() => window.talkMic.speak(0.2));
+    await page.waitForTimeout(180);
+    const turnId = host.turn.id;
+    Object.assign(host.turn, { state: 'done', text: 'Stale reply' });
+    await expect
+        .poll(() => host.diagnostics.map((d) => d.event), { intervals: [30] })
+        .toContain('playback_wait');
+    host.replies.push({}, { speaking: true, partial: 'Correction' });
+    ack.resolve();
+    await expect(page.getByText('Correction')).toBeVisible();
+    await expect
+        .poll(() => host.diagnostics)
+        .toContainEqual({ id: session, turnId, event: 'playback_cancel_speech' });
+    host.replies.push({ final: 'New request' });
+    await expect.poll(() => host.sends.length).toBe(2);
+    Object.assign(host.turn, { state: 'done', text: 'Fresh reply' });
+    await expect.poll(() => host.diagnostics.map((d) => d.event)).toContain('playback_drained');
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    expect(host.speech).toEqual(['Stale reply', 'Fresh reply']);
+    expect(
+        host.diagnostics.some(
+            (d) =>
+                d.turnId === turnId &&
+                ['playback_fallback', 'playback_web', 'playback_drained'].includes(d.event)
+        )
+    ).toBe(false);
+    await button(page, 'Stop audio').click();
+});
+
 test('local speech cuts playback and preserves an overlapping turn without lookup authority', async ({
     page
 }) => {
@@ -432,6 +536,11 @@ test('local speech cuts playback and preserves an overlapping turn without looku
     await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 2500 });
     await expect.poll(() => host.frames.at(-1)?.muted).toBe(false);
     expect(host.diagnostics).toContainEqual({ id: session, event: 'interruption', count: 1 });
+    expect(host.diagnostics).toContainEqual({
+        id: session,
+        turnId: host.turn.id,
+        event: 'playback_cancel_overlap'
+    });
     expect(host.sends).toHaveLength(1);
     await button(page, 'Mute replies').click();
     await page.evaluate(() => window.talkMic.speak());
@@ -765,6 +874,9 @@ test('Piper is used once when Studio cannot begin, without echo submissions', as
     await button(page, 'Interrupt').click();
     await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible();
     expect(fallback).toEqual([{ text: 'Piper reply' }]);
+    expect(host.diagnostics.map((d) => d.event)).toEqual(
+        expect.arrayContaining(['playback_fallback', 'playback_cancel_interrupt'])
+    );
     expect(host.sends).toHaveLength(1);
     await button(page, 'Stop audio').click();
 });

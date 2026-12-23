@@ -108,6 +108,17 @@ internal class CompanionDuplex(private val audioManager: AudioManager, private v
         engine.play(bytes)
     }
 
+    fun drain(id: Long, token: Long) {
+        val engine = audio ?: return
+        if (id != captureId || token <= 0) return
+        engine.drain { complete ->
+            if (audio === engine) {
+                emit(JSONObject().put("duplex", if (complete) "drained" else "drainFailed")
+                    .put("capture", id).put("token", token))
+            }
+        }
+    }
+
     fun flush(id: Long) {
         if (id == captureId) audio?.flush()
     }

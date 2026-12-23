@@ -17,6 +17,7 @@ import {
     MAX_TOOL_ACTIVITY,
     TOOL_ACTIVITY_LABELS,
     TOOL_ACTIVITY_SUMMARIES,
+    type RecentMessage,
     type ToolActivity
 } from './gateway-types.js';
 
@@ -612,38 +613,61 @@ export class GatewayStore {
      * up to {@link MAX_RECENT_MESSAGES} messages (16 for extended Live history), oldest first. Turns with files, private, active,
      * failed or cancelled turns and imported messages are never included.
      */
-    recentMessages(
-        id: string,
-        liveOnly = false,
-        extended = false
-    ): Array<{ role: 'user' | 'assistant'; text: string; calendarRead?: boolean }> {
+    recentMessages(id: string, liveOnly = false, extended = false): RecentMessage[] {
         return this.db
             .prepare(
                 `WITH earlier AS (
-                    SELECT u.turn_id, u.seq FROM messages u JOIN turns t ON t.id=u.turn_id
+                    SELECT u.turn_id, u.seq, t.device_id, t.updated_at FROM messages u JOIN turns t ON t.id=u.turn_id
                     WHERE u.role='user' AND u.files IS NULL AND t.state='done' AND t.private=0
                       AND u.seq < (SELECT seq FROM messages WHERE id=?)
                     ORDER BY u.seq DESC LIMIT ?
                  )
-                 SELECT m.role, m.text, CASE WHEN m.role='assistant' AND e.turn_id IN (SELECT turn_id FROM live_turns) THEN
+                 SELECT m.role, m.text,
+                    CASE WHEN e.device_id=current.device_id AND current.created_at-e.updated_at BETWEEN 0 AND 120000
+                      AND e.seq=(SELECT max(seq) FROM messages WHERE role='user' AND seq < (SELECT seq FROM messages WHERE id=current.id||'.user'))
+                    THEN 1 ELSE 0 END AS adjacent,
+                    e.turn_id IN (SELECT turn_id FROM live_turns) AS spoken,
+                    CASE WHEN m.role='assistant' THEN
                     (SELECT tools FROM turn_tools WHERE turn_id=e.turn_id) END AS cards FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
+                 JOIN turns current ON current.id=?
                  WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
                  ORDER BY e.seq, m.role='assistant'`
             )
-            .all(`${id}.user`, extended ? 8 : Math.ceil(MAX_RECENT_MESSAGES / 2), liveOnly ? 1 : 0)
+            .all(
+                `${id}.user`,
+                extended ? 8 : Math.ceil(MAX_RECENT_MESSAGES / 2),
+                id,
+                liveOnly ? 1 : 0
+            )
             .map((raw) => {
-                const { role, text, cards } = RecentRow.extend({
-                    cards: z.string().nullable()
+                const { role, text, cards, adjacent, spoken } = RecentRow.extend({
+                    cards: z.string().nullable(),
+                    adjacent: z.number(),
+                    spoken: z.number()
                 }).parse(raw);
+                const tools = readTools(cards) ?? [];
                 const verified =
                     extended &&
-                    cards &&
-                    readTools(cards)?.some((t) => t.name === 'calendar' && t.state === 'done');
+                    adjacent &&
+                    spoken &&
+                    tools.length === 1 &&
+                    tools.some((t) => t.name === 'calendar' && t.state === 'done');
+                const mail = tools.find((t) => t.name === 'mail');
+                const current =
+                    extended &&
+                    adjacent &&
+                    spoken &&
+                    tools.length === 1 &&
+                    mail?.state === 'done' &&
+                    ['Found results', 'Nothing found', 'Partial results'].includes(
+                        mail.summary ?? ''
+                    );
                 return {
                     role,
                     text: boundText(text, MAX_RECENT_MESSAGE_CHARS),
-                    ...(verified && { calendarRead: true })
+                    ...(verified && { calendarRead: true }),
+                    ...(mail && { mailRead: current ? ('current' as const) : ('prior' as const) })
                 };
             })
             .slice(extended ? -16 : -MAX_RECENT_MESSAGES);

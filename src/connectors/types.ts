@@ -21,6 +21,10 @@ export const address = z.email().max(254);
 export const calendarWindow = z.strictObject({ from: instant, to: instant });
 export type CalendarWindow = z.infer<typeof calendarWindow>;
 
+export const MAX_MAIL_HEADERS = 20;
+export const MAIL_GRANT_MS = 60_000;
+export const MAIL_LOOKBACK_DAYS = 7;
+
 const grant = z.object({
     provider: connectorProvider,
     accountId: accountIdSchema,
@@ -34,6 +38,23 @@ export const mailGrant = grant
     .extend({ operation: z.literal('mail'), fromAddress: address, receivedAfter: instant })
     .strict();
 export type MailReadGrant = z.infer<typeof mailGrant>;
+
+// A missing sender must never turn a sender grant into an inbox read.
+export const inboxGrant = grant
+    .extend({
+        operation: z.literal('mail'),
+        asOf: instant,
+        period: z.enum(['recent', 'today', 'yesterday']),
+        unread: z.boolean(),
+        limit: z.number().int().min(1).max(MAX_MAIL_HEADERS)
+    })
+    .strict();
+export type InboxReadGrant = z.infer<typeof inboxGrant>;
+export type InboxFilter = Pick<InboxReadGrant, 'period' | 'unread' | 'limit'> & {
+    receivedAfter: string;
+    receivedBefore: string;
+};
+export type MailFilter = Pick<MailReadGrant, 'fromAddress' | 'receivedAfter'> | InboxFilter;
 
 export const failure = z.enum(['expired', 'revoked', 'limited', 'rate-limited', 'unavailable']);
 export type ConnectorFailure = z.infer<typeof failure>;
@@ -106,7 +127,6 @@ export interface ConnectorCalendar {
 }
 
 export const MAX_CALENDAR_EVENTS = 50;
-export const MAX_MAIL_HEADERS = 20;
 const DAY = 24 * 60 * 60 * 1000;
 
 export function calendarRange(window: CalendarWindow): CalendarWindow {
@@ -156,6 +176,25 @@ export function mailRange(receivedAfter: string, now: number): string {
         throw new Error('Mail reads require a starting time within the last 30 days.');
     }
     return new Date(start).toISOString();
+}
+
+export function inboxRange(scope: InboxReadGrant, now: number): InboxFilter {
+    const at = Date.parse(scope.asOf);
+    if (at > now || Date.parse(scope.expiresAt) - at > MAIL_GRANT_MS)
+        throw new Error('Inbox reads require a current, short-lived grant.');
+    // Anchor every account to the same host-local day, including 23/25-hour days.
+    const midnight = new Date(at);
+    midnight.setHours(0, 0, 0, 0);
+    const end = scope.period === 'yesterday' ? midnight.getTime() : at + 1;
+    if (scope.period === 'yesterday') midnight.setDate(midnight.getDate() - 1);
+    const start = scope.period === 'recent' ? at - MAIL_LOOKBACK_DAYS * DAY : midnight.getTime();
+    return {
+        receivedAfter: new Date(start).toISOString(),
+        receivedBefore: new Date(end).toISOString(),
+        period: scope.period,
+        unread: scope.unread,
+        limit: scope.limit
+    };
 }
 
 export function assertGrantExpiry(expiresAt: string, now: number): void {

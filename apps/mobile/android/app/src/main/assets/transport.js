@@ -85,6 +85,15 @@
     let socketState = 'closed';
     let capture = 0;
     let captureState = 'idle';
+    let drainId = 0;
+    let draining;
+    function finishDrain(ok = false) {
+        if (!draining) return;
+        window.clearTimeout(draining.timer);
+        if (ok) draining.resolve();
+        else draining.reject(new DOMException('Playback interrupted', 'AbortError'));
+        draining = undefined;
+    }
     const command = (message) => bridge.postMessage(JSON.stringify({ type: 'duplex', ...message }));
     const dispatch = (type, text) =>
         window.dispatchEvent(
@@ -92,7 +101,7 @@
                 detail: text === undefined ? { type } : { type, text }
             })
         );
-    function duplexEvent({ duplex: type, socket: id, capture: audio, text }) {
+    function duplexEvent({ duplex: type, socket: id, capture: audio, text, token }) {
         if (text !== undefined && typeof text !== 'string') return;
         if (type === 'open' || type === 'message' || type === 'close') {
             if (id !== socket || socketState === 'closed') return;
@@ -100,10 +109,14 @@
             if (type === 'message' && (socketState !== 'open' || text === undefined)) return;
             socketState = type === 'close' ? 'closed' : 'open';
             dispatch(type, type === 'message' ? text : undefined);
+        } else if (type === 'drained' || type === 'drainFailed') {
+            if (captureState === 'ready' && audio === capture && token === drainId)
+                finishDrain(type === 'drained');
         } else if (type === 'audioReady' || type === 'audioError' || type === 'pcm') {
             if (audio !== capture || captureState === 'idle') return;
             if (type === 'audioReady' && captureState !== 'starting') return;
             if (type === 'pcm' && (captureState !== 'ready' || text === undefined)) return;
+            if (type === 'audioError') finishDrain();
             captureState = type === 'audioError' ? 'idle' : 'ready';
             dispatch(type, text);
         }
@@ -117,6 +130,7 @@
     function stopAudio() {
         if (captureState === 'idle') return false;
         captureState = 'idle';
+        finishDrain();
         command({ op: 'stopAudio', capture });
         return true;
     }
@@ -146,7 +160,20 @@
                 if (captureState === 'ready' && typeof pcm === 'string')
                     command({ op: 'play', capture, pcm });
             },
+            drain() {
+                return new Promise((resolve, reject) => {
+                    if (captureState !== 'ready' || draining)
+                        return reject(
+                            new DOMException('Playback unavailable', 'InvalidStateError')
+                        );
+                    const token = ++drainId;
+                    const timer = window.setTimeout(() => finishDrain(), 2500);
+                    draining = { resolve, reject, timer };
+                    command({ op: 'drain', capture, token });
+                });
+            },
             flush() {
+                finishDrain();
                 if (captureState === 'ready') command({ op: 'flush', capture });
             },
             stopAudio() {

@@ -5,6 +5,16 @@ import { IconButton, Row, Tile } from './ui';
 import './RealtimeProfile.css';
 
 export interface LiveSetupView {
+    model?: {
+        id: string;
+        quantization: string;
+        runtime: string;
+        build: string;
+        nativeTools: boolean;
+        thinking: boolean;
+        maxContext: number;
+        minimumMiB: number;
+    };
     installed: boolean;
     backends?: ('cpu' | 'vulkan')[];
     enabled: boolean;
@@ -311,6 +321,31 @@ export function LiveSetup({
                     <div className="card stack">
                         <div className="eyebrow">Host · All devices</div>
                         <h3>Local replies</h3>
+                        {view.model && (
+                            <details className="modelProfile">
+                                <summary>Model profile · {view.model.quantization}</summary>
+                                <dl>
+                                    <dt>Model</dt>
+                                    <dd>{view.model.id}</dd>
+                                    <dt>Runtime</dt>
+                                    <dd>
+                                        {view.model.runtime} · {view.model.build}
+                                    </dd>
+                                    <dt>Native tools</dt>
+                                    <dd>{view.model.nativeTools ? 'Supported' : 'Unavailable'}</dd>
+                                    <dt>Thinking</dt>
+                                    <dd>{view.model.thinking ? 'Supported' : 'Unavailable'}</dd>
+                                    <dt>Max context</dt>
+                                    <dd>{view.model.maxContext.toLocaleString()} tokens</dd>
+                                    <dt>Startup RAM</dt>
+                                    <dd>{gib(view.model.minimumMiB)}</dd>
+                                </dl>
+                                <small>
+                                    Packaged model. The host can lower the context to fit available
+                                    memory. Set the reply budget and tool access in Intelligence.
+                                </small>
+                            </details>
+                        )}
                         <p className="sub">
                             Gemma 4 E4B runs through llama.cpp. Use CPU without a GPU, or Vulkan to
                             offload work to a compatible AMD GPU with Mesa RADV. The host checks

@@ -752,6 +752,31 @@ describe('GatewayTurns', () => {
             await until(() => turns.view(phone, id).state === 'done');
         }
     });
+    it('distinguishes prior inbox data from an adjacent single Live read on the same device', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone, laptop } = setup(run);
+        for (const [i, device] of [phone, phone, phone, laptop, laptop, laptop].entries()) {
+            const id = 'mail-context-' + i;
+            const text = 'Check my recent emails';
+            turns.submit(device, {
+                id,
+                text,
+                ...(i && { voice: { transcript: text, instructions: '', live: true } })
+            });
+            await until(() => calls.length === i + 1);
+            if (i)
+                expect(calls[i].live!.recent!(false, true).at(-1)?.mailRead).toBe(
+                    i === 2 ? 'current' : 'prior'
+                );
+            calls[i].live!.tool!('mail')(
+                i === 4 ? 'failed' : 'done',
+                i === 4 ? 'Unavailable' : 'Found results'
+            );
+            if (i === 3) calls[i].live!.tool!('calendar')('done', 'Found results');
+            calls[i].resolve('Synthetic result');
+            await until(() => turns.view(device, id).state === 'done');
+        }
+    });
     it('admits live voice only for shared plain transcripts and keeps legacy digests', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone } = setup(run);

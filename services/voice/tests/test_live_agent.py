@@ -12,8 +12,11 @@ import threading
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import live_agent
+import live_llama
+from live_models import DEFAULT_MODEL
+from live_fixture import FixtureRuntime
 
 SPEECH = (b'\x00\x20' + b'\x00\xe0') * (live_agent.FRAME_SAMPLES // 2)
 SILENCE = bytes(live_agent.FRAME_BYTES)
@@ -260,8 +263,8 @@ class ModelTests(unittest.TestCase):
         self.assertNotIn('tool', live_agent.ANSWER_SYSTEM.lower())
 
     def test_llama_command_is_text_only_and_quiet(self):
-        vulkan = live_agent.llama_command('vulkan', 32768)
-        cpu = live_agent.llama_command('cpu', 4096)
+        vulkan = live_llama.LlamaCpp(DEFAULT_MODEL, 'vulkan', 32768).command()
+        cpu = live_llama.LlamaCpp(DEFAULT_MODEL, 'cpu', 4096).command()
         self.assertEqual(vulkan[vulkan.index('-ngl') + 1], '99')
         self.assertEqual(cpu[cpu.index('-ngl') + 1], '0')
         for flag in ('--jinja', '--no-webui', '127.0.0.1'):
@@ -271,13 +274,13 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(vulkan[vulkan.index('--reasoning-format') + 1], 'deepseek')
         self.assertEqual([vulkan[vulkan.index(f) + 1] for f in ('-c', '-np', '-t')], ['32768', '1', '6'])
         self.assertEqual(cpu[cpu.index('-c') + 1], '4096')
-        self.assertEqual(vulkan[vulkan.index('--cache-ram') + 1], str(live_agent.PROMPT_CACHE_MIB))
+        self.assertEqual(vulkan[vulkan.index('--cache-ram') + 1], str(live_llama.PROMPT_CACHE_MIB))
         self.assertFalse(any('mmproj' in part for part in vulkan))
         for backend, context in (('rocm', 4096), ('cpu', 65536), ('cpu', 5000)):
             with self.assertRaises(ValueError):
-                live_agent.llama_command(backend, context)
+                live_llama.LlamaCpp(DEFAULT_MODEL, backend, context)
         with patch.dict(os.environ, {'VK_DRIVER_FILES': '/icd.json', 'SECRET': 'x'}, clear=True):
-            self.assertEqual(live_agent.llama_environment(), {
+            self.assertEqual(live_llama.LlamaCpp(DEFAULT_MODEL, 'cpu', 4096).environment(), {
                 'PATH': '/usr/bin:/bin', 'HOME': '/tmp', 'LD_LIBRARY_PATH': '/models/bin', 'VK_DRIVER_FILES': '/icd.json'})
 
     def test_loopback_client_routes_with_grammar_and_hides_errors(self):
@@ -306,7 +309,8 @@ class ModelTests(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        model = live_agent.Model(server.server_address[1])
+        runtime = live_llama.LlamaCpp(DEFAULT_MODEL, 'cpu', 4096, port=server.server_address[1])
+        model = live_agent.Model(runtime)
 
         async def scenario():
             self.assertEqual(await model.route('what is on my calendar'), 'calendar')
@@ -315,25 +319,25 @@ class ModelTests(unittest.TestCase):
                 await model.route('x')
             self.assertEqual(await model.answer('hi', []), 'Sure. Hi!')
 
-        self.assertTrue(model.healthy())
+        self.assertTrue(runtime.healthy())
         asyncio.run(scenario())
-        self.assertEqual(bodies[0]['grammar'], live_agent.ROUTE_GRAMMAR)
+        self.assertEqual(bodies[0]['grammar'], 'root ::= ' + ' | '.join(map(json.dumps, live_agent.ROUTES)))
         self.assertEqual(bodies[0]['temperature'], 0.0)
         self.assertNotIn('grammar', bodies[3])
         self.assertEqual(bodies[3]['max_tokens'], live_agent.ANSWER_TOKENS)
 
     def test_context_ceiling_guards_memory(self):
-        self.assertEqual(live_agent.context_ceiling(12000), 32768)
-        self.assertEqual(live_agent.context_ceiling(8192), 32768)
-        self.assertEqual(live_agent.context_ceiling(7500), 16384)
-        self.assertEqual(live_agent.context_ceiling(6500), 8192)
-        self.assertEqual(live_agent.context_ceiling(0), 4096)
+        self.assertEqual(DEFAULT_MODEL.context_ceiling(12000), 32768)
+        self.assertEqual(DEFAULT_MODEL.context_ceiling(8192), 32768)
+        self.assertEqual(DEFAULT_MODEL.context_ceiling(7500), 16384)
+        self.assertEqual(DEFAULT_MODEL.context_ceiling(6500), 8192)
+        self.assertEqual(DEFAULT_MODEL.context_ceiling(0), 4096)
         self.assertIsInstance(live_agent.available_memory(), int)
         with patch('builtins.open', side_effect=OSError):
             self.assertEqual(live_agent.available_memory(), 0)
 
     def test_model_queue_is_bounded(self):
-        model = live_agent.Model(1)
+        model = live_agent.Model(FixtureRuntime())
         model.waiting = live_agent.MODEL_WAITERS
         with self.assertRaises(live_agent.Busy):
             asyncio.run(model.chat([], 1, 1))
@@ -462,43 +466,55 @@ class ServerTests(unittest.TestCase):
 
         asyncio.run(scenario())
 
-    def test_serve_warms_up_then_exits_and_releases_socket_when_model_dies(self):
-        warmed = []
-
-        async def chat(model, messages, max_tokens, timeout, grammar=None):
-            warmed.append((max_tokens, timeout))
-            return 'ok'
+    def test_serve_warms_alternate_adapter_then_releases_socket_when_child_dies(self):
+        runtime = FixtureRuntime()
 
         async def scenario():
-            task = asyncio.ensure_future(live_agent.serve('cpu'))
+            task = asyncio.ensure_future(live_agent.serve(runtime))
             for _ in range(200):
                 if self.path.exists():
                     break
                 await asyncio.sleep(0.01)
             reader, writer = await asyncio.open_unix_connection(str(self.path))
-            writer.write(b'{"op":"start","language":"auto","pauseMs":820}\n')
-            self.assertEqual(json.loads(await reader.readline()), {'ready': True})
+
+            async def send(request):
+                writer.write(live_agent.encode(request))
+                await writer.drain()
+                return json.loads(await reader.readline())
+
+            self.assertEqual(await send({'op': 'status'}), {'ready': True})
+            self.assertEqual(await send({'op': 'start', 'language': 'auto', 'pauseMs': 820}), {'ready': True})
+            self.assertEqual((await send({'op': 'route', 'text': 'hi'}))['route'], 'chat')
+            self.assertEqual((await send({'op': 'answer', 'text': 'hi'}))['text'], 'Hello!')
+            reply = await send({**INFER, 'context': 32768})
+            self.assertEqual(reply.pop('text'), 'Echo: hi')
+            self.assertIsInstance(reply.pop('ms'), (float, int))
+            self.assertEqual(reply, {'calls': [], 'inputTokens': 11, 'outputTokens': 2})
+            for options in ({'thinking': True}, {'format': 'json', 'schema': {'type': 'object'}},
+                            {'format': 'native', 'tools': [{'type': 'function', 'function': {'name': 'read'}}]},
+                            {'model': 'other'}, {'backend': 'vulkan'}):
+                self.assertEqual(await send({**INFER, **options}), {'error': 'invalid'})
             self.assertEqual(await asyncio.wait_for(task, 10), 1)
             self.assertEqual(await reader.read(), b'')
             writer.close()
+            await writer.wait_closed()
 
-        commands = []
-
-        def command(backend, context):
-            commands.append((backend, context))
-            return [sys.executable, '-c', 'import time; time.sleep(1.5)']
-
-        with patch.object(live_agent, 'SOCKET', self.path), \
-                patch.object(live_agent, 'available_memory', lambda: 7500), \
-                patch.object(live_agent, 'llama_command', command), \
-                patch.object(live_agent, 'llama_environment', lambda: {}), \
-                patch.object(live_agent, 'recognizer', FakeRecognizer), \
-                patch.object(live_agent.Model, 'healthy', lambda model: True), \
-                patch.object(live_agent.Model, 'chat', chat):
+        with patch.object(live_agent, 'SOCKET', self.path), patch.object(live_agent, 'recognizer', FakeRecognizer):
             asyncio.run(scenario())
-        self.assertEqual(warmed, [(1, live_agent.WARMUP_SECONDS)])
-        self.assertEqual(commands, [('cpu', 16384)])
+        self.assertEqual(runtime.chats, [(1, live_agent.WARMUP_SECONDS, None),
+                                         (4, live_agent.ROUTE_SECONDS, live_agent.ROUTES),
+                                         (live_agent.ANSWER_TOKENS, live_agent.ANSWER_SECONDS, None)])
+        self.assertEqual(runtime.budgets, [8192 - INFER['maxTokens']])
         self.assertFalse(self.path.exists())
+
+    def test_main_selects_only_pinned_profile_and_memory_ceiling(self):
+        with patch.dict(os.environ, {'LIVE_BACKEND': 'cpu', 'LIVE_MODEL': 'other'}), \
+                patch.object(live_agent, 'RUN', self.directory), patch.object(live_agent, 'available_memory', return_value=7500), \
+                patch.object(live_agent, 'serve', return_value=0) as serve, patch.object(os, 'umask'):
+            self.assertEqual(live_agent.main(['serve']), 0)
+        runtime = serve.call_args.args[0]
+        self.assertIs(runtime.profile, DEFAULT_MODEL)
+        self.assertEqual((runtime.backend, runtime.context), ('cpu', 16384))
 
     def test_main_refuses_outside_sandbox(self):
         with patch.dict(os.environ, {'LIVE_BACKEND': 'cpu'}):

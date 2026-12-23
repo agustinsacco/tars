@@ -14,7 +14,12 @@ const tools = [
     ['workers', 'pulse', 'Workers', 'Background task status'],
     ['skills', 'terminal', 'Skills', 'Installed skills'],
     ['memory', 'memory', 'Memory', 'Search saved facts'],
-    ['mail_headers', 'inbox', 'Mail headers', 'By exact sender address · No message bodies']
+    [
+        'mail_headers',
+        'inbox',
+        'Mail headers',
+        'Recent, unread, today, yesterday or exact sender · No bodies'
+    ]
 ] as const satisfies readonly [string, SymbolName, string, string][];
 const scenarios = {
     capabilities: 'Available tools',

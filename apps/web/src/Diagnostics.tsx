@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useConnection } from './api';
+import { playbackEvents } from './realtime';
 import './Diagnostics.css';
 
 interface EventRow {
@@ -92,6 +93,7 @@ export function Diagnostics() {
             'audio_recovered',
             'capture_gap',
             'ack_gap',
+            ...playbackEvents,
             'playback_end',
             'mic_ready',
             'overlap',

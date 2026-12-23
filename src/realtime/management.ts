@@ -20,7 +20,20 @@ const command = z.union([
     z.strictObject({ action: z.literal('enable'), backend }),
     z.strictObject({ action: basic })
 ]);
+const profileLabel = z.string().regex(/^[a-z0-9._-]{1,64}$/i);
 const status = z.object({
+    model: z
+        .object({
+            id: profileLabel,
+            quantization: profileLabel,
+            runtime: profileLabel,
+            build: profileLabel,
+            nativeTools: z.boolean(),
+            thinking: z.boolean(),
+            maxContext: z.number().int().positive(),
+            minimumMiB: z.number().int().positive()
+        })
+        .optional(),
     stage: z.literal('downloading').optional(),
     received: z.number().int().nonnegative().optional(),
     total: z.number().int().nonnegative().optional(),

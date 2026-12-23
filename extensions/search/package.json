@@ -22,6 +22,9 @@
         "turndown": "^7.2.0",
         "zod": "^4.6.7"
     },
+    "overrides": {
+        "domutils": "4.1.2"
+    },
     "devDependencies": {
         "@types/node": "^22.19.15",
         "@types/turndown": "^5.0.5",

@@ -76,6 +76,15 @@ export interface CoreMetrics {
     toolCalls: number;
 }
 
+export interface RecentMessage {
+    role: 'user' | 'assistant';
+    text: string;
+    calendarRead?: boolean;
+    /** A Live mail card. Only the immediately preceding, same-device single
+     * read is eligible to anchor a short follow-up. Never pass headers to a model. */
+    mailRead?: 'prior' | 'current';
+}
+
 export interface LiveTurn {
     trace?: (stage: CoreStage, tool?: string) => void;
     complete?: (metrics: CoreMetrics) => void;
@@ -92,10 +101,7 @@ export interface LiveTurn {
      * includes file, private or unfinished turns. Ephemeral context: do not log or persist it.
      * Absent on private and attachment turns.
      */
-    recent?: (
-        liveOnly?: boolean,
-        extended?: boolean
-    ) => Array<{ role: 'user' | 'assistant'; text: string; calendarRead?: boolean }>;
+    recent?: (liveOnly?: boolean, extended?: boolean) => RecentMessage[];
 }
 
 /**

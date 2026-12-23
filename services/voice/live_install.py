@@ -1,7 +1,6 @@
 """Provision the pinned LIVE speech assets without touching the user service."""
 
 from contextlib import contextmanager
-from dataclasses import dataclass
 import fcntl
 from hashlib import sha256
 import json
@@ -16,6 +15,9 @@ import tarfile
 import tempfile
 import time
 
+from live_llama import BINARIES, RELEASE_ROOT, SERVER
+from live_models import Asset, DEFAULT_MODEL, ModelProfile
+
 MIB = 1 << 20
 FRESH_DISK_MIB = 8 * 1024
 BACKEND_DISK_MIB = 1024
@@ -28,27 +30,6 @@ class LiveProblem(ValueError):
     """The message is a fixed, public problem code (never an exception from a dependency)."""
 
 
-@dataclass(frozen=True)
-class Asset:
-    url: str
-    digest: str
-    size: int
-
-    @property
-    def name(self):
-        return self.url.rsplit('/', 1)[1]
-
-
-LLAMA = 'https://github.com/ggml-org/llama.cpp/releases/download/b13526/'
-BINARIES = {
-    'cpu': Asset(LLAMA + 'llama-b13526-bin-ubuntu-x64.tar.gz',
-                 '517848f4ca9a4cee721bbfda48c410cc899716a2832d7dfb4edb7f57fdddde96', 24795142),
-    'vulkan': Asset(LLAMA + 'llama-b13526-bin-ubuntu-vulkan-x64.tar.gz',
-                    '74df2d5a31d1a462fb4da7dc9cdfcccdd42b8ad3fe2ac6deddd9c77b6f32f3e8', 29456712),
-}
-GEMMA = Asset('https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/'
-              '8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf',
-              'a555b900214b477d8880e7832e0b8925e139b0159640036b09fe472b6f2097f2', 4590807392)
 NEMOTRON = Asset('https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/'
                  'sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-160ms-int8-2026-06-11.tar.bz2',
                  'a81909a1780d84cff16d73c15e13e67d9d81d8839faf14870d507d8499f7a61a', 475273363)
@@ -236,7 +217,7 @@ def extract(archive, destination, prefix, *, asr):
                 raise LiveProblem('invalid-archive')
             name = parts[-1]
             library = not asr and bool(LIBRARY.fullmatch(name))
-            if len(parts) != 2 or not (name in ASR_FILES if asr else name == 'llama-server' or library):
+            if len(parts) != 2 or not (name in ASR_FILES if asr else name == SERVER or library):
                 if entry.issym() and (asr or not library or not LIBRARY.fullmatch(entry.linkname)):
                     raise LiveProblem('invalid-archive')
                 continue
@@ -250,9 +231,9 @@ def extract(archive, destination, prefix, *, asr):
             output = destination / name
             with tar.extractfile(entry) as source, output.open('xb') as target:
                 shutil.copyfileobj(source, target, MIB)
-            output.chmod(0o700 if name == 'llama-server' else 0o600)
+            output.chmod(0o700 if name == SERVER else 0o600)
             files.add(name)
-    required = set(ASR_FILES if asr else ('llama-server',))
+    required = set(ASR_FILES if asr else (SERVER,))
     if not required <= files:
         raise LiveProblem('invalid-archive')
     for name, target in links.items():
@@ -293,13 +274,14 @@ def runtime_file(path, *, executable=False, size=None):
         return False
 
 
-def installed_backends(root):
+def installed_backends(root, *, profile: ModelProfile = DEFAULT_MODEL):
     if not os.path.lexists(root):
         return ()
     directory(root)
     directory(root / 'bin')
     paths = (root / 'env/pyvenv.cfg', *(root / 'asr' / name for name in ASR_FILES))
-    if (not all(runtime_file(path) for path in paths) or not runtime_file(root / GEMMA.name, size=GEMMA.size)
+    model = profile.artifact
+    if (not all(runtime_file(path) for path in paths) or not runtime_file(root / model.name, size=model.size)
             or not runtime_file(root / 'env/bin/python', executable=True)):
         raise LiveProblem('invalid-installation')
     installed = []
@@ -307,7 +289,7 @@ def installed_backends(root):
         path = root / 'bin' / backend
         if os.path.lexists(path):
             directory(path)
-            if not runtime_file(path / 'llama-server', executable=True):
+            if not runtime_file(path / SERVER, executable=True):
                 raise LiveProblem('invalid-installation')
             installed.append(backend)
     if not installed:
@@ -315,9 +297,9 @@ def installed_backends(root):
     return tuple(installed)
 
 
-def install(voice, backend):
+def install(voice, backend, *, profile: ModelProfile = DEFAULT_MODEL):
     root = voice / 'live-v1'
-    installed = installed_backends(root)
+    installed = installed_backends(root, profile=profile)
     if backend in installed:
         return
     fresh = not installed
@@ -327,7 +309,8 @@ def install(voice, backend):
     if os.path.lexists(cache):
         directory(cache)
     binary = BINARIES[backend]
-    assets = (GEMMA, NEMOTRON, *WHEELS.values(), binary) if fresh else (binary,)
+    model = profile.artifact
+    assets = (model, NEMOTRON, *WHEELS.values(), binary) if fresh else (binary,)
     # Keep verified network downloads across interrupted attempts. Never alter
     # operator-supplied live-cache files. Recheck even local copies on retry.
     resume = directory(voice / 'live-resume', create=True)
@@ -360,13 +343,12 @@ def install(voice, backend):
                         os.link(path, saved)
             progress.write('downloading')
             if fresh:
-                (downloads / GEMMA.name).rename(staged / GEMMA.name)
+                (downloads / model.name).rename(staged / model.name)
                 extract(downloads / NEMOTRON.name, staged / 'asr', NEMOTRON.name.removesuffix('.tar.bz2'), asr=True)
                 build_env(staged / 'env', downloads)
-            # Both llama releases use the same top-level folder.
-            extract(downloads / binary.name, staged / 'bin' / backend, 'llama-b13526', asr=False)
+            extract(downloads / binary.name, staged / 'bin' / backend, RELEASE_ROOT, asr=False)
             if fresh:
-                installed_backends(staged)
+                installed_backends(staged, profile=profile)
                 source, dest = staged, root
             else:
                 source, dest = staged / 'bin' / backend, root / 'bin' / backend

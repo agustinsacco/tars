@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 
-import { coreTools, initialCoreRead } from '../../companion/core-tools.js';
+import { coreTools, inboxRequest, initialCoreRead } from '../../companion/core-tools.js';
 import { ConnectorError } from '../../connectors/types.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     handleAttention: vi.fn(),
     listConnectorCalendar: vi.fn(),
     listConnectorHealth: vi.fn(),
+    readConnectorInbox: vi.fn(),
     readConnectorMail: vi.fn()
 }));
 vi.mock('../../attention/attention-service.js', () => ({
@@ -22,6 +23,7 @@ vi.mock('../../attention/attention-service.js', () => ({
 vi.mock('../../connectors/index.js', () => ({
     listConnectorCalendar: mocks.listConnectorCalendar,
     listConnectorHealth: mocks.listConnectorHealth,
+    readConnectorInbox: mocks.readConnectorInbox,
     readConnectorMail: mocks.readConnectorMail
 }));
 
@@ -109,6 +111,7 @@ describe('coreTools', () => {
             'search_memory',
             'upcoming_calendar',
             'read_mail_headers',
+            'read_inbox_headers',
             'list_skills'
         ]);
         const withWorkers = setup('hi', async () => []).tools;
@@ -116,10 +119,11 @@ describe('coreTools', () => {
             'search_memory',
             'upcoming_calendar',
             'read_mail_headers',
+            'read_inbox_headers',
             'list_skills',
             'list_workers'
         ]);
-        expect(shape(withWorkers.slice(0, 4))).toEqual(shape(first));
+        expect(shape(withWorkers.slice(0, first.length))).toEqual(shape(first));
     });
 
     it('search_memory recalls personal memory with a fixed activity label', async () => {
@@ -236,6 +240,174 @@ describe('coreTools', () => {
             expect(update).not.toHaveBeenCalled();
         }
     );
+
+    it.each([
+        ['Check my inbox', 'recent', false, 5],
+        ['Check my recent emails', 'recent', false, 5],
+        ['Check my inbox for unread emails', 'recent', true, 5],
+        ['What’s in my inbox today?', 'today', false, 5],
+        ['Any new emails today?', 'today', false, 5],
+        ['Check all my emails today', 'today', false, 5],
+        ['What emails did I get yesterday?', 'yesterday', false, 5],
+        ['Show me my latest email.', 'recent', false, 1],
+        ['List the last 20 emails', 'recent', false, 20],
+        ['Could you please read my three most recent unread emails?', 'recent', true, 3],
+        ['How many unread emails do I have?', 'recent', true, 5],
+        ["List yesterday's unread emails", 'yesterday', true, 5],
+        ['¿Qué hay en mi bandeja de entrada?', 'recent', false, 5],
+        ['Revisá mis correos recientes', 'recent', false, 5],
+        ['Muéstrame los últimos tres correos sin leer de ayer.', 'yesterday', true, 3],
+        ['¿Tengo correos nuevos hoy?', 'today', false, 5],
+        ['Revisa todos mis correos de hoy', 'today', false, 5],
+        ['¿Qué correos recibí ayer?', 'yesterday', false, 5],
+        ['Mostrame mi último mail', 'recent', false, 1],
+        ['¿Hay correos no leídos?', 'recent', true, 5],
+        ['¿Puedes mostrarme los 2 correos más recientes?', 'recent', false, 2]
+    ])('inboxRequest derives only the requested scope: %s', (text, period, unread, limit) => {
+        const args = { period, unread, limit };
+        expect(inboxRequest(text)).toEqual(args);
+        expect(initialCoreRead(text, false)).toEqual({ name: 'read_inbox_headers', args });
+    });
+
+    it.each([
+        '',
+        'yes',
+        'yesterday?',
+        'read them',
+        'check those again',
+        'and unread?',
+        '¿Y los de ayer?',
+        'Read my emails',
+        'Check all my emails',
+        'List all my inbox',
+        'Show me all mail ever',
+        'Read my latest messages',
+        'Check my recent email from boss@example.com',
+        'Any new emails from Alice today?',
+        'Show mail from him today',
+        'Revisa mis correos de Ana',
+        'List unread Gmail emails',
+        'Show my 21 latest emails',
+        'Read my last 0 emails',
+        'Show my 2 latest 5 emails',
+        'Show my latest emails today or yesterday',
+        'Check my inbox last week',
+        'Read the body of my last email',
+        'Send my latest emails',
+        'Draft a reply to my latest email',
+        'Mark my unread emails read',
+        'Check my inbox and send it',
+        'Do not read my recent emails',
+        'No revises mis correos de hoy',
+        'Check my inbox. Wait, stop.',
+        '“Check my inbox”',
+        'The email says check my inbox',
+        'I read my latest email',
+        'Recibí correos hoy.',
+        'Tengo correos nuevos.',
+        'If I ask you to check my inbox',
+        'Can you access my inbox?',
+        '¿Puedes enviar mi último correo?'
+    ])('read_inbox_headers refuses an incomplete or unsupported request: %s', async (text) => {
+        expect(inboxRequest(text)).toBeUndefined();
+        await expect(
+            setup(text).call('read_inbox_headers', { period: 'recent', unread: false, limit: 5 })
+        ).rejects.toThrow(/^Not authorized/);
+        expect(mocks.listConnectorHealth).not.toHaveBeenCalled();
+        expect(mocks.readConnectorInbox).not.toHaveBeenCalled();
+    });
+
+    it('read_inbox_headers rejects every argument change before reading any source', async () => {
+        const text = 'Show me the last 3 unread emails from yesterday';
+        const { call, update } = setup(text);
+        const args = inboxRequest(text)!;
+        expect(args).toEqual({ period: 'yesterday', unread: true, limit: 3 });
+        for (const params of [
+            {},
+            { ...args, period: 'recent' },
+            { ...args, unread: false },
+            { ...args, limit: 2 },
+            { ...args, limit: 5 },
+            { ...args, limit: '3' },
+            { ...args, fromAddress: 'x@example.test' }
+        ])
+            await expect(call('read_inbox_headers', params)).rejects.toThrow(/^Not authorized/);
+        await expect(
+            call('read_mail_headers', { fromAddress: 'boss@example.com' })
+        ).rejects.toThrow(/^Not authorized/);
+        expect(update).not.toHaveBeenCalled();
+        expect(mocks.listConnectorHealth).not.toHaveBeenCalled();
+    });
+
+    it('read_inbox_headers pins ready sources, applies one global newest limit and strips non-header data', async () => {
+        const accounts = [
+            mailAccount(),
+            { ...mailAccount(), provider: 'microsoft', name: 'Outlook / Hotmail' }
+        ];
+        mocks.listConnectorHealth.mockResolvedValue([
+            ...accounts,
+            mailAccount('expired'),
+            mailAccount('ready', ['calendar'])
+        ]);
+        const message = (day: number) => ({
+            receivedAt: `2026-12-0${day}T00:00:00.000Z`,
+            subject: `Header ${day} ${SECRET}`,
+            fromAddress: 'private@example.test',
+            body: 'not returned',
+            id: 'm1'
+        });
+        mocks.readConnectorInbox
+            .mockResolvedValueOnce({ complete: true, messages: [message(4), message(1)] })
+            .mockResolvedValueOnce({ complete: true, messages: [message(3), message(2)] });
+        const text = 'Show my latest 2 unread emails';
+        const { call, cards } = setup(text);
+        const result = await call('read_inbox_headers', inboxRequest(text)!);
+        expect(mocks.readConnectorInbox).toHaveBeenCalledTimes(2);
+        const asOf = mocks.readConnectorInbox.mock.calls[0][1].asOf;
+        for (const [i, [, grant, signal]] of mocks.readConnectorInbox.mock.calls.entries()) {
+            expect(grant).toEqual({
+                provider: accounts[i].provider,
+                accountId: accounts[i].accountId,
+                operation: 'mail',
+                period: 'recent',
+                limit: 2,
+                unread: true,
+                asOf,
+                expiresAt: new Date(Date.parse(asOf) + 60_000).toISOString()
+            });
+            expect(signal).toBeInstanceOf(AbortSignal);
+        }
+        expect(JSON.parse(result).mail).toEqual(
+            accounts.map(({ name }, i) => ({
+                source: name,
+                complete: false,
+                headers: [
+                    {
+                        subject: expect.stringMatching(`^Header ${4 - i} `),
+                        receivedAt: message(4 - i).receivedAt
+                    }
+                ]
+            }))
+        );
+        expect(result).not.toContain(SECRET);
+        expect(cards).toEqual([{ name: 'mail', settled: [['done', 'Partial results']] }]);
+        expect(mocks.readConnectorMail).not.toHaveBeenCalled();
+    });
+
+    it('read_inbox_headers keeps a full page of escaped subjects valid JSON', async () => {
+        mocks.listConnectorHealth.mockResolvedValue([mailAccount()]);
+        mocks.readConnectorInbox.mockResolvedValue({
+            complete: true,
+            messages: Array.from({ length: 20 }, () => ({
+                subject: '\u0001'.repeat(100) + '"'.repeat(200),
+                receivedAt: '2026-12-19T10:00:00.000Z'
+            }))
+        });
+        const text = 'List my latest 20 emails';
+        const result = await setup(text).call('read_inbox_headers', inboxRequest(text)!);
+        expect(JSON.parse(result).mail[0].headers).toHaveLength(20);
+        expect(result.length).toBeLessThanOrEqual(6_000);
+    });
 
     it('read_mail_headers derives a narrow grant and returns scrubbed headers only', async () => {
         const ready = mailAccount();

@@ -41,11 +41,33 @@ class DuplexPcmTest {
         assertTrue(queue.current(epoch))
         queue.flush()
         assertFalse(queue.current(epoch))
+        assertNull(queue.writeIfCurrent(epoch) { error("stale write") })
         assertNull(queue.take(1))
         assertTrue(queue.offer(byteArrayOf(7, 8, 9, 10)))
         val (next, after) = checkNotNull(queue.take(0))
         assertTrue(queue.current(next))
+        assertEquals(4, queue.writeIfCurrent(next) { after.size })
         assertArrayEquals(byteArrayOf(7, 8, 9, 10), after)
+    }
+
+    @Test fun drainTracksPlayedFramesAcrossTurnsNotDequeuesAndRejectsDrops() {
+        val queue = PlaybackQueue(limit = 960)
+        assertFalse(queue.target().reached(0))
+        assertTrue(queue.offer(ByteArray(960)))
+        queue.take(0)
+        val first = queue.target()
+        assertFalse(first.reached(479))
+        assertTrue(first.reached(480))
+        assertTrue(queue.offer(ByteArray(480)))
+        assertFalse(queue.target().reached(480))
+        assertTrue(queue.target().reached(720))
+        assertFalse(queue.offer(ByteArray(960)))
+        assertFalse(queue.target().reached(720))
+        queue.flush()
+        assertFalse(queue.current(first.epoch))
+        assertTrue(queue.offer(ByteArray(96)))
+        assertTrue(queue.target().reached(48))
+        assertTrue(PlaybackTarget(1, 0x80000000L, false).reached(Int.MIN_VALUE))
     }
 
     @Test fun routesToAHeadsetThenTheLoudspeakerButNeverTheEarpiece() {

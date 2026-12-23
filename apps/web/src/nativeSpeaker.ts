@@ -7,7 +7,7 @@ export class NativeSpeaker {
     private until = 0;
     private phase = 0;
     constructor(
-        private bridge: NativeDuplex,
+        private bridge: NativeDuplex & { drain?(): Promise<void> },
         private speed: number,
         private signal: AbortSignal,
         private meter: (level: number) => void
@@ -51,9 +51,17 @@ export class NativeSpeaker {
     }
 
     async drain() {
+        this.signal.throwIfAborted();
+        if (this.bridge.drain) {
+            await this.bridge.drain();
+            this.signal.throwIfAborted();
+            return true;
+        }
+        // Older APKs have no AudioTrack acknowledgement.
         const wait = this.until - performance.now();
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
         this.signal.throwIfAborted();
+        return false;
     }
 
     close(failed: boolean) {

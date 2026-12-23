@@ -8,6 +8,10 @@ export interface CoreContext {
     read?:
         | { name: 'upcoming_calendar'; args: { days: number } }
         | { name: 'read_mail_headers'; args: { fromAddress: string } }
+        | {
+              name: 'read_inbox_headers';
+              args: { period: 'recent' | 'today' | 'yesterday'; unread: boolean; limit: number };
+          }
         | { name: 'list_workers' | 'list_skills'; args: Record<string, never> };
 }
 

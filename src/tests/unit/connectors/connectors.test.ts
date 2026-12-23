@@ -8,9 +8,10 @@ import { isSecretExportPath } from '../../../cli/commands/export.js';
 import {
     createConnectors,
     type CalendarReadGrant,
+    type InboxReadGrant,
     type MailReadGrant
 } from '../../../connectors/index.js';
-import { ConnectorError } from '../../../connectors/types.js';
+import { ConnectorError, inboxRange } from '../../../connectors/types.js';
 import { handleAccountManagement } from '../../../connectors/management.js';
 import { liveReply } from '../../../companion/live-turn.js';
 
@@ -54,6 +55,19 @@ function mailGrant(provider: MailReadGrant['provider'], accountId: string): Mail
     };
 }
 
+function inboxGrant(provider: InboxReadGrant['provider'], accountId: string): InboxReadGrant {
+    return {
+        provider,
+        operation: 'mail',
+        accountId,
+        asOf: new Date(NOW).toISOString(),
+        expiresAt: new Date(NOW + 60_000).toISOString(),
+        period: 'recent',
+        unread: true,
+        limit: 3
+    };
+}
+
 function calendarGrant(
     provider: CalendarReadGrant['provider'],
     accountId: string
@@ -65,6 +79,7 @@ function fakeGoogle() {
     const state = {
         account: ACCOUNT,
         mailFailure: false,
+        dates: new Map<string, number>(),
         rateLimit: false,
         malformed: false,
         changeAfterRead: false,
@@ -120,15 +135,37 @@ function fakeGoogle() {
                 return { emailAddress: state.account };
             case 'gmail users messages list':
                 expect(params.userId).toBe(ACCOUNT);
-                expect(params.labelIds).toEqual(['INBOX']);
                 expect(params.q).toBeUndefined();
+                if (params.labelIds.includes('UNREAD')) {
+                    expect(params.labelIds).toEqual(['INBOX', 'UNREAD']);
+                    expect(params.maxResults).toBe(3);
+                    return {
+                        messages: ['matching', 'old', 'changed'].map((id) => ({ id })),
+                        nextPageToken: 'more'
+                    };
+                }
+                expect(params.labelIds).toEqual(['INBOX']);
                 if (state.mailFailure) throw new ConnectorError('limited');
+                if (state.dates.size)
+                    return { messages: [...state.dates.keys()].map((id) => ({ id })) };
                 if (params.maxResults === 1) return { resultSizeEstimate: 0 };
                 return {
                     messages: [{ id: 'matching' }, { id: 'other' }],
                     nextPageToken: 'not-followed'
                 };
             case 'gmail users messages get':
+                if (params.fields === 'id,internalDate,labelIds') {
+                    expect(params.format).toBe('metadata');
+                    expect(params.metadataHeaders).toBeUndefined();
+                    return {
+                        id: params.id,
+                        labelIds: ['INBOX', 'UNREAD'],
+                        internalDate: String(
+                            state.dates.get(params.id) ??
+                                (params.id === 'old' ? NOW - 8 * 86_400_000 : Date.parse(RECEIVED))
+                        )
+                    };
+                }
                 expect(params).toMatchObject({
                     userId: ACCOUNT,
                     format: 'metadata',
@@ -138,7 +175,8 @@ function fakeGoogle() {
                 return {
                     id: params.id,
                     threadId: 'fake-thread',
-                    internalDate: String(Date.parse(RECEIVED)),
+                    labelIds: params.id === 'changed' ? ['INBOX'] : ['INBOX', 'UNREAD'],
+                    internalDate: String(state.dates.get(params.id) ?? Date.parse(RECEIVED)),
                     payload: {
                         headers: [
                             {
@@ -269,6 +307,30 @@ function fakeMicrosoft() {
                         { status: 403 }
                     );
                 if (url.searchParams.get('$top') === '1') return Response.json({ value: [] });
+                if (url.searchParams.get('$filter')?.includes(' lt ')) {
+                    expect(url.searchParams.get('$top')).toBe('3');
+                    expect(url.searchParams.get('$select')).toBe(
+                        'id,conversationId,subject,from,receivedDateTime,isRead'
+                    );
+                    expect(url.searchParams.get('$filter')).toBe(
+                        'receivedDateTime ge 2026-12-12T12:00:00.000Z and receivedDateTime lt 2026-12-19T12:00:00.001Z and isRead eq false'
+                    );
+                    const valid = {
+                        id: 'valid',
+                        receivedDateTime: RECEIVED,
+                        isRead: false,
+                        from: { emailAddress: { address: 'other@example.test' } },
+                        subject: 'Fixture',
+                        bodyPreview: 'not returned'
+                    };
+                    return Response.json({
+                        value: [
+                            valid,
+                            { ...valid, id: 'read', isRead: true },
+                            { ...valid, id: 'future', receivedDateTime: '2026-12-19T12:00:00.001Z' }
+                        ]
+                    });
+                }
                 expect(url.searchParams.get('$select')).toBe(
                     'id,conversationId,subject,from,receivedDateTime'
                 );
@@ -303,6 +365,109 @@ function fakeMicrosoft() {
     };
 }
 
+describe('bounded inbox grants', () => {
+    it('anchors calendar days to local midnights, recent to seven days and never includes future mail', () => {
+        const grant = inboxGrant('google', CLIENT_ID);
+        const midnight = new Date(NOW);
+        midnight.setHours(0, 0, 0, 0);
+        const previous = new Date(midnight);
+        previous.setDate(previous.getDate() - 1);
+        expect(inboxRange({ ...grant, period: 'yesterday' }, NOW)).toMatchObject({
+            receivedAfter: previous.toISOString(),
+            receivedBefore: midnight.toISOString()
+        });
+        expect(inboxRange({ ...grant, period: 'today' }, NOW)).toMatchObject({
+            receivedAfter: midnight.toISOString(),
+            receivedBefore: new Date(NOW + 1).toISOString()
+        });
+        expect(inboxRange(grant, NOW)).toMatchObject({
+            receivedAfter: '2026-12-12T12:00:00.000Z',
+            receivedBefore: new Date(NOW + 1).toISOString()
+        });
+    });
+
+    it('rejects stale, expanded, mixed and malformed grants before provider I/O', async () => {
+        const { connectors, runGws } = fakeGoogle();
+        const id = recordId(await connectors.connectGoogle(['mail'], ACCOUNT));
+        runGws.mockClear();
+        const grant = inboxGrant('google', id);
+        for (const change of [
+            { limit: 0 },
+            { limit: 21 },
+            { limit: 1.5 },
+            { period: 'ever' },
+            { unread: undefined },
+            { fromAddress: SENDER },
+            { expiresAt: EXPIRES },
+            { expiresAt: grant.asOf },
+            { asOf: EXPIRES }
+        ]) {
+            await expect(
+                connectors.readInbox({ ...grant, ...change } as InboxReadGrant)
+            ).rejects.toThrow();
+        }
+        await expect(
+            connectors.readInbox({ ...grant, accountId: CLIENT_ID })
+        ).rejects.toMatchObject({ status: 'revoked' });
+        await expect(
+            connectors.readMail({ ...mailGrant('google', id), fromAddress: '' })
+        ).rejects.toThrow();
+        expect(runGws).not.toHaveBeenCalled();
+    });
+
+    it('gws reads only in-window headers from a bounded unread page and rechecks current labels', async () => {
+        const { connectors, runGws } = fakeGoogle();
+        const id = recordId(await connectors.connectGoogle(['mail'], ACCOUNT));
+        runGws.mockClear();
+        const result = await connectors.readInbox(inboxGrant('google', id));
+        expect(result).toMatchObject({
+            messages: [{ id: 'matching', subject: 'Fixture quote' }],
+            complete: false
+        });
+        const calls = runGws.mock.calls.map(([args]) => JSON.parse(args.at(-1)!));
+        expect(calls.filter((p) => p.metadataHeaders).map((p) => p.id)).toEqual([
+            'matching',
+            'changed'
+        ]);
+        expect(calls.filter((p) => p.labelIds)).toHaveLength(1);
+        expect(JSON.stringify(result)).not.toContain('not returned');
+    });
+
+    it('gws looks past today without reading out-of-day or excess subjects', async () => {
+        const { connectors, state, runGws } = fakeGoogle();
+        const id = recordId(await connectors.connectGoogle(['mail'], ACCOUNT));
+        const midnight = new Date(NOW).setHours(0, 0, 0, 0);
+        state.dates.set('today', midnight);
+        state.dates.set('older', midnight - 2);
+        state.dates.set('newest', midnight - 1);
+        runGws.mockClear();
+        const result = await connectors.readInbox({
+            ...inboxGrant('google', id),
+            period: 'yesterday',
+            limit: 1,
+            unread: false
+        });
+        expect(result).toMatchObject({ messages: [{ id: 'newest' }], complete: false });
+        const calls = runGws.mock.calls.map(([args]) => JSON.parse(args.at(-1)!));
+        expect(calls.filter((p) => p.metadataHeaders).map((p) => p.id)).toEqual(['newest']);
+        expect(calls.find((p) => p.labelIds)).toMatchObject({
+            maxResults: 20,
+            labelIds: ['INBOX']
+        });
+    });
+
+    it('Graph enforces both time bounds and unread server-side and locally without a sender filter', async () => {
+        const fixture = fakeMicrosoft();
+        const id = recordId(await fixture.connect());
+        const result = await fixture.connectors.readInbox(inboxGrant('microsoft', id));
+        expect(result).toMatchObject({
+            messages: [{ id: 'valid', fromAddress: 'other@example.test' }],
+            complete: false
+        });
+        expect(JSON.stringify(result)).not.toContain('not returned');
+    });
+});
+
 describe('Google Workspace connector', () => {
     it('runs a local fake gws with structured arguments and a fenced profile environment', async () => {
         const profile = path.join(home, '.config', 'gws');
@@ -322,8 +487,25 @@ if (args[0]==='gmail') {
         assert.equal(params.userId,'me');
         console.log(JSON.stringify({emailAddress:${JSON.stringify(ACCOUNT)}}));
     } else {
+        if (args[3]==='get') {
+            assert.equal(params.format,'metadata');
+            assert.equal(params.id,'fixture');
+            const envelope={id:'fixture',labelIds:['INBOX','UNREAD'], internalDate:String(Date.now()-1000)};
+            if(params.metadataHeaders) {
+                assert.deepEqual(params.metadataHeaders,['From','Subject']);
+                envelope.payload={headers:[{name:'From',value:'fixture@example.test'},{name:'Subject',value:'Garden club'}]};
+            }
+            console.log(JSON.stringify(envelope));
+            process.exit(0);
+        }
         assert.equal(args.slice(0,-2).join(' '),'gmail users messages list');
         assert.equal(params.userId,${JSON.stringify(ACCOUNT)});
+        if(params.labelIds.includes('UNREAD')){
+            assert.deepEqual(params.labelIds,['INBOX','UNREAD']);
+            assert.equal(params.maxResults,3);
+            console.log(JSON.stringify({messages:[{id:'fixture'}]}));
+            process.exit(0);
+        }
         assert.deepEqual(params.labelIds,['INBOX']);
         console.log(JSON.stringify({resultSizeEstimate:0}));
     }
@@ -383,6 +565,16 @@ if (resource === 'calendarList' && method === 'get') {
                 undefined,
                 vi.fn()
             );
+            const inbox = await liveReply(
+                home,
+                'Show my three unread emails',
+                new AbortController().signal,
+                { attachments: [], update() {}, trace },
+                undefined,
+                vi.fn()
+            );
+            expect(inbox).toContain('“Garden club”');
+            expect(trace).toHaveBeenCalledWith('tool_end', 'read_inbox_headers');
             expect(result).toContain('0 matching mail headers');
             expect(result).not.toContain('incomplete');
             expect(trace).toHaveBeenCalledWith('tool_end', 'read_mail_headers');

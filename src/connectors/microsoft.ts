@@ -14,6 +14,7 @@ import {
     type CalendarEvent,
     type CalendarWindow,
     type ConnectorOperation,
+    type MailFilter,
     type MailHeader
 } from './types.js';
 
@@ -71,6 +72,7 @@ const messages = z.object({
                 subject: z.string().nullish(),
                 conversationId: id.nullish(),
                 receivedDateTime: instant,
+                isRead: z.boolean().optional(),
                 from: z
                     .object({ emailAddress: z.object({ address: z.string().nullish() }).nullish() })
                     .nullish()
@@ -350,17 +352,23 @@ export class MicrosoftConnector {
 
     async mail(
         account: MicrosoftAccount,
-        sender: string,
-        receivedAfter: string,
+        filter: MailFilter,
         signal?: AbortSignal
     ): Promise<{ messages: MailHeader[]; complete: boolean }> {
+        const limit = 'limit' in filter ? filter.limit : MAX_MAIL_HEADERS;
+        const unread = 'unread' in filter && filter.unread;
+        const condition =
+            'fromAddress' in filter
+                ? `from/emailAddress/address eq '${filter.fromAddress.replaceAll("'", "''")}'`
+                : `receivedDateTime lt ${filter.receivedBefore}${unread ? ' and isRead eq false' : ''}`;
         const result = await this.get(
             'me/mailFolders/inbox/messages',
             {
-                $top: String(MAX_MAIL_HEADERS),
-                $select: 'id,conversationId,subject,from,receivedDateTime',
+                $top: String(limit),
+                $select:
+                    'id,conversationId,subject,from,receivedDateTime' + (unread ? ',isRead' : ''),
                 $orderby: 'receivedDateTime desc',
-                $filter: `receivedDateTime ge ${receivedAfter} and from/emailAddress/address eq '${sender.replaceAll("'", "''")}'`
+                $filter: `receivedDateTime ge ${filter.receivedAfter} and ${condition}`
             },
             account.tokens.accessToken,
             signal
@@ -371,7 +379,13 @@ export class MicrosoftConnector {
         for (const item of page.value) {
             const from = address.safeParse(item.from?.emailAddress?.address?.toLowerCase());
             const receivedAt = new Date(item.receivedDateTime).toISOString();
-            if (!from.success || from.data !== sender || receivedAt < receivedAfter) {
+            if (
+                !from.success ||
+                receivedAt < filter.receivedAfter ||
+                ('fromAddress' in filter
+                    ? from.data !== filter.fromAddress
+                    : receivedAt >= filter.receivedBefore || (unread && item.isRead !== false))
+            ) {
                 complete = false;
                 continue;
             }
@@ -385,6 +399,7 @@ export class MicrosoftConnector {
                 receivedAt
             });
         }
-        return { messages: matches, complete };
+        matches.sort((a, b) => b.receivedAt.localeCompare(a.receivedAt));
+        return { messages: matches.slice(0, limit), complete: complete && matches.length <= limit };
     }
 }

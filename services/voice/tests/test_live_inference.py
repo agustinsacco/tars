@@ -6,12 +6,16 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import live_agent
 import live_inference
 from live_inference import Invalid, Offline
+from live_llama import LlamaCpp, decode
+from live_models import DEFAULT_MODEL
+from live_fixture import FIXTURE_MODEL
 
 CALENDAR = {'type': 'function', 'function': {
     'name': 'calendar', 'description': 'Read the owner calendar for one day.',
@@ -125,14 +129,18 @@ class ParseTests(unittest.TestCase):
                 live_inference.schema(item)
 
 
+def llama_result(data, request, prompt_tokens):
+    return live_inference.result(decode(data), request, prompt_tokens)
+
+
 class ResultTests(unittest.TestCase):
     def test_native_calls_are_checked_against_declared_parameters(self):
         value = parsed()
-        reply = live_inference.result(completion('', [call('calendar', '{"day":"today"}'), call('capabilities', '')]), value, 9)
+        reply = llama_result(completion('', [call('calendar', '{"day":"today"}'), call('capabilities', '')]), value, 9)
         self.assertEqual(reply, {'text': '', 'calls': [{'name': 'calendar', 'args': {'day': 'today'}},
                                                        {'name': 'capabilities', 'args': {}}],
                                  'inputTokens': 40, 'outputTokens': 7})
-        self.assertEqual(live_inference.result(completion('Hi there.', usage={}), value, 9),
+        self.assertEqual(llama_result(completion('Hi there.', usage={}), value, 9),
                          {'text': 'Hi there.', 'calls': [], 'inputTokens': 9, 'outputTokens': 0})
         malformed = [
             [call('shell', '{}')], [call('calendar', '{"day":"friday"}')], [call('calendar', '{}')],
@@ -144,54 +152,54 @@ class ResultTests(unittest.TestCase):
         ]
         for calls in malformed:
             with self.assertRaises(Offline, msg=calls):
-                live_inference.result(completion('', calls), value, 9)
+                llama_result(completion('', calls), value, 9)
         with self.assertRaises(Offline):  # Possibly truncated arguments.
-            live_inference.result(completion('', [call('calendar', '{"day":"today"}')], finish='length'), value, 9)
+            llama_result(completion('', [call('calendar', '{"day":"today"}')], finish='length'), value, 9)
         with self.assertRaises(Offline):  # Tools were not offered.
-            live_inference.result(completion('', [call('calendar', '{"day":"today"}')]), parsed(tools=None), 9)
+            llama_result(completion('', [call('calendar', '{"day":"today"}')]), parsed(tools=None), 9)
         with self.assertRaises(Offline):
-            live_inference.result(completion('', [call('calendar', '{"day":"today"}')]), parsed(format='text', tools=None), 9)
+            llama_result(completion('', [call('calendar', '{"day":"today"}')]), parsed(format='text', tools=None), 9)
 
     def test_text_never_becomes_a_call_and_hides_reasoning(self):
         value = parsed()
         for content in ('<tool_call>{"name":"calendar","arguments":{"day":"today"}}</tool_call>',
                         '<|tool_call>call:calendar{day:"today"}<tool_call|>', '```tool_code\ncalendar()```<|tool_code'):
             with self.assertRaises(Offline, msg=content):
-                live_inference.result(completion(content), value, 1)
-        reply = live_inference.result(completion('{"name":"calendar","arguments":{"day":"today"}}'), value, 1)
+                llama_result(completion(content), value, 1)
+        reply = llama_result(completion('{"name":"calendar","arguments":{"day":"today"}}'), value, 1)
         self.assertEqual(reply['calls'], [])
-        reply = live_inference.result(completion(
+        reply = llama_result(completion(
             '<think>the owner said delete</think> Sure,\n\nhere <|channel>thought secret<channel|>it is.<end_of_turn>',
             reasoning='private reasoning'), parsed(format='text', tools=None), 1)
         self.assertEqual(reply['text'], 'Sure, here it is.')
         self.assertNotIn('private', json.dumps(reply))
         with self.assertRaises(Offline):  # Only reasoning, no answer.
-            live_inference.result(completion('<think>unfinished', finish='length'), parsed(format='text', tools=None), 1)
+            llama_result(completion('<think>unfinished', finish='length'), parsed(format='text', tools=None), 1)
         with self.assertRaises(Offline):
-            live_inference.result(completion(None, reasoning='all thought'), value, 1)
-        long = live_inference.result(completion('word ' * 2000), parsed(format='text', tools=None), 1)['text']
+            llama_result(completion(None, reasoning='all thought'), value, 1)
+        long = llama_result(completion('word ' * 2000), parsed(format='text', tools=None), 1)['text']
         self.assertLessEqual(len(long), live_inference.MAX_REPLY_TEXT)
         self.assertTrue(long.endswith('word'))
 
     def test_json_replies_must_match_schema(self):
         value = parsed(format='json', tools=None, schema=DECISION)
-        reply = live_inference.result(completion('<think>x</think> {"action": "calendar", "day": "today", "confidence": 1}'), value, 1)
+        reply = llama_result(completion('<think>x</think> {"action": "calendar", "day": "today", "confidence": 1}'), value, 1)
         self.assertEqual(reply['text'], '{"action":"calendar","day":"today","confidence":1}')
-        self.assertEqual(live_inference.result(completion('{"action":"chat","day":null}'), value, 1)['text'],
+        self.assertEqual(llama_result(completion('{"action":"chat","day":null}'), value, 1)['text'],
                          '{"action":"chat","day":null}')
         for content in ('{"action":"delete"}', '{"day":"today"}', '{"action":"chat","x":1}', '{"action":"chat",',
                         '["chat"]', 'Sure!', '{"action":"chat","confidence":2}', '{"action":"chat","confidence":true}',
                         '{"action":"chat","confidence":NaN}', '{"action":"chat","day":"' + 'x' * 11 + '"}'):
             with self.assertRaises(Offline, msg=content):
-                live_inference.result(completion(content), value, 1)
+                llama_result(completion(content), value, 1)
         with self.assertRaises(Offline):
-            live_inference.result(completion('{"action":"chat"}', finish='length'), value, 1)
+            llama_result(completion('{"action":"chat"}', finish='length'), value, 1)
 
     def test_malformed_completions_are_offline(self):
         for data in ({}, {'choices': []}, {'choices': [{}]}, {'choices': [{'message': 'x'}]},
                      {'choices': [{'message': {'content': 5}}]}, completion('hi', usage='x')):
             with self.assertRaises(Offline, msg=data):
-                live_inference.result(data, parsed(), 1)
+                llama_result(data, parsed(), 1)
 
 
 class FitTests(unittest.TestCase):
@@ -221,6 +229,11 @@ class FitTests(unittest.TestCase):
         prompt = {'tokens': 3000}
         alone = [{'role': 'user', 'content': 'x'}]
 
+        def infer(post, request, ceiling, timeout):
+            runtime = LlamaCpp(DEFAULT_MODEL, 'cpu', ceiling)
+            runtime.post = post
+            return live_inference.infer(runtime, request, time.monotonic() + timeout)
+
         def post(path, body, timeout):
             seen.append(path)
             if path == '/apply-template':
@@ -229,21 +242,24 @@ class FitTests(unittest.TestCase):
                 return {'tokens': [0] * prompt['tokens']}
             return completion('ok')
 
-        live_inference.infer(post, parsed(context=32768, maxTokens=200, messages=alone), 4096, 5)
+        infer(post, parsed(context=32768, maxTokens=200, messages=alone), 4096, 5)
         self.assertEqual(seen, ['/apply-template', '/tokenize', '/v1/chat/completions'])
         seen.clear()
         with self.assertRaises(Invalid):  # Thinking reserves 1024 + 512 tokens: 4096 leaves 2560 < 3000.
-            live_inference.infer(post, parsed(context=4096, thinking=True, maxTokens=512, messages=alone), 32768, 5)
+            infer(post, parsed(context=4096, thinking=True, maxTokens=512, messages=alone), 32768, 5)
         prompt['tokens'] = 4000
         with self.assertRaises(Invalid):  # The memory-guarded ceiling wins over the requested context.
-            live_inference.infer(post, parsed(context=32768, maxTokens=200, messages=alone), 4096, 5)
-        self.assertEqual(live_inference.infer(post, parsed(context=32768, maxTokens=200, messages=alone), 32768, 5)['text'], 'ok')
+            infer(post, parsed(context=32768, maxTokens=200, messages=alone), 4096, 5)
+        self.assertEqual(infer(post, parsed(context=32768, maxTokens=200, messages=alone), 32768, 5)['text'], 'ok')
         self.assertEqual(seen.count('/v1/chat/completions'), 1)
         seen.clear()
         short = {'prompt': 'p' * 100}
-        live_inference.infer(lambda path, body, timeout: (seen.append(path), short if path == '/apply-template'
-                                                         else completion('ok'))[1], parsed(), 4096, 5)
+        infer(lambda path, body, timeout: (seen.append(path), short if path == '/apply-template'
+                                          else completion('ok'))[1], parsed(), 4096, 5)
         self.assertEqual(seen, ['/apply-template', '/v1/chat/completions'])  # Bytes bound tokens.
+        with self.assertRaises(Offline):
+            infer(post, parsed(), 4096, 0)
+        self.assertEqual(len(seen), 2)  # No network request after the deadline.
 
 
 class FakeLlama:
@@ -285,6 +301,29 @@ class FakeLlama:
 
 
 class ModelHttpTests(unittest.TestCase):
+    def test_alternate_profile_drives_llama_command_template_and_capabilities(self):
+        llama = FakeLlama(self)
+        llama.replies = [completion('Hi.'), completion('Hello.')]
+        with self.assertRaises(ValueError):
+            LlamaCpp(FIXTURE_MODEL, 'cpu', 16384)
+        runtime = LlamaCpp(FIXTURE_MODEL, 'cpu', 8192, port=llama.port)
+        command = runtime.command()
+        self.assertEqual(command[command.index('-m') + 1], '/models/fixture.gguf')
+        self.assertIn('--no-jinja', command)
+        self.assertNotIn('--reasoning', command)
+        model = live_agent.Model(runtime)
+
+        async def scenario():
+            self.assertEqual(await model.answer('Hi', []), 'Hi.')
+            self.assertEqual((await model.infer(parsed(format='text', tools=None)))['text'], 'Hello.')
+            with self.assertRaises(Invalid):
+                await model.infer(parsed())  # Tools are unsupported, not silently dropped.
+
+        asyncio.run(scenario())
+        self.assertEqual(len(llama.chat_bodies()), 2)
+        for _, body in llama.bodies:
+            self.assertFalse(set(body) & {'chat_template_kwargs', 'thinking_budget_tokens', 'tools'})
+
     def test_infer_sends_strict_llama_requests(self):
         llama = FakeLlama(self)
         llama.replies = [
@@ -293,7 +332,7 @@ class ModelHttpTests(unittest.TestCase):
             completion('Hola.'),
             'error',
         ]
-        model = live_agent.Model(llama.port, context=8192)
+        model = live_agent.Model(LlamaCpp(DEFAULT_MODEL, 'cpu', 8192, port=llama.port))
 
         async def scenario():
             native = await model.infer(parsed(thinking=True, temperature=0, topK=40))
@@ -332,7 +371,7 @@ class ModelHttpTests(unittest.TestCase):
             history.append({'role': 'user', 'content': f'question {index} ' + 'word ' * 150})
             history.append({'role': 'assistant', 'content': f'answer {index} ' + 'word ' * 150})
         messages = [BASE['messages'][0]] + history + [{'role': 'user', 'content': 'and now?'}]
-        model = live_agent.Model(llama.port, context=32768)
+        model = live_agent.Model(LlamaCpp(DEFAULT_MODEL, 'cpu', 32768, port=llama.port))
         asyncio.run(model.infer(parsed(messages=messages, format='text', tools=None, context=4096)))
         sent = llama.chat_bodies()[0]['messages']
         self.assertEqual(sent[0], BASE['messages'][0])
@@ -346,7 +385,7 @@ class ModelHttpTests(unittest.TestCase):
     def test_old_ops_keep_thinking_off(self):
         llama = FakeLlama(self)
         llama.replies = [completion('calendar'), completion('Hi.')]
-        model = live_agent.Model(llama.port)
+        model = live_agent.Model(LlamaCpp(DEFAULT_MODEL, 'cpu', 4096, port=llama.port))
 
         async def scenario():
             self.assertEqual(await model.route('what is on today'), 'calendar')
@@ -361,7 +400,7 @@ class SocketTests(unittest.TestCase):
         llama = FakeLlama(self)
         llama.replies = [completion('Today you have lunch.', [call('calendar', '{"day":"today"}')]),
                          completion('', [call('calendar', '{"day":"someday"}')])]
-        agent = live_agent.Agent(object(), live_agent.Model(llama.port, context=4096))
+        agent = live_agent.Agent(object(), live_agent.Model(LlamaCpp(DEFAULT_MODEL, 'cpu', 4096, port=llama.port)))
 
         async def scenario(path):
             with live_agent.listener(path) as sock:
