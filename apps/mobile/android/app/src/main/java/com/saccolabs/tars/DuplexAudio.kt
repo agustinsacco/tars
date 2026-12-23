@@ -31,6 +31,7 @@ internal class DuplexAudio(
     @Volatile private var running = false
     private var record: AudioRecord? = null
     private var track: AudioTrack? = null
+    private var draining = false
     private var previousMode = AudioManager.MODE_NORMAL
     private var previousSpeaker = false
     var echoCancelled = false
@@ -104,8 +105,29 @@ internal class DuplexAudio(
 
     fun play(pcm: ByteArray): Boolean = running && playback.offer(pcm)
 
+    // The worker may have dequeued audio that AudioTrack has not yet played. Poll the head
+    // on the owning thread without blocking capture, and never acknowledge a flushed epoch.
+    fun drain(done: (Boolean) -> Unit) {
+        val speaker = track ?: return
+        if (!running || draining) return
+        draining = true
+        val target = playback.target()
+        val deadline = android.os.SystemClock.elapsedRealtime() + 1500
+        fun checkHead() {
+            if (!running || !playback.current(target.epoch)) return
+            val head = runCatching { speaker.playbackHeadPosition }.getOrNull()
+            val complete = head != null && target.reached(head)
+            if (complete || head == null || target.dropped || android.os.SystemClock.elapsedRealtime() >= deadline) {
+                draining = false
+                done(complete)
+            } else main.postDelayed({ checkHead() }, 20)
+        }
+        checkHead()
+    }
+
     fun flush() {
         if (!running) return
+        draining = false
         playback.flush()
         track?.let {
             runCatching {
@@ -156,15 +178,18 @@ internal class DuplexAudio(
             while (running) {
                 val (epoch, chunk) = playback.take(100) ?: continue
                 var offset = 0
-                // Small writes bound how much stale speech can follow a flush.
-                while (running && offset < chunk.size && playback.current(epoch)) {
-                    val count = speaker.write(chunk, offset, minOf(DUPLEX_FRAME_BYTES, chunk.size - offset))
-                    // A concurrent flush pauses AudioTrack and can interrupt a blocking write.
-                    if (!playback.current(epoch)) break
-                    if (count <= 0) {
+                while (running && offset < chunk.size) {
+                    // A write after pause/flush would replay stale samples and advance the next
+                    // turn's head. Fence the write itself, not just the checks on either side.
+                    val count = playback.writeIfCurrent(epoch) {
+                        speaker.write(chunk, offset, minOf(DUPLEX_FRAME_BYTES, chunk.size - offset),
+                            AudioTrack.WRITE_NON_BLOCKING)
+                    } ?: break
+                    if (count < 0) {
                         if (running) failed()
                         return
                     }
+                    if (count == 0) Thread.sleep(5)
                     offset += count
                 }
             }

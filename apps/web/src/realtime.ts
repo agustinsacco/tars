@@ -37,7 +37,31 @@ export const idleAudio: LiveAudio = {
     late: 0
 };
 
+export const playbackEvents = [
+    'playback_pending',
+    'playback_prepare',
+    'playback_wait',
+    'playback_fallback',
+    'playback_web',
+    'playback_native',
+    'playback_drained',
+    'playback_estimated',
+    'playback_failed',
+    'playback_cancel_speech',
+    'playback_cancel_superseded',
+    'playback_cancel_skipped',
+    'playback_cancel_muted',
+    'playback_cancel_interrupt',
+    'playback_cancel_overlap',
+    'playback_cancel_session',
+    'playback_cancel_work',
+    'playback_cancel_empty'
+] as const;
+type PlaybackEvent = (typeof playbackEvents)[number];
+type PlaybackCancel = Extract<PlaybackEvent, `playback_cancel_${string}`>;
+
 type Diagnostic =
+    | { event: PlaybackEvent | 'playback_end'; turnId: string; ms?: number }
     | {
           event: 'capture' | 'speech' | 'roundtrip' | 'jitter' | 'stream_ready';
           ms: number;
@@ -51,7 +75,6 @@ type Diagnostic =
               | 'audio_recovered'
               | 'capture_gap'
               | 'ack_gap'
-              | 'playback_end'
               | 'mic_ready'
               | 'overlap'
               | 'speech_to_ready'
@@ -79,7 +102,10 @@ const interrupted = 'Audio interrupted. Start a new session to reconnect.';
 
 /** One user-authorized session. No session state or audio is written to storage. */
 export class RealtimeAudio {
-    private readId?: string;
+    private playback?: { id: string; answer?: string };
+    private checkSpeechAfter?: number;
+    private resumePlayback?: () => void;
+    private aboveThreshold = false;
     private state: LiveAudio = { ...idleAudio, phase: 'opening' };
     private readonly abort = new AbortController();
     private pcm = new RealtimePcm();
@@ -121,40 +147,58 @@ export class RealtimeAudio {
 
     // Only the latest uninterrupted utterance can speak, once, on its original session.
     deliver(id: string, answer: string) {
-        if (id !== this.readId) return;
-        this.readId = undefined;
-        if (answer && this.active() && !this.state.muted) void this.readAnswer(answer);
+        if (id !== this.playback?.id || this.playback.answer || !this.active()) return;
+        if (!answer.trim()) return this.stopReading('playback_cancel_empty');
+        this.playback.answer = answer;
+        this.preparePlayback();
     }
 
     cancel(id: string) {
-        if (this.readId === id) this.readId = undefined;
+        if (this.playback?.id === id) this.stopReading('playback_cancel_work');
     }
 
-    stopReading() {
-        this.readId = undefined;
+    stopReading(reason: PlaybackCancel = 'playback_cancel_interrupt') {
+        if (this.playback) this.report({ event: reason, turnId: this.playback.id });
+        this.playback = undefined;
         this.reading?.abort();
+        this.clearSpeechCheck();
     }
 
-    private async readAnswer(answer: string) {
-        if (this.reading || !this.audio || this.state.phase !== 'live') return;
+    private clearSpeechCheck() {
+        this.checkSpeechAfter = undefined;
+        this.resumePlayback?.();
+        this.resumePlayback = undefined;
+    }
+
+    // A superseded synthesis may still be unwinding. Never drop the new answer or run two readers.
+    private preparePlayback() {
+        if (this.reading || !this.playback?.answer || !this.active()) return;
+        void this.readAnswer(this.playback.id, this.playback.answer);
+    }
+
+    private async readAnswer(turnId: string, answer: string) {
+        if (!this.audio || this.state.phase !== 'live') return;
+        this.report({ event: 'playback_prepare', turnId });
         const control = (this.reading = new AbortController());
         const signal = AbortSignal.any([control.signal, this.abort.signal]);
         const audio = this.audio;
         const speed = parseFloat(this.prefs.speed);
         this.update({ reading: true, readError: false });
         const start = performance.now();
-        const speaker = this.bridge
-            ? new NativeSpeaker(this.bridge, speed, signal, (level) => {
-                  this.outputLevel = level;
-              })
-            : undefined;
+        let speaker: NativeSpeaker | undefined;
         let audible = 0;
         const speechEnd = this.speechEnd;
         let played = false,
             stream = true;
-        const ready = () => {
+        const ready = async () => {
             signal.throwIfAborted();
             if (played) return;
+            if (this.checkSpeechAfter !== undefined) {
+                this.report({ event: 'playback_wait', turnId });
+                await new Promise<void>((resolve) => (this.resumePlayback = resolve));
+            }
+            this.active();
+            signal.throwIfAborted();
             played = true;
             audible = performance.now();
             this.reply = answer;
@@ -168,9 +212,15 @@ export class RealtimeAudio {
             if (speechEnd)
                 this.report({ event: 'speech_to_ready', ms: Math.round(audible - speechEnd) });
             this.update({ playing: true });
+            this.report({ event: speaker ? 'playback_native' : 'playback_web', turnId });
             this.report({ event: 'speech', ms: Math.round(performance.now() - start) });
         };
         try {
+            speaker = this.bridge
+                ? new NativeSpeaker(this.bridge, speed, signal, (level) => {
+                      this.outputLevel = level;
+                  })
+                : undefined;
             const meter = audio.createAnalyser();
             if (!speaker) this.meter = meter;
             meter.fftSize = this.output.length;
@@ -192,6 +242,7 @@ export class RealtimeAudio {
                             (error instanceof ApiError && error.status === 401)
                         )
                             throw error;
+                        this.report({ event: 'playback_fallback', turnId });
                         stream = false;
                     }
                 }
@@ -202,9 +253,9 @@ export class RealtimeAudio {
                     signal
                 );
                 const buffer = await audio.decodeAudioData(bytes);
+                await ready();
                 signal.throwIfAborted();
                 if (speaker) {
-                    ready();
                     await speaker.push(buffer);
                     continue;
                 }
@@ -219,7 +270,6 @@ export class RealtimeAudio {
                     await new Promise<void>((resolve) => {
                         source.onended = () => resolve();
                         source.start();
-                        ready();
                     });
                 } finally {
                     signal.removeEventListener('abort', cancel);
@@ -227,10 +277,16 @@ export class RealtimeAudio {
                     meter.disconnect();
                 }
             }
-            await speaker?.drain();
+            const drained = speaker ? await speaker.drain() : true;
+            signal.throwIfAborted();
+            this.report({ event: drained ? 'playback_drained' : 'playback_estimated', turnId });
         } catch {
-            if (!signal.aborted) this.update({ readError: true });
+            if (!signal.aborted) {
+                this.report({ event: 'playback_failed', turnId });
+                this.update({ readError: true });
+            }
         } finally {
+            if (this.playback?.id === turnId) this.playback = undefined;
             speaker?.close(!!this.state.readError);
             this.meter?.disconnect();
             this.meter = undefined;
@@ -238,10 +294,15 @@ export class RealtimeAudio {
             if (!this.active()) return;
             if (played) {
                 this.playbackEnd = performance.now();
-                this.report({ event: 'playback_end', ms: Math.round(this.playbackEnd - audible) });
+                this.report({
+                    event: 'playback_end',
+                    turnId,
+                    ms: Math.round(this.playbackEnd - audible)
+                });
                 this.gate.tail(this.bridge ? 0 : (audio.outputLatency || 0) * 1000);
             }
             this.update({ reading: false, playing: false, tail: this.gate.guarded });
+            this.preparePlayback();
         }
     }
 
@@ -282,7 +343,7 @@ export class RealtimeAudio {
 
     toggleMute() {
         if (!this.active()) return;
-        this.stopReading();
+        this.stopReading('playback_cancel_muted');
         this.update({ muted: !this.state.muted });
     }
 
@@ -292,7 +353,7 @@ export class RealtimeAudio {
 
     stop(error?: string) {
         if (this.abort.signal.aborted) return;
-        this.readId = undefined;
+        this.stopReading('playback_cancel_session');
         this.abort.abort();
         this.window.clear();
         this.gate.reset();
@@ -435,7 +496,8 @@ export class RealtimeAudio {
         this.pcm = new RealtimePcm();
         this.discardReplies = this.window.depth;
         this.quietAfter = undefined;
-        this.onset = 0;
+        this.aboveThreshold = false;
+        this.clearSpeechCheck();
         // Reset even if playback or mute is shorter than one complete frame.
         this.enqueue(silence, true);
     }
@@ -499,7 +561,7 @@ export class RealtimeAudio {
             if (step.prefix) {
                 if (this.reading && !this.reading.signal.aborted) {
                     this.report({ event: 'interruption', count: 1 });
-                    this.stopReading();
+                    this.stopReading('playback_cancel_overlap');
                 }
                 this.report({
                     event: 'overlap',
@@ -520,8 +582,18 @@ export class RealtimeAudio {
             }
             if (level >= this.gate.threshold) {
                 this.lastVoice = now;
-                if (!this.state.playing && !this.gate.overlap) this.stopReadingOnSpeech(elapsed);
-            } else this.onset = 0;
+                // Energy alone also catches taps and background noise. Keep capturing through
+                // the partial frame and two full recognizer onset frames before starting audio.
+                // Freeze that fence once waiting so repeated local spikes cannot starve the reply.
+                if (
+                    this.playback &&
+                    !this.state.playing &&
+                    !this.aboveThreshold &&
+                    !this.resumePlayback
+                )
+                    this.checkSpeechAfter = this.window.nextSequence + 2;
+                this.aboveThreshold = true;
+            } else this.aboveThreshold = false;
             // Wait for an idle recognition result captured *after* the quiet interval,
             // even on a phone that always has several replies in flight.
             if (step.quiet) this.quietAfter ??= this.window.nextSequence;
@@ -533,11 +605,6 @@ export class RealtimeAudio {
         }
     }
 
-    private onset = 0;
-    private stopReadingOnSpeech(ms: number) {
-        this.onset += ms;
-        if (this.onset >= 80) this.stopReading();
-    }
     private transmit = (seq: number, pcm: string, muted: boolean) => {
         if (muted) this.mutedFrames.add(seq);
         this.link!.send({ seq, pcm: muted ? silence : pcm, muted });
@@ -609,7 +676,7 @@ export class RealtimeAudio {
             const partial = frame.partial?.trim();
             update.speaking = frame.speaking;
             if (frame.skipped) {
-                this.stopReading();
+                this.stopReading('playback_cancel_skipped');
                 update.transcript = undefined;
                 update.note = 'Speech skipped. Try a shorter phrase.';
             } else if (final) {
@@ -620,21 +687,32 @@ export class RealtimeAudio {
                     this.report({ event: 'echo_skipped', count: 1 });
                     update.speaking = false;
                 } else if (final !== this.lastFinal) {
-                    this.stopReading();
+                    this.stopReading('playback_cancel_superseded');
                     this.lastFinal = final;
                     update.speaking = false;
                     update.readError = false;
                     const id = crypto.randomUUID();
-                    if (!this.state.muted) this.readId = id;
+                    if (!this.state.muted) {
+                        this.playback = { id };
+                        // A correction can already be in flight when the previous final arrives.
+                        if (this.aboveThreshold)
+                            this.checkSpeechAfter = this.window.nextSequence + 2;
+                    }
+                    this.report({
+                        event: this.state.muted ? 'playback_cancel_muted' : 'playback_pending',
+                        turnId: id
+                    });
                     this.speechEnd = this.lastVoice;
                     this.lastVoice = 0;
                     this.submit(this, id, final, overlap);
                 }
             } else if (frame.speaking || partial) {
-                this.stopReading();
+                this.stopReading('playback_cancel_speech');
                 this.lastFinal = undefined;
                 update.note = undefined;
                 if (partial) update.transcript = partial;
+            } else if (this.checkSpeechAfter !== undefined && frame.seq >= this.checkSpeechAfter) {
+                this.clearSpeechCheck();
             } else if (
                 this.quietAfter !== undefined &&
                 frame.seq >= this.quietAfter &&

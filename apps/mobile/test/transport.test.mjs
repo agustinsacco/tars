@@ -1,4 +1,4 @@
-/* global URL, EventTarget, Request, Response, DOMException, btoa, atob, setImmediate, Buffer, AbortController, Event, CustomEvent */
+/* global URL, EventTarget, Request, Response, DOMException, btoa, atob, setImmediate, Buffer, AbortController, Event, CustomEvent, setTimeout, clearTimeout */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -13,6 +13,7 @@ const origin = 'https://stark.example';
 function page(capture = null) {
     const window = new EventTarget();
     window.top = window;
+    Object.assign(window, { setTimeout, clearTimeout });
     const messages = [];
     const bridge = { postMessage: (text) => messages.push(JSON.parse(text)) };
     window.ReactNativeWebView = bridge;
@@ -202,6 +203,7 @@ test('exposes one frozen duplex bridge whose socket events follow the native soc
     const { window, events, native, commands, duplex } = duplexPage();
     assert.deepEqual(Object.keys(duplex).sort(), [
         'close',
+        'drain',
         'flush',
         'open',
         'play',
@@ -296,6 +298,52 @@ test('native audio starts only on request and fences frames after stopAudio', ()
         { type: 'pcm', text: frame },
         { type: 'audioError', text: 'permission' }
     ]);
+});
+
+test('drain accepts only the current capture and token, never a stale success', async () => {
+    const { duplex, native, commands, events } = duplexPage();
+    await assert.rejects(duplex.drain(), { name: 'InvalidStateError' });
+    duplex.startAudio();
+    native({ duplex: 'audioReady', capture: 1 });
+    const first = duplex.drain();
+    assert.deepEqual(commands().at(-1), { type: 'duplex', op: 'drain', capture: 1, token: 1 });
+    duplex.flush();
+    await assert.rejects(first, { name: 'AbortError' });
+    let complete = false;
+    const next = duplex.drain().then(() => (complete = true));
+    await assert.rejects(duplex.drain(), { name: 'InvalidStateError' });
+    native({ duplex: 'drained', capture: 1, token: 1 });
+    native({ duplex: 'drained', capture: 2, token: 2 });
+    await tick();
+    assert.equal(complete, false);
+    native({ duplex: 'drained', capture: 1, token: 2 });
+    await next;
+    assert.equal(complete, true);
+    assert.deepEqual(events, [{ type: 'audioReady' }]);
+    const dropped = duplex.drain();
+    native({ duplex: 'drainFailed', capture: 1, token: 3 });
+    await assert.rejects(dropped, { name: 'AbortError' });
+});
+
+test('drain is bounded and cannot outlive stop, interruption or capture failure', async () => {
+    for (const reason of ['timeout', 'stop', 'interrupt', 'failure']) {
+        const { window, duplex, native, commands } = duplexPage();
+        let expire;
+        window.setTimeout = (fn, ms) => {
+            assert.equal(ms, 2500);
+            expire = fn;
+        };
+        duplex.startAudio();
+        native({ duplex: 'audioReady', capture: 1 });
+        const pending = duplex.drain();
+        if (reason === 'timeout') expire();
+        if (reason === 'stop') duplex.stopAudio();
+        if (reason === 'interrupt') window.dispatchEvent(new Event('tars:interrupt'));
+        if (reason === 'failure') native({ duplex: 'audioError', capture: 1 });
+        native({ duplex: 'drained', capture: 1, token: 1 });
+        await assert.rejects(pending, { name: 'AbortError' });
+        assert.equal(commands().filter((m) => m.op === 'startAudio').length, 1);
+    }
 });
 
 test('an interrupt closes the socket and microphone once and never restarts capture', () => {

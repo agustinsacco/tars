@@ -39,6 +39,11 @@ internal fun decodePlayback(pcm: String): ByteArray? {
     return bytes.takeIf { it.isNotEmpty() && it.size % 2 == 0 && it.size <= MAX_PLAY_BYTES }
 }
 
+/** AudioTrack counts mono frames, not bytes. Its unsigned head resets on flush, not between turns. */
+internal data class PlaybackTarget(val epoch: Int, val frames: Long, val dropped: Boolean) {
+    fun reached(head: Int) = !dropped && frames > 0 && (head.toLong() and 0xffffffffL) >= frames
+}
+
 /** Bounded playback backlog. flush() discards queued speech and fences a chunk being written. */
 internal class PlaybackQueue(private val limit: Int = MAX_QUEUED_PLAY_BYTES) {
     private val lock = ReentrantLock()
@@ -46,10 +51,18 @@ internal class PlaybackQueue(private val limit: Int = MAX_QUEUED_PLAY_BYTES) {
     private val chunks = ArrayDeque<ByteArray>()
     private var queued = 0
     private var epoch = 0
+    private var submitted = 0L
+    private var dropped = false
+
+    fun target() = lock.withLock { PlaybackTarget(epoch, submitted, dropped) }
 
     fun offer(chunk: ByteArray): Boolean {
         lock.withLock {
-            if (queued + chunk.size > limit) return false
+            if (queued + chunk.size > limit) {
+                dropped = true
+                return false
+            }
+            submitted += chunk.size / 2
             chunks.addLast(chunk)
             queued += chunk.size
             ready.signalAll()
@@ -69,10 +82,17 @@ internal class PlaybackQueue(private val limit: Int = MAX_QUEUED_PLAY_BYTES) {
 
     fun current(epoch: Int): Boolean = lock.withLock { epoch == this.epoch }
 
+    // Only nonblocking writes may run under this lock: flush must never wait for playback.
+    fun writeIfCurrent(epoch: Int, write: () -> Int): Int? = lock.withLock {
+        if (epoch == this.epoch) write() else null
+    }
+
     fun flush() {
         lock.withLock {
             chunks.clear()
             queued = 0
+            submitted = 0L
+            dropped = false
             epoch++
             ready.signalAll()
         }

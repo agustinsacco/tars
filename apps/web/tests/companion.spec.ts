@@ -267,6 +267,8 @@ test('Activity shows timing, cache reuse and verified tool counts for the last p
             json: {
                 events: [
                     { id, at: Date.now(), event: 'done', source: 'gateway', ms: 660 },
+                    { id, at: Date.now(), event: 'playback_native', source: 'device' },
+                    { id, at: Date.now(), event: 'playback_cancel_overlap', source: 'device' },
                     {
                         id,
                         at: Date.now(),
@@ -285,6 +287,13 @@ test('Activity shows timing, cache reuse and verified tool counts for the last p
     });
     await page.getByRole('button', { name: /Diagnostics Core and Companion/ }).click();
     await expect(page.getByText(/9910 cached/)).toBeVisible();
+    await page.getByRole('button', { name: 'Create timing report' }).click();
+    const report = await page.getByLabel('Timing report').inputValue();
+    expect(JSON.parse(report).summary).toMatchObject({
+        playback_native: { events: 1 },
+        playback_cancel_overlap: { events: 1 }
+    });
+    expect(report).not.toContain(id);
     await page.getByRole('searchbox').fill('usage');
     await page.getByRole('button', { name: 'Trace ' + id }).click();
     await page.getByRole('button', { name: 'Rate 4 of 5' }).click();

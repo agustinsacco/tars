@@ -1,17 +1,17 @@
 import { readFileSync } from 'node:fs';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+import type { NativeDuplex } from '../src/duplex';
+import { NativeSpeaker } from '../src/nativeSpeaker';
 
 // Use the shipped application and document-start transport, not a hand-written
 // __tarsDuplex shim. Substitute only the pinned native endpoint and microphone.
-test('Android transport clocks 385 ms round trips, reads matched replies and fences late native events', async ({
-    page
-}) => {
+async function openAndroid(page: Page, short = false) {
     await page.addInitScript({
         content:
             `window.ReactNativeWebView = {postMessage: raw => window.nativePost(raw)};\n` +
             readFileSync('../mobile/android/app/src/main/assets/transport.js', 'utf8')
     });
-    await page.addInitScript(() => {
+    await page.addInitScript((short) => {
         let socket = 0,
             capture = 0,
             timer = 0,
@@ -25,6 +25,8 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
             muted: 0,
             played: 0,
             flushes: 0,
+            drainToken: 0,
+            diagnostics: [] as { event: string; turnId?: string }[],
             peak: 0,
             queued: 0,
             stop: 0,
@@ -117,6 +119,7 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
                     stats.release++;
                     return {};
                 case '/v2/diagnostics':
+                    stats.diagnostics.push(body);
                     return {};
                 case '/v2/turns':
                     stats.turns.push(body);
@@ -126,7 +129,11 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
                     return { id: turn, state: 'done', text: 'No meetings.' };
                 case '/v2/studio/stream':
                     stats.speech.push(body.text);
-                    return { id: 'answer', pcm: btoa('\x01\x01'.repeat(96000)), done: true };
+                    return {
+                        id: 'answer',
+                        pcm: btoa('\x01\x01'.repeat(short ? 3200 : 96000)),
+                        done: true
+                    };
                 default:
                     stats.errors.push('unexpected fetch');
                     return {};
@@ -145,16 +152,26 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
             } else if (m.type === 'duplex') {
                 if (m.op === 'startAudio') capture = m.capture;
                 if (m.op === 'open') socket = m.socket;
-                if (m.op in commands) (commands as any)[m.op](m.op === 'play' ? m.pcm : m.text);
+                if (m.op === 'drain') stats.drainToken = m.token;
+                else if (m.op in commands)
+                    (commands as any)[m.op](m.op === 'play' ? m.pcm : m.text);
                 else stats.errors.push('unexpected duplex command');
             }
         }
-        Object.assign(window, { stats, nativePost, emit });
-    });
+        const finish = (duplex: string) => respond({ duplex, capture, token: stats.drainToken });
+        Object.assign(window, { stats, nativePost, emit, finish });
+    }, short);
     await page.goto('/');
     const snapshot = () => page.evaluate(() => (window as any).stats);
     await page.getByRole('button', { name: 'Start live audio' }).click();
     await expect(page.getByText('No meetings.')).toBeVisible();
+    return snapshot;
+}
+
+test('Android transport clocks 385 ms round trips, reads matched replies and fences late native events', async ({
+    page
+}) => {
+    const snapshot = await openAndroid(page);
     await expect.poll(async () => (await snapshot()).muted).toBeGreaterThan(2);
     const running = await snapshot();
     expect(running.peak).toBeGreaterThanOrEqual(3);
@@ -193,4 +210,63 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
         errors: [],
         turns: running.turns
     });
+});
+
+for (const outcome of ['drained', 'drainFailed']) {
+    test(`Android keeps capture suppressed until native ${outcome}, without replay`, async ({
+        page
+    }) => {
+        const snapshot = await openAndroid(page, true);
+        await expect.poll(async () => (await snapshot()).drainToken).toBe(1);
+        const before = await snapshot();
+        await expect
+            .poll(async () => (await snapshot()).muted, { intervals: [50] })
+            .toBeGreaterThan(before.muted + 1);
+        await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
+        const events = async () =>
+            (await snapshot()).diagnostics
+                .filter((d: any) => d.turnId === before.turns[0].id)
+                .map((d: any) => d.event);
+        expect(await events()).toContain('playback_native');
+        expect(await events()).not.toContain('playback_end');
+        await page.evaluate((event) => (window as any).finish(event), outcome);
+        await expect.poll(events).toContain('playback_end');
+        const complete = outcome === 'drained';
+        expect(await events()).toContain(complete ? 'playback_drained' : 'playback_failed');
+        expect(await events()).not.toContain(complete ? 'playback_failed' : 'playback_drained');
+        expect(await snapshot()).toMatchObject({
+            flushes: complete ? 0 : 1,
+            played: before.played,
+            speech: ['No meetings.'],
+            errors: []
+        });
+        expect(JSON.stringify((await snapshot()).diagnostics)).not.toMatch(
+            /meetings|calendar|pcm|transcript/
+        );
+        await page.getByRole('button', { name: 'Stop audio' }).click();
+    });
+}
+
+test('older APKs without drain use an estimate and still flush on interruption', async () => {
+    const control = new AbortController();
+    let flushes = 0;
+    const packets: string[] = [];
+    const bridge = {
+        play: (pcm: string) => packets.push(pcm),
+        flush: () => flushes++
+    } as unknown as NativeDuplex;
+    const speaker = new NativeSpeaker(bridge, 1, control.signal, () => {});
+    const buffer = {
+        sampleRate: 24000,
+        getChannelData: () => new Float32Array(480)
+    } as AudioBuffer;
+    await speaker.push(buffer);
+    expect(await speaker.drain()).toBe(false);
+    await speaker.push(buffer);
+    control.abort();
+    await expect(speaker.drain()).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(speaker.push(buffer)).rejects.toMatchObject({ name: 'AbortError' });
+    speaker.close(true);
+    expect(flushes).toBe(1);
+    expect(packets).toHaveLength(2);
 });

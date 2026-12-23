@@ -336,6 +336,7 @@ class CompanionActivity : Activity() {
             "close" -> duplex.close(socket)
             "startAudio" -> startDuplexAudio(capture)
             "play" -> (message.opt("pcm") as? String)?.let { duplex.play(capture, it) }
+            "drain" -> duplex.drain(capture, message.optLong("token"))
             "flush" -> duplex.flush(capture)
             "stopAudio" -> {
                 if (duplexMic == capture) duplexMic = null

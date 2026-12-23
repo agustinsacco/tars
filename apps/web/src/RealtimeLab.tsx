@@ -320,14 +320,10 @@ export function RealtimeTalk({
     const live = audio.phase === 'live';
     const [rating, setRating] = useState<number>();
     useEffect(() => {
-        if (
-            live &&
-            online &&
-            result?.state === 'done' &&
-            !latest.request.cancel &&
-            latest.request.id === result.id
-        )
+        if (!live || !online || !result || latest.request.id !== result.id) return;
+        if (result.state === 'done' && !latest.request.cancel)
             session.current?.deliver(result.id, result.text);
+        else if (terminal(result)) session.current?.cancel(result.id);
     }, [live, online, result, session, latest?.request]);
     const heading = !live
         ? 'Connecting…'

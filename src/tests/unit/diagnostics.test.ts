@@ -46,6 +46,48 @@ describe('Companion diagnostics', () => {
             log.close();
         }
     });
+    it('links only closed playback stages and cancellation reasons without client content', () => {
+        const log = new Diagnostics(home);
+        const id = randomUUID();
+        const turnId = randomUUID();
+        try {
+            log.record('phone', id, 'engine', 'start');
+            const events = [
+                'playback_pending',
+                'playback_prepare',
+                'playback_wait',
+                'playback_fallback',
+                'playback_web',
+                'playback_native',
+                'playback_drained',
+                'playback_estimated',
+                'playback_failed',
+                'playback_cancel_speech',
+                'playback_cancel_superseded',
+                'playback_cancel_skipped',
+                'playback_cancel_muted',
+                'playback_cancel_interrupt',
+                'playback_cancel_overlap',
+                'playback_cancel_session',
+                'playback_cancel_work',
+                'playback_cancel_empty'
+            ];
+            for (const event of events) log.handle('phone', 'POST', { id, turnId, event });
+            for (const sample of [
+                { event: 'playback_cancel_leak' },
+                { event: 'playback_failed', reason: 'leak' },
+                { event: 'playback_native', pcm: 'leak' },
+                { event: 'playback_prepare', turnId: 'leak' }
+            ])
+                expect(() => log.handle('phone', 'POST', { id, turnId, ...sample })).toThrow();
+            expect(readDiagnostics(home, turnId)).toMatchObject(
+                events.reverse().map((event) => ({ id, turnId, event, source: 'device' }))
+            );
+            expect(log.handle('other', 'POST', { trace: turnId })).toEqual({ events: [] });
+        } finally {
+            log.close();
+        }
+    });
     it('keeps private turns and arbitrary strings out of all event fields', async () => {
         const store = new GatewayStore(gatewayDatabasePath(home));
         const log = new Diagnostics(home);
