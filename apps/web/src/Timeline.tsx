@@ -125,16 +125,20 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
         pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
         setAway(!pinned.current);
     }
+    // Measure in the scroll container, independent of animated ancestors and offset parents.
+    function rowTop(row: HTMLElement) {
+        return row.getBoundingClientRect().top - list.current!.getBoundingClientRect().top;
+    }
     function older() {
         const row = content.current!.querySelector('article');
-        if (row) anchor.current = { row, top: row.offsetTop };
+        if (row) anchor.current = { row, top: rowTop(row) };
         void pages.fetchNextPage();
     }
     useLayoutEffect(() => {
         if (!anchor.current || pages.isFetching) return;
         const { row, top } = anchor.current;
         anchor.current = null;
-        list.current!.scrollTop += row.offsetTop - top;
+        list.current!.scrollTop += rowTop(row) - top;
         onScroll();
     }, [pages.data, pages.isFetching, pages.error]);
     useLayoutEffect(() => {
