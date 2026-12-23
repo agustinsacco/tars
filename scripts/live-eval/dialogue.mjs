@@ -1,5 +1,7 @@
 // Run through replay.mjs against an isolated engine and disposable home. No real mail,
 // external tools, production session, transcripts, subjects or answers in the report.
+const { AbortSignal, performance } = globalThis;
+
 export async function dialogue(liveReply, home) {
     const cases = [
         [
