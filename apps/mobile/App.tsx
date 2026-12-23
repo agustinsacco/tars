@@ -24,7 +24,7 @@ type Pairing = {
     inspect(url: string, expected: string): Promise<Identity>;
     start(code: string, name: string): Promise<string>;
     claim(): Promise<boolean>;
-    open(allowScreenshots: boolean): Promise<string | null>;
+    open(): Promise<string | null>;
     scan(): Promise<string | null>;
     forget(): Promise<void>;
     reminderStatus(): Promise<ReminderStatus>;
@@ -85,17 +85,16 @@ export default function App() {
         }
     }
 
-    async function open(allowScreenshots = false) {
+    async function open() {
         setLaunching(true);
-        let status;
         try {
-            status = await pairing.open(allowScreenshots);
+            const status = await pairing.open();
+            setSaved(await pairing.saved());
+            setReminders(await pairing.reminderStatus());
+            if (status) setError(status);
         } finally {
             setLaunching(false);
         }
-        setSaved(await pairing.saved());
-        setReminders(await pairing.reminderStatus());
-        if (status) setError(status);
     }
 
     useEffect(() => {
@@ -186,17 +185,6 @@ export default function App() {
         setReminders(status);
     }
 
-    function openWithScreenshots() {
-        Alert.alert(
-            'Allow screenshots this time?',
-            'Screenshots, screen recording and screen sharing can expose private conversations, drafts and account details. Captures may be saved or backed up outside Tars. This lasts until you leave the connected view with Android Back. Pairing stays protected.',
-            [
-                { text: 'Cancel', style: 'cancel' },
-                { text: 'Allow and open', onPress: () => run(() => open(true)) }
-            ]
-        );
-    }
-
     function forget() {
         Alert.alert(
             'Forget this phone?',
@@ -224,8 +212,10 @@ export default function App() {
         return (
             <View style={styles.launch} accessible accessibilityLabel="Opening Tars">
                 <Image source={{ uri: 'tars' }} style={{ width: 96, height: 96 }} />
-                <Text style={[styles.wordmark, { marginTop: 16, marginBottom: 22 }]}>TARS</Text>
-                <View style={{ height: 2, width: 88, backgroundColor: '#fb923c' }} />
+                <Text style={[styles.wordmark, styles.launchWordmark]}>TARS</Text>
+                <View style={styles.launchTrack}>
+                    <View style={styles.launchAccent} />
+                </View>
             </View>
         );
     return (
@@ -259,12 +249,6 @@ export default function App() {
                         />
                         {saved !== 'Locked pairing' && (
                             <>
-                                <Action
-                                    label="Open with screenshots…"
-                                    secondary
-                                    disabled={busy}
-                                    onPress={openWithScreenshots}
-                                />
                                 <Text accessibilityRole="header" style={styles.kicker}>
                                     PHONE REMINDER NOTIFICATIONS
                                 </Text>
@@ -440,6 +424,15 @@ export default function App() {
 
 const styles = StyleSheet.create({
     launch: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#050505' },
+    launchWordmark: {
+        fontSize: 17,
+        letterSpacing: 4.6,
+        paddingLeft: 5,
+        marginTop: 16,
+        marginBottom: 22
+    },
+    launchTrack: { height: 2, width: 88, backgroundColor: '#29292c' },
+    launchAccent: { height: 2, width: 40, backgroundColor: '#fb923c' },
     page: { backgroundColor: '#050505' },
     scroll: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
     content: { width: '100%', maxWidth: 440, gap: 12 },

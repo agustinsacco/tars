@@ -4,16 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CompanionLifecycleTest {
-    private fun connected(allowScreenshots: Boolean = false) = CompanionLifecycle(allowScreenshots).apply {
+    private fun connected() = CompanionLifecycle().apply {
         resume()
         assertTrue(verify(generation))
         rendered()
         assertTrue(visible)
     }
 
-    @Test fun screenshotsRequireExplicitConsentAndAVisibleVerifiedDocument() {
-        assertTrue(connected().secure)
-        val page = CompanionLifecycle(allowScreenshots = true)
+    @Test fun screenshotsAreAutomaticOnlyWhileResumedVerifiedAndRendered() {
+        val page = CompanionLifecycle()
+        assertTrue(page.secure)
         page.resume()
         assertTrue(page.secure)
         page.verify(page.generation)
@@ -28,34 +28,25 @@ class CompanionLifecycleTest {
         assertTrue(page.secure)
     }
 
-    @Test fun connectedPageOptInRequiresAVisibleVerifiedDocumentAndSurvivesWarmReturn() {
+    @Test fun finishingALoadWhilePausedKeepsScreenshotsBlockedUntilResume() {
         val page = CompanionLifecycle()
-        assertFalse(page.allowScreenshots())
         page.resume()
-        page.verify(page.generation)
-        assertFalse(page.allowScreenshots())
-        assertTrue(page.secure)
-        page.rendered()
-        assertTrue(page.allowScreenshots())
-        assertFalse(page.secure)
-        page.confirmInterrupt(page.pause())
-        assertTrue(page.secure)
-        assertTrue(page.stop(externalPicker = false, micPending = false))
-        page.resume()
-        assertTrue(page.secure)
+        page.pause()
         assertTrue(page.verify(page.generation))
-        assertFalse(page.secure)
-        page.discard()
+        page.rendered()
         assertTrue(page.secure)
+        page.resume()
+        assertFalse(page.secure)
     }
 
     @Test fun warmReturnRequiresFreshVerificationEvenForAnInterruptedPicker() {
         for (picker in listOf(true, false)) {
-            val page = connected(allowScreenshots = true)
+            val page = connected()
             val prior = page.generation
             val pause = page.pause()
             if (!picker) page.confirmInterrupt(pause)
             assertTrue(page.stop(externalPicker = picker, micPending = false))
+            assertTrue(page.secure)
             page.resume()
             assertFalse(page.verify(prior))
             assertFalse(page.visible)
@@ -82,7 +73,7 @@ class CompanionLifecycleTest {
     }
 
     @Test fun rendererLossAndIncompleteLoadsCannotBeRevealedByLateCallbacks() {
-        val page = connected(allowScreenshots = true)
+        val page = connected()
         val attempt = page.generation
         page.discard()
         page.rendered()

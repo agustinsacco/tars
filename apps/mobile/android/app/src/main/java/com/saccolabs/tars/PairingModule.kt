@@ -128,10 +128,8 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
         it.startActivityForResult(scan.createScanIntent(it), scanRequest)
     }
 
-    @ReactMethod fun open(allowScreenshots: Boolean, promise: Promise) = launch(promise) {
-        val intent = Intent(it, CompanionActivity::class.java)
-            .putExtra(CompanionActivity.ALLOW_SCREENSHOTS, allowScreenshots)
-        it.startActivityForResult(intent, openRequest)
+    @ReactMethod fun open(promise: Promise) = launch(promise) {
+        it.startActivityForResult(Intent(it, CompanionActivity::class.java), openRequest)
     }
 
     @ReactMethod fun saved(promise: Promise) = run(promise, "Cannot unlock pairing. Forget and pair again.") {

@@ -2,7 +2,6 @@ package com.saccolabs.tars
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -27,7 +26,6 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import android.widget.Toast
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
@@ -37,13 +35,12 @@ import org.json.JSONObject
 
 class CompanionActivity : Activity() {
     companion object {
-        internal const val ALLOW_SCREENSHOTS = "allowScreenshots"
         private const val MIC_REQUEST = 1
         private const val DUPLEX_MIC_REQUEST = 3
         private const val REVOKED = "Pairing expired or revoked. Pair again to continue."
     }
 
-    private lateinit var page: CompanionLifecycle
+    private val page = CompanionLifecycle()
     private val workers = Executors.newFixedThreadPool(4)
     private val store by lazy { SessionStore(this) }
     private val drafts = java.util.concurrent.ThreadPoolExecutor(1, 1, 0L,
@@ -59,8 +56,8 @@ class CompanionActivity : Activity() {
     }
 
     private fun reveal(web: WebView) {
-        if (!page.visible || isFinishing) return
-        if (!page.secure) window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (page.secure || isFinishing) return
+        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val overlay = cover ?: return
         cover = null
         web.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -79,7 +76,6 @@ class CompanionActivity : Activity() {
     private var duplexReply: JavaScriptReplyProxy? = null
     private var duplexMic: Long? = null
     private var duplexMicPending = false
-    private var screenshotPrompt: AlertDialog? = null
     private var focused = false
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -91,7 +87,6 @@ class CompanionActivity : Activity() {
         super.onCreate(savedInstanceState)
         applyContentInsets()
         if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
-        page = CompanionLifecycle(savedInstanceState == null && intent.getBooleanExtra(ALLOW_SCREENSHOTS, false))
         surface = FrameLayout(this)
         setContentView(surface)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -314,7 +309,6 @@ class CompanionActivity : Activity() {
                 }
             }
             "duplex" -> if (transport === channel) duplexCommand(message, channel, reply)
-            "screenshots" -> if (transport === channel) confirmScreenshots()
             "logout" -> forget(null)
             "haptic" -> if (page.visible) browser?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             "audio" -> if (message.optBoolean("active") && page.visible && picker?.pending != true) {
@@ -393,25 +387,6 @@ class CompanionActivity : Activity() {
             releaseFocus()
             duplex.refuseAudio(id, "unavailable")
         }
-    }
-
-    private fun confirmScreenshots() {
-        if (!page.visible || !page.secure || isFinishing || picker?.pending == true || screenshotPrompt != null) return
-        val attempt = page.generation
-        val prompt = AlertDialog.Builder(this).setTitle("Allow screenshots this time?")
-            .setMessage("Screenshots, screen recording and screen sharing can expose private conversations, drafts " +
-                "and account details. Captures may be saved or backed up outside Tars. This lasts until you leave " +
-                "the connected view with Android Back. Pairing stays protected.")
-            .setNegativeButton("Keep protected", null)
-            .setPositiveButton("Allow") { _, _ ->
-                if (page.generation == attempt && !isFinishing && page.allowScreenshots()) {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                    Toast.makeText(this, "Screenshots allowed until you leave with Back.", Toast.LENGTH_SHORT).show()
-                }
-            }.create()
-        screenshotPrompt = prompt
-        prompt.setOnDismissListener { if (screenshotPrompt === prompt) screenshotPrompt = null }
-        prompt.show()
     }
 
     private fun releaseFocus() {
@@ -506,7 +481,6 @@ class CompanionActivity : Activity() {
     override fun onPause() {
         val id = page.pause()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        screenshotPrompt?.dismiss()
         if (picker?.pending == true && picker?.external != true) picker?.cancel()
         if (microphone == null && !duplexMicPending) {
             interrupt { stopped -> if (stopped == "true") page.confirmInterrupt(id) }
@@ -554,7 +528,6 @@ class CompanionActivity : Activity() {
         duplex.stop()
         duplexMic = null
         duplexReply = null
-        screenshotPrompt?.dismiss()
         picker?.cancel(rendererGone)
         picker = null
         releaseFocus()

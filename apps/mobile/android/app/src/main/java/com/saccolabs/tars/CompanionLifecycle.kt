@@ -1,8 +1,7 @@
 package com.saccolabs.tars
 
 /** UI-thread state. WebView and host verification workers only read the volatile gates. */
-internal class CompanionLifecycle(allowScreenshots: Boolean = false) {
-    private var screenshots = allowScreenshots
+internal class CompanionLifecycle {
     @Volatile var verified = false
         private set
     var resumed = false
@@ -15,14 +14,7 @@ internal class CompanionLifecycle(allowScreenshots: Boolean = false) {
     private var interrupted = false
 
     val visible get() = resumed && verified && ready
-    val secure get() = !screenshots || !visible
-
-    // A warned opt-in from the connected page lasts until this Activity finishes, like the launcher's.
-    fun allowScreenshots(): Boolean {
-        if (!visible) return false
-        screenshots = true
-        return true
-    }
+    val secure get() = !visible
 
     fun verify(attempt: Int): Boolean {
         if (attempt != generation) return false
