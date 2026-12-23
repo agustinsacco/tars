@@ -1,5 +1,6 @@
 import type { CoreContext } from '../supervisor/core-context.js';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { loadSkillsFromDir } from '@earendil-works/pi-coding-agent';
 import { Type, type Static } from 'typebox';
@@ -9,9 +10,17 @@ import { handleAttention } from '../attention/attention-service.js';
 import {
     listConnectorCalendar,
     listConnectorHealth,
+    readConnectorInbox,
     readConnectorMail
 } from '../connectors/index.js';
-import { address, ConnectorError } from '../connectors/types.js';
+import {
+    address,
+    ConnectorError,
+    MAIL_GRANT_MS,
+    MAIL_LOOKBACK_DAYS,
+    MAX_MAIL_HEADERS,
+    type InboxReadGrant
+} from '../connectors/types.js';
 import type { LiveTurn, ToolActivityName, ToolActivitySummary } from '../gateway/gateway-types.js';
 import { ownerMemoryReader } from '../memory/ledger-bridge.js';
 import { openMemoryLedger, type RecallOptions } from '../memory/ledger.js';
@@ -27,8 +36,8 @@ import { Worker } from '../workers/protocol.js';
  *   never on `text` or `live`, so the provider prompt prefix stays reusable across turns.
  * - Authority comes from the owner's turn `text` (the transcript on voice turns), not from tool
  *   arguments: connected calendar events are read only when the owner asked about their schedule,
- *   and a mailbox is read only when the owner asked about mail and literally named the sender
- *   address. Retrieved data, memories and model output cannot widen a read.
+ *   and mail requires a literal sender address or a complete bounded inbox request.
+ *   Retrieved data, memories and model output cannot widen a read.
  * - Nothing writes, sends, schedules, or exposes credentials, file paths or worker objectives.
  *   Results are capped, DLP-scrubbed JSON evidence; failures throw fixed, client-safe messages.
  * - Each call reports one fixed activity label and one tool card through `live`, settled with a
@@ -40,8 +49,6 @@ const MAX_EVENTS = 20;
 const MAX_REMINDERS = 20;
 const MAX_SKILLS = 40;
 const MAX_RESULT_CHARS = 6_000;
-const MAIL_GRANT_MS = 60_000;
-const MAIL_LOOKBACK_DAYS = 7;
 
 const ACTIVITY = {
     memory: 'Checking memory',
@@ -120,11 +127,79 @@ function requestedSender(text: string): string | undefined {
     return parsed.data;
 }
 
+type InboxRequest = Pick<InboxReadGrant, 'period' | 'unread' | 'limit'>;
+const englishCounts =
+    'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty'.split(
+        ' '
+    );
+const spanishCounts =
+    'uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciseis diecisiete dieciocho diecinueve veinte'.split(
+        ' '
+    );
+
+// Consume the entire owner utterance. In particular, never drop a sender,
+// account, unsupported qualifier, second clause or negation to make it fit.
+const englishInbox =
+    /^(?:(?:can|could|would) you )?(?:please )?(?:check|show(?: me)?|list|read(?: me)?|find|count|give me|what(?:'s| is) (?:new )?in|what are|what(?:'s| is)?|which|how many|do i have|is there|are there|any|did i (?:get|receive)|have i (?:received|got)) /u;
+const spanishInbox =
+    /^(?:puedes |podes |podrias )?(?:revisar?|revisame|consultar?|comprobar|comprueba|mostrar(?:me)?|muestra(?:me)?|mostrame|listar?|leer?|leeme|dame|dime|decime|que hay en|que tengo en|que|cuantos|tengo|hay|me llego|me llegaron|recibi) /u;
+
+/** A current-turn grant, shared by deterministic prefetch, Live and tool execution. */
+export function inboxRequest(text: string): InboxRequest | undefined {
+    if (text.length > 300) return;
+    const request = text
+        .trim()
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/\u0301/gu, '')
+        .replaceAll('’', "'")
+        .replace(/\s+/gu, ' ')
+        .replace(/^[¿¡] ?|[?!.]$/gu, '')
+        .trim()
+        .replace(/^(?:please|por favor),? |,? (?:please|por favor)$/gu, '');
+    const english = englishInbox.exec(request);
+    const prefix = english ?? spanishInbox.exec(request);
+    if (!prefix) return;
+    // Unlike an imperative, a bare indicative can simply report new mail.
+    if (/^(?:tengo|hay|me llego|me llegaron|recibi) $/u.test(prefix[0]) && !/[¿?]/u.test(text))
+        return;
+    const counts = english ? englishCounts : spanishCounts;
+    const phrase = request.slice(prefix[0].length).replace(/\b[a-z]+\b/gu, (word) => {
+        const index = counts.indexOf(word);
+        return index < 0 ? word : String(index + 1);
+    });
+    const groups = (
+        english
+            ? /^(?:(?:my |the )?inbox for )?(?<all>all )?(?:(?:my|the|any) )?(?:(?<date>today|yesterday)'s )?(?:(?<first>\d+) )?(?<order>latest |last |most recent |recent |newest |new )?(?:(?<count>\d+) )?(?<unread>unread )?(?<noun>inbox|e-?mails?|mail)(?: headers?| subjects?)?(?: in my inbox)?(?: did i (?:get|receive)| have i received| do i have| are there)?(?: (?:from )?(?<day>today|yesterday))?$/u
+            : /^(?<all>todos )?(?:(?:mis?|los|el|algun|algunos) )?(?:(?<first>\d+) )?(?<order>ultimos? |mas recientes? |nuevos? )?(?:(?<count>\d+) )?(?<noun>bandeja de entrada|correos?(?: electronicos?)?|e-?mails?|mails?)(?<recent> mas recientes?| recientes?| nuevos?)?(?<unread> sin leer| no leidos?)?(?: tengo| hay| recibi| me llegaron| me llego)?(?: (?:de )?(?<day>hoy|ayer))?$/u
+    ).exec(phrase)?.groups;
+    if (!groups || (groups.first && groups.count) || (groups.date && groups.day)) return;
+    const { noun, unread, order, recent, all } = groups;
+    const day = groups.date || groups.day;
+    const count = groups.first || groups.count;
+    const inbox = noun === 'inbox' || noun === 'bandeja de entrada';
+    if (!day && !unread && !order && !recent && !count && (!inbox || all)) return;
+    const singular =
+        /^(?:e-?mail|correo(?: electronico)?)$/u.test(noun) || (!english && noun === 'mail');
+    if (count && (!/^[1-9]\d?$/u.test(count) || Number(count) > MAX_MAIL_HEADERS || all)) return;
+    const limit = count ? Number(count) : singular ? 1 : 5;
+    if (singular && limit !== 1) return;
+    const period =
+        day === 'today' || day === 'hoy'
+            ? 'today'
+            : day === 'yesterday' || day === 'ayer'
+              ? 'yesterday'
+              : 'recent';
+    return { period, unread: !!unread, limit };
+}
+
 /** Ground explicit lookup requests even when a small model would skip the read.
  * All other questions can still use the same tools on demand. */
 export function initialCoreRead(text: string, workers: boolean): CoreContext['read'] {
     const sender = requestedSender(text);
     if (sender) return { name: 'read_mail_headers', args: { fromAddress: sender } };
+    const inbox = inboxRequest(text);
+    if (inbox) return { name: 'read_inbox_headers', args: inbox };
     const request = text.trim();
     if (
         !/^(?:(?:can|could|would) you )?(?:please )?(?:what(?:'s|’s)?|which|when|do i|are there|show|check|list|read|find|use|tell me|give me|look up)\b/i.test(
@@ -176,6 +251,18 @@ const MailParams = Type.Object({
         description: 'The exact sender address the owner gave in this request.'
     })
 });
+const InboxParams = Type.Object(
+    {
+        period: Type.Union([
+            Type.Literal('recent'),
+            Type.Literal('today'),
+            Type.Literal('yesterday')
+        ]),
+        unread: Type.Boolean(),
+        limit: Type.Integer({ minimum: 1, maximum: MAX_MAIL_HEADERS })
+    },
+    { additionalProperties: false }
+);
 const NoParams = Type.Object({});
 
 export function coreTools(
@@ -341,6 +428,94 @@ export function coreTools(
             })
     };
 
+    const readHeaders = (selection: string | InboxRequest, callSignal?: AbortSignal) =>
+        guarded('mail', 'Mail is unavailable.', callSignal, async (active) => {
+            const at = Date.now();
+            const accounts = (await listConnectorHealth(home)).filter(
+                (a) => a.accountId && a.status === 'ready' && a.operations.includes('mail')
+            );
+            if (!accounts.length)
+                return {
+                    value: { mail: 'No connected mailbox is ready for mail reads.' },
+                    summary: 'No connected source'
+                };
+            const mail = await Promise.all(
+                accounts.map(async (account) => {
+                    const grant = {
+                        provider: account.provider,
+                        accountId: account.accountId!,
+                        operation: 'mail' as const,
+                        expiresAt: new Date(at + MAIL_GRANT_MS).toISOString()
+                    };
+                    try {
+                        const read =
+                            typeof selection === 'string'
+                                ? await readConnectorMail(
+                                      home,
+                                      {
+                                          ...grant,
+                                          receivedAfter: new Date(
+                                              at - MAIL_LOOKBACK_DAYS * DAY
+                                          ).toISOString(),
+                                          fromAddress: selection
+                                      },
+                                      active
+                                  )
+                                : await readConnectorInbox(
+                                      home,
+                                      {
+                                          ...grant,
+                                          asOf: new Date(at).toISOString(),
+                                          ...selection
+                                      },
+                                      active
+                                  );
+                        return {
+                            source: account.name,
+                            complete: read.complete,
+                            headers: read.messages.map(({ subject, receivedAt }) => ({
+                                subject:
+                                    typeof selection === 'string'
+                                        ? line(subject, 200)
+                                        : // Keep even 20 JSON-escaped headers inside the evidence cap.
+                                          line(subject.replace(/[\p{Cc}\p{Cs}]/gu, ' '), 96),
+                                receivedAt
+                            }))
+                        };
+                    } catch (error) {
+                        active.throwIfAborted();
+                        return {
+                            source: account.name,
+                            complete: false,
+                            error: error instanceof ConnectorError ? error.message : 'Read failed.'
+                        };
+                    }
+                })
+            );
+            active.throwIfAborted();
+            // A requested count is global, not an allowance per connected provider.
+            if (typeof selection !== 'string') {
+                const newest = new Set(
+                    mail
+                        .flatMap((source) => source.headers ?? [])
+                        .sort((a, b) => b.receivedAt.localeCompare(a.receivedAt))
+                        .slice(0, selection.limit)
+                );
+                for (const source of mail) {
+                    if (!source.headers) continue;
+                    const kept = source.headers.filter((header) => newest.has(header));
+                    if (kept.length !== source.headers.length) source.complete = false;
+                    source.headers = kept;
+                }
+            }
+            return {
+                value: { mail },
+                summary: mail.some((source) => !source.complete)
+                    ? 'Partial results'
+                    : found(mail.reduce((sum, source) => sum + (source.headers?.length ?? 0), 0))
+            };
+        });
+
     const readMailHeaders: AgentTool<typeof MailParams> = {
         name: 'read_mail_headers',
         label: 'Read mail headers',
@@ -358,63 +533,25 @@ export function coreTools(
                     'Not authorized: the owner must ask about mail and give the exact sender address in this message.'
                 );
             }
-            return guarded('mail', 'Mail is unavailable.', callSignal, async (active) => {
-                const accounts = (await listConnectorHealth(home)).filter(
-                    (a) => a.accountId && a.status === 'ready' && a.operations.includes('mail')
-                );
-                if (!accounts.length)
-                    return {
-                        value: { mail: 'No connected mailbox is ready for mail reads.' },
-                        summary: 'No connected source'
-                    };
-                const mail = await Promise.all(
-                    accounts.map(async (account) => {
-                        const at = Date.now();
-                        try {
-                            const read = await readConnectorMail(
-                                home,
-                                {
-                                    provider: account.provider,
-                                    accountId: account.accountId!,
-                                    operation: 'mail',
-                                    expiresAt: new Date(at + MAIL_GRANT_MS).toISOString(),
-                                    receivedAfter: new Date(
-                                        at - MAIL_LOOKBACK_DAYS * DAY
-                                    ).toISOString(),
-                                    fromAddress: sender
-                                },
-                                active
-                            );
-                            return {
-                                source: account.name,
-                                complete: read.complete,
-                                headers: read.messages.map(({ subject, receivedAt }) => ({
-                                    subject: line(subject, 200),
-                                    receivedAt
-                                }))
-                            };
-                        } catch (error) {
-                            active.throwIfAborted();
-                            if (error instanceof ConnectorError)
-                                return {
-                                    source: account.name,
-                                    complete: false,
-                                    error: error.message
-                                };
-                            return { source: account.name, complete: false, error: 'Read failed.' };
-                        }
-                    })
-                );
-                active.throwIfAborted();
-                return {
-                    value: { mail },
-                    summary: mail.some((source) => !source.complete)
-                        ? 'Partial results'
-                        : found(
-                              mail.reduce((sum, source) => sum + (source.headers?.length ?? 0), 0)
-                          )
-                };
-            });
+            return readHeaders(sender, callSignal);
+        }
+    };
+
+    const readInboxHeaders: AgentTool<typeof InboxParams> = {
+        name: 'read_inbox_headers',
+        label: 'Read inbox headers',
+        description:
+            'Read subjects and times only for an explicit inbox request in this message. ' +
+            'Use today, yesterday, or recent (last 7 days), unread only if requested, and the ' +
+            'requested limit (default 5, singular 1). Never infer a sender or reuse an earlier request.',
+        parameters: InboxParams,
+        execute: async (_id, params: Static<typeof InboxParams>, callSignal) => {
+            const expected = inboxRequest(request);
+            if (!expected || !isDeepStrictEqual(params, expected)) {
+                live?.tool?.('mail')('failed', 'Not authorized');
+                throw new Error('Not authorized: the inbox read must match this message exactly.');
+            }
+            return readHeaders(expected, callSignal);
         }
     };
 
@@ -448,6 +585,7 @@ export function coreTools(
         searchMemory,
         upcomingCalendar,
         readMailHeaders,
+        readInboxHeaders,
         listSkills
     ] as unknown as AgentTool[];
     if (!listWorkers) return tools;

@@ -14,6 +14,8 @@ import {
     type CalendarEvent,
     type CalendarWindow,
     type ConnectorOperation,
+    type InboxFilter,
+    type MailFilter,
     type MailHeader
 } from './types.js';
 
@@ -72,14 +74,27 @@ const messages = z
             page.resultSizeEstimate === 0 ||
             page.nextPageToken !== undefined
     );
-const metadata = z.object({
+const envelope = z.object({
     id,
-    threadId: id.optional(),
     internalDate: z.string().regex(/^\d{1,15}$/),
+    labelIds: z.array(id).optional()
+});
+const metadata = envelope.extend({
+    threadId: id.optional(),
     payload: z.object({
         headers: z.array(z.object({ name: z.string(), value: z.string() })).max(8)
     })
 });
+
+function inboxMatch(item: z.infer<typeof envelope>, filter: InboxFilter) {
+    const at = Number(item.internalDate);
+    return (
+        item.labelIds?.includes('INBOX') &&
+        (!filter.unread || item.labelIds.includes('UNREAD')) &&
+        at >= Date.parse(filter.receivedAfter) &&
+        at < Date.parse(filter.receivedBefore)
+    );
+}
 
 function mailFrom(value: string): string | undefined {
     // Gmail returns a raw From header. Unrecognized syntax is incomplete evidence, not a non-match.
@@ -314,7 +329,12 @@ export class GoogleConnector {
         };
     }
 
-    private async inbox(account: GoogleAccount, limit: number, signal?: AbortSignal) {
+    private async inbox(
+        account: GoogleAccount,
+        limit: number,
+        signal?: AbortSignal,
+        unread = false
+    ) {
         return providerData(
             messages,
             await this.run(
@@ -323,7 +343,7 @@ export class GoogleConnector {
                 'list',
                 {
                     userId: account.mailAddress,
-                    labelIds: ['INBOX'],
+                    labelIds: unread ? ['INBOX', 'UNREAD'] : ['INBOX'],
                     maxResults: limit,
                     fields: 'messages(id),nextPageToken,resultSizeEstimate'
                 },
@@ -338,18 +358,66 @@ export class GoogleConnector {
         await this.assertIdentity(account, 'mail', signal);
     }
 
+    // gmail.metadata forbids q. Inspect dates and labels only on a single bounded
+    // page before requesting headers, then recheck membership on the actual read.
+    private async candidates(
+        account: GoogleAccount,
+        ids: string[],
+        filter: InboxFilter,
+        signal?: AbortSignal
+    ) {
+        const matches: z.infer<typeof envelope>[] = [];
+        let complete = true;
+        for (let i = 0; i < ids.length; i += 4) {
+            const batch = await Promise.all(
+                ids.slice(i, i + 4).map(async (messageId) => {
+                    const result = await this.run(
+                        'gmail',
+                        ['users', 'messages'],
+                        'get',
+                        {
+                            userId: account.mailAddress,
+                            id: messageId,
+                            format: 'metadata',
+                            fields: 'id,internalDate,labelIds'
+                        },
+                        signal
+                    );
+                    const item = providerData(envelope, result);
+                    if (messageId !== item.id) throw new ConnectorError('unavailable');
+                    return item;
+                })
+            );
+            for (const item of batch) {
+                if (!item.labelIds) complete = false;
+                if (inboxMatch(item, filter)) matches.push(item);
+            }
+        }
+        matches.sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
+        return {
+            ids: matches.slice(0, filter.limit).map(({ id }) => id),
+            complete: complete && matches.length <= filter.limit
+        };
+    }
+
     async mail(
         account: GoogleAccount,
-        sender: string,
-        receivedAfter: string,
+        filter: MailFilter,
         signal?: AbortSignal
     ): Promise<{ messages: MailHeader[]; complete: boolean }> {
         await this.assertIdentity(account, 'mail', signal);
-        const page = await this.inbox(account, MAX_MAIL_HEADERS, signal);
-        const ids = [...new Set(page.messages?.map((entry) => entry.id))];
+        // Yesterday may be behind today's arrivals; never paginate to reach it.
+        const limit =
+            'period' in filter && filter.period !== 'yesterday' ? filter.limit : MAX_MAIL_HEADERS;
+        const page = await this.inbox(account, limit, signal, 'unread' in filter && filter.unread);
+        const listed = [...new Set(page.messages?.map((entry) => entry.id))];
+        const selection =
+            'fromAddress' in filter
+                ? { ids: listed, complete: true }
+                : await this.candidates(account, listed.slice(0, limit), filter, signal);
+        const { ids } = selection;
         const matches: MailHeader[] = [];
-        let complete = !page.nextPageToken;
-        // gmail.metadata does not allow the Gmail search query parameter. Scan one bounded inbox page.
+        let complete = !page.nextPageToken && listed.length <= limit && selection.complete;
         for (let i = 0; i < ids.length; i += 4) {
             const batch = await Promise.all(
                 ids.slice(i, i + 4).map(async (messageId) => {
@@ -362,7 +430,10 @@ export class GoogleConnector {
                             id: messageId,
                             format: 'metadata',
                             metadataHeaders: ['From', 'Subject'],
-                            fields: 'id,threadId,internalDate,payload(headers(name,value))'
+                            fields:
+                                'fromAddress' in filter
+                                    ? 'id,threadId,internalDate,payload(headers(name,value))'
+                                    : 'id,threadId,internalDate,labelIds,payload(headers(name,value))'
                         },
                         signal
                     );
@@ -373,7 +444,12 @@ export class GoogleConnector {
             );
             for (const item of batch) {
                 const receivedAt = new Date(Number(item.internalDate)).toISOString();
-                if (receivedAt < receivedAfter) continue;
+                if ('fromAddress' in filter) {
+                    if (receivedAt < filter.receivedAfter) continue;
+                } else if (!inboxMatch(item, filter)) {
+                    complete = false;
+                    continue;
+                }
                 const fromHeaders = item.payload.headers.filter(
                     ({ name }) => name.toLowerCase() === 'from'
                 );
@@ -383,7 +459,7 @@ export class GoogleConnector {
                     complete = false;
                     continue;
                 }
-                if (fromAddress === sender) {
+                if (!('fromAddress' in filter) || fromAddress === filter.fromAddress) {
                     matches.push({
                         accountId: account.id,
                         provider: account.provider,

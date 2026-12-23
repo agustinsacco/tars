@@ -22,6 +22,8 @@ import {
     ConnectorError,
     connectorOperations,
     connectorProvider,
+    inboxGrant,
+    inboxRange,
     mailGrant,
     mailRange,
     names,
@@ -33,6 +35,8 @@ import {
     type ConnectorOperation,
     type ConnectorProvider,
     type ConnectorStatus,
+    type InboxReadGrant,
+    type MailFilter,
     type MailRead,
     type MailReadGrant
 } from './types.js';
@@ -47,6 +51,7 @@ export type {
     ConnectorOperation,
     ConnectorProvider,
     ConnectorStatus,
+    InboxReadGrant,
     MailHeader,
     MailRead,
     MailReadGrant
@@ -278,6 +283,25 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         );
     }
 
+    async function mailAccount(
+        scope: MailReadGrant | InboxReadGrant,
+        filter: MailFilter,
+        signal?: AbortSignal
+    ): Promise<MailRead> {
+        const result = await performRead(
+            scope.provider,
+            'mail',
+            scope.accountId,
+            (account, activeSignal) =>
+                account.provider === 'google'
+                    ? google(account).mail(account, filter, activeSignal)
+                    : microsoft.mail(account, filter, activeSignal),
+            grantSignal(scope.expiresAt, signal)
+        );
+        assertGrantExpiry(scope.expiresAt, runtime.now());
+        return result;
+    }
+
     function grantSignal(expiresAt: string, signal?: AbortSignal): AbortSignal {
         const now = runtime.now();
         assertGrantExpiry(expiresAt, now);
@@ -500,20 +524,18 @@ export function createConnectors(home: string, options: ConnectorRuntimeOptions 
         },
         async readMail(grant: MailReadGrant, signal?: AbortSignal): Promise<MailRead> {
             const scope = mailGrant.parse(grant);
-            const after = mailRange(scope.receivedAfter, runtime.now());
-            const sender = scope.fromAddress.toLowerCase();
-            const result = await performRead(
-                scope.provider,
-                'mail',
-                scope.accountId,
-                (account, activeSignal) =>
-                    account.provider === 'google'
-                        ? google(account).mail(account, sender, after, activeSignal)
-                        : microsoft.mail(account, sender, after, activeSignal),
-                grantSignal(scope.expiresAt, signal)
+            return mailAccount(
+                scope,
+                {
+                    receivedAfter: mailRange(scope.receivedAfter, runtime.now()),
+                    fromAddress: scope.fromAddress.toLowerCase()
+                },
+                signal
             );
-            assertGrantExpiry(scope.expiresAt, runtime.now());
-            return result;
+        },
+        async readInbox(grant: InboxReadGrant, signal?: AbortSignal): Promise<MailRead> {
+            const scope = inboxGrant.parse(grant);
+            return mailAccount(scope, inboxRange(scope, runtime.now()), signal);
         }
     };
 }
@@ -547,4 +569,13 @@ export function readConnectorMail(
     signal?: AbortSignal
 ): Promise<MailRead> {
     return createConnectors(home).readMail(grant, signal);
+}
+
+/** Host-issued bounded inbox grant, separate from the exact-sender contract. */
+export function readConnectorInbox(
+    home: string,
+    grant: InboxReadGrant,
+    signal?: AbortSignal
+): Promise<MailRead> {
+    return createConnectors(home).readInbox(grant, signal);
 }

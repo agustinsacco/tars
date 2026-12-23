@@ -97,6 +97,7 @@ function providerResponses(scope: string, account = email) {
         if (url.pathname === '/gmail/v1/users/owner%40example.test/messages/1234')
             return Response.json({
                 id: '1234',
+                labelIds: ['INBOX', 'UNREAD'],
                 internalDate: String(Date.now()),
                 payload: {
                     headers: [
@@ -188,6 +189,44 @@ describe('account management', () => {
             expect(await store.client(provider)).toBeDefined();
         }
     );
+
+    it('reads a bounded Gmail OAuth inbox with repeated labels and metadata only', async () => {
+        const attempt = await begin();
+        providerResponses(googleMail);
+        await finishOAuthReturn(home, attempt.callback);
+        fetcher.mockClear();
+        const at = Date.now();
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(at);
+        const result = await createConnectors(home).readInbox({
+            provider: 'google',
+            accountId: attempt.attemptId,
+            operation: 'mail',
+            asOf: new Date(at).toISOString(),
+            expiresAt: new Date(at + 60_000).toISOString(),
+            limit: 1,
+            unread: true,
+            period: 'today'
+        });
+        expect(result).toMatchObject({ messages: [{ subject: 'Hello' }], complete: true });
+        const requests = fetcher.mock.calls.map(([input, init]) => {
+            expect(init?.method).toBe('GET');
+            const url = new URL(String(input));
+            expect(url.origin).toBe('https://gmail.googleapis.com');
+            expect(url.searchParams.has('q')).toBe(false);
+            return url;
+        });
+        const page = requests.find((u) => u.pathname.endsWith('/messages'))!.searchParams;
+        expect(page.getAll('labelIds')).toEqual(['INBOX', 'UNREAD']);
+        expect(page.get('maxResults')).toBe('1');
+        const metadata = requests
+            .filter((u) => u.pathname.endsWith('/1234'))
+            .map((u) => u.searchParams);
+        expect(metadata.map((q) => q.get('format'))).toEqual(['metadata', 'metadata']);
+        expect(metadata[0].get('fields')).toBe('id,internalDate,labelIds');
+        expect(metadata[1].getAll('metadataHeaders')).toEqual(['From', 'Subject']);
+        expect(metadata[1].get('fields')).not.toMatch(/body|snippet/);
+    });
 
     it('rejects invalid callback, replay, expiry and provider denial before token requests', async () => {
         const { callback, state } = await begin();
