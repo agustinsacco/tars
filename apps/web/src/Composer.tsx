@@ -6,7 +6,7 @@ import {
     useState,
     type RefObject
 } from 'react';
-import { preview as devMode, useConnection, type Attachment } from './api';
+import { useConnection, type Attachment } from './api';
 import { prepareAttachments } from './attachments';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
@@ -61,6 +61,7 @@ export function Composer({
     name,
     actions,
     start,
+    checkingVoice,
     privateMode
 }: {
     chat: Conversation;
@@ -68,6 +69,7 @@ export function Composer({
     name: string;
     actions: () => void;
     start: () => void;
+    checkingVoice: boolean;
     privateMode: boolean;
 }) {
     const { draft, setDraft, attachments, setAttachments, id, voice } = chat;
@@ -253,14 +255,15 @@ export function Composer({
                             disabled={disabled}
                         />
                     )}
-                    {!preparing && (!ready || (devMode && !privateMode && !attachments.length)) && (
+                    {!preparing && (!ready || (!privateMode && !attachments.length)) && (
                         <IconButton
                             name="mic"
-                            label={devMode && !privateMode ? 'Start voice conversation' : 'Talk'}
-                            aria-describedby={devMode && !privateMode ? 'voiceNotice' : undefined}
+                            label={!privateMode ? 'Start voice conversation' : 'Talk'}
+                            aria-describedby={!privateMode ? 'voiceNotice' : undefined}
                             className={ready ? 'signal' : 'primary'}
                             onClick={start}
-                            disabled={disabled}
+                            aria-busy={checkingVoice}
+                            disabled={disabled || checkingVoice}
                         />
                     )}
                 </div>

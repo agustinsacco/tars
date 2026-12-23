@@ -90,7 +90,7 @@ for (const mode of ['web', 'mobile'] as const)
         page
     }) => {
         const { errors, turn } = await boot(page, mode);
-        await page.getByRole('button', { name: 'Conversation', exact: true }).click();
+        await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
         const header = page.getByRole('button', { name: /^Used 2 tools: Calendar, Memory, / });
         await expect(header).toBeVisible();
         await expect(header).toHaveAttribute('aria-expanded', 'false');

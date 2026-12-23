@@ -29,13 +29,19 @@ APK, open your private HTTPS address in a supported browser.
    The stable app installs alongside the old preview. Pair the stable app once and check your
    history before revoking the old preview device. Drafts and notification settings do not
    transfer between the two apps.
-4. For future builds, choose **Check for Android updates** in Settings or press Back to the
+4. For future builds, choose **Settings → Updates → Check for Android updates** or press Back to the
    launcher. Confirm the GitHub check, review the notes, then tap **Download update**.
    Open the download and select **Update**. Android verifies the signature. If Android won't
    update, keep the installed app and confirm the build and signer with your administrator.
 
 Only a confirmed update check contacts the public GitHub release API. It sends no private host
 address, pairing token or messages. Your server and Android app update separately.
+
+## Screenshots
+
+After the connected app opens, use the normal Android screenshot controls. Screen recording and
+sharing can also capture private conversations. Pairing, QR scanning and the Recents preview
+remain protected.
 
 ## Pair and use
 

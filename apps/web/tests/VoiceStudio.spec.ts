@@ -125,8 +125,8 @@ async function openStudio(page: Page, profile = piper, models = catalog) {
     });
     await page.goto('/');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    await page.getByText('Voice & touch').click();
-    await page.getByText('Core voice', { exact: true }).click();
+    await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
+    await page.getByRole('dialog').getByText('Voice Studio', { exact: true }).click();
     const studio = page.getByRole('region', { name: 'Voice Studio' });
     const button = (name: string) => studio.getByRole('button', { name, exact: true });
     const model = studio.getByRole('combobox', { name: /Voice model/ });
@@ -286,8 +286,10 @@ test('studio explains unavailable models and leaves Local speech usable on older
     );
     await button('Refresh studio status').click();
     await expect(page.getByText(/Voice Studio isn’t available/)).toBeVisible();
-    await page.getByRole('button', { name: 'Voice & touch', exact: true }).click();
-    await page.getByText('Speech service', { exact: true }).click();
+    await page.getByRole('button', { name: 'Voice', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.getByText('Advanced', { exact: true }).click();
+    await page.getByText('Speech services', { exact: true }).click();
     await expect(page.getByText('Ready to talk')).toBeVisible();
     expect(writes).toEqual([]);
 });

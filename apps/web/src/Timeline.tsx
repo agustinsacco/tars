@@ -104,7 +104,9 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
         for (const message of page.messages) messages.set(message.id, message);
     }
     if (!query) for (const message of chat.messages) messages.set(message.id, message);
-    const canPage = !privateMode && (pages.data ? pages.hasNextPage : !query && first);
+    const canPage =
+        !privateMode &&
+        (pages.data ? pages.hasNextPage : !query && first && chat.history.data?.more !== false);
     const running = !query && chat.id && chat.status.data?.id === chat.id ? chat.status.data : null;
     const live = running?.state === 'running' ? running.partial : undefined;
     const tools = running?.state === 'running' ? running.tools : undefined;
@@ -197,8 +199,10 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                         !chat.id &&
                         (privateMode || chat.history.isSuccess) && (
                             <div className="chatEmpty">
-                                <img alt="" src={logo} />
-                                <h2>No messages here yet.</h2>
+                                <div className="signalMark" aria-hidden="true">
+                                    <img alt="" src={logo} />
+                                </div>
+                                <h2>{privateMode ? 'Private chat' : 'What’s on your mind?'}</h2>
                                 <p className="sub">
                                     {privateMode
                                         ? 'Private messages aren’t saved here.'
@@ -283,7 +287,7 @@ export function Timeline(props: TimelineProps) {
                 {search === null ? (
                     <>
                         <span className="eyebrow grow">
-                            {props.privateMode ? 'Private' : 'Personal'} / Conversation
+                            {props.privateMode ? 'Private conversation' : 'Conversation'}
                         </span>
                         {!props.privateMode && (
                             <button

@@ -46,7 +46,8 @@ async function pair(page: Page, origin: string, home: string, name: string) {
     await expect(composer(page)).toHaveCount(0);
     approvePairing(home, requests[0].id);
     await expect(composer(page)).toBeVisible();
-    await expect(page.getByRole('main').getByText('Review trip itinerary')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
+    await expect(page.getByRole('navigation').getByText('Inbox')).toBeVisible();
 }
 
 async function send(page: Page, text: string) {
@@ -126,8 +127,7 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
 async function reviewOnDesktop(desktop: Page) {
     await expect(desktop.getByText('pack the map', { exact: true })).toBeVisible();
     await capture(desktop, 'desktop-talk');
-    await button(desktop, 'Quick actions').click();
-    await desktop.getByText('Review messages').click();
+    await expect(desktop.getByRole('region', { name: 'Conversation' })).toBeVisible();
     await expect(desktop.getByText(answer)).toBeVisible();
     await expect(desktop.getByText('supplies.txt', { exact: true }).first()).toBeVisible();
     await expect(desktop.locator('strong').filter({ hasText: 'Packed:' })).toBeVisible();

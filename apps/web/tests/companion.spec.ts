@@ -307,7 +307,7 @@ test('web and phone navigation, revision-bound memory change, settings and devic
     const { errors, writes } = await boot(page);
     for (const width of [360, 720, 1080]) {
         await page.setViewportSize({ width, height: 780 });
-        await expect(page.getByText('Tap to talk')).toBeVisible();
+        await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
         expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     }
     await page.getByText('Review & edit').click();
@@ -318,12 +318,14 @@ test('web and phone navigation, revision-bound memory change, settings and devic
     expect(writes.at(-1)?.body).toEqual({ value: 'Vanilla', revision: 7 });
     await button(page, 'Close').click();
     await button(page, 'Settings').click();
-    await page.getByText('Dry humor', { exact: false }).click();
+    await page.getByRole('button', { name: /^Assistant .*Name, personality/ }).click();
     await page.getByLabel('Assistant name').fill('invalid!');
     await expect(button(page, 'Save settings')).toBeDisabled();
     await page.getByLabel('Assistant name').fill('Augie');
     await button(page, 'Save settings').click();
-    await expect(page.getByText('Augie')).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(writes.at(-1)?.body).toMatchObject({ name: 'Augie' });
+    await page.getByText('Advanced', { exact: true }).click();
     await page.getByText('Models & plans').click();
     await expect(page.getByRole('dialog').getByText('Local')).toBeVisible();
     await expect(page.getByRole('combobox')).toHaveCount(0);
@@ -389,6 +391,14 @@ test('calendar reminder, pause, agent, stale review and browser handoff', async 
     expect(errors).toEqual([]);
 });
 
+async function classic(page: Page, hold = false) {
+    await button(page, 'Settings').click();
+    await page.getByText('Advanced', { exact: true }).click();
+    await page.getByText('Classic fallback').click();
+    const mark = button(page, 'Start Classic voice');
+    if (hold) await mark.hover();
+    else await mark.click();
+}
 async function syntheticMic(page: Page, initialGain = 1) {
     await page.addInitScript((initialGain) => {
         const tracks: MediaStreamTrack[] = [];
@@ -474,7 +484,7 @@ for (const scenario of ['failed start', 'slow start', 'complete', 'partial', 'ba
             if (op === 'next' && mobile) await blocked;
             return route.fulfill({ status: 503, json: { error: 'Speech unavailable' } });
         });
-        await button(page, 'Start voice conversation').click();
+        await classic(page);
         await expect(page.getByText('Listening', { exact: true })).toBeVisible();
         await page.waitForTimeout(500);
         await button(page, 'Finish speaking').last().click();
@@ -512,8 +522,7 @@ test('mobile native auth, real worklet capture, editable dictation, speech and b
     await expect(page.getByLabel('Message Tars')).toHaveValue('Voice question');
     expect(writes).toEqual([]);
     await page.getByLabel('Message Tars').fill('');
-    await button(page, 'Back to Talk').click();
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await expect(page.getByText('Listening', { exact: true })).toBeVisible();
     await page.waitForTimeout(500);
     await button(page, 'Finish speaking').last().click();
@@ -542,6 +551,7 @@ test('notifications are dismiss-only and a 401 forgets this tab', async ({ page 
     const { inbox, errors } = await boot(page);
     inbox.items[0].kind = 'notice';
     await page.reload();
+    await page.getByRole('navigation').getByText('Inbox').click();
     await page.getByRole('main').getByText('Review draft').click();
     await expect(button(page, 'Dismiss')).toBeVisible();
     await expect(button(page, 'Review & approve once')).toHaveCount(0);
@@ -575,12 +585,12 @@ test('delayed microphone permission after end cannot re-open capture', async ({ 
         });
     });
     const { errors, writes } = await boot(page);
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await page.waitForFunction(() => !!(window as any).permit);
     await button(page, 'End voice').click();
     await page.evaluate(() => (window as any).permit());
     await expect(page).toHaveTitle('Released');
-    await expect(page.getByText('Tap to talk')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
     expect(writes).toEqual([]);
     expect(errors).toEqual([]);
 });
@@ -697,14 +707,15 @@ test('native audio focus interruption releases capture, stops playback and fence
     speech.reply = 'One sentence. '.repeat(48).trim();
     speech.samples = 16000;
     const interrupt = () => page.evaluate(() => window.dispatchEvent(new Event('tars:interrupt')));
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await expect(page.getByText('Listening', { exact: true })).toBeVisible();
     await interrupt();
-    await expect(page.getByText('Tap to talk')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
     await button(page, 'Settings').click();
-    await page.getByText('Voice & touch').click();
+    await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
     await page.getByText('Interrupt by speaking').click();
-    await page.getByText('Try Classic').click();
+    await page.keyboard.press('Escape');
+    await classic(page);
     await expect(page.getByText('Listening', { exact: true })).toBeVisible();
     await page.waitForTimeout(500);
     await button(page, 'Finish speaking').last().click();
@@ -732,7 +743,7 @@ test('PWA manifest and prompt use local icons; updates, revocation and offline l
     context
 }) => {
     const { errors } = await boot(page);
-    await expect(page.getByText('Tap to talk')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
     const client = await context.newCDPSession(page);
     const manifest = await client.send('Page.getAppManifest');
     expect(manifest.errors).toEqual([]);
@@ -769,7 +780,7 @@ test('PWA manifest and prompt use local icons; updates, revocation and offline l
     });
     expect(registration).toEqual(['none', new URL('/sw.js', page.url()).href]);
     await page.reload();
-    await expect(page.getByText('Tap to talk')).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible();
     expect(await page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     await page.evaluate(() => {
         const offer = Object.assign(new Event('beforeinstallprompt', { cancelable: true }), {
@@ -809,7 +820,7 @@ test('hands-free dialogue sends two distinct utterances with one mic grant, no t
         recordings.push(route.request().postDataBuffer()!);
         await route.fulfill({ json: { text: `Question ${recordings.length}` } });
     });
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     for (const turn of [1, 2]) {
         await expect(page.getByText('Mic on · Listening')).toBeVisible();
         expect(await tracks(page)).toEqual(['on']);
@@ -858,7 +869,7 @@ test('playback rejects quiet echo; an interruption retains the start and endpoin
     await syntheticMic(page, 0);
     const { speech, writes, errors } = await boot(page);
     speech.samples = 64000;
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await expect(page.getByText('Mic on · Listening')).toBeVisible();
     await pulse(page);
     await expect(page.getByText('Mic on · Speaking')).toBeVisible();
@@ -888,7 +899,7 @@ for (const action of ['End voice', 'Cancel work', 'hidden', 'revoked']) {
                 json: { id, state: ready ? 'done' : 'running', text: speech.reply }
             });
         });
-        await button(page, 'Start voice conversation').click();
+        await classic(page);
         await expect(page.getByText('Mic on · Listening')).toBeVisible();
         await pulse(page);
         await expect(page.getByText('Mic off · TARS Core')).toBeVisible();
@@ -922,7 +933,7 @@ test('hold to talk waits for release, then closes the mic after one reply', asyn
     await syntheticMic(page, 0);
     const { speech, writes, errors } = await boot(page);
     speech.samples = 4000;
-    await button(page, 'Start voice conversation').hover();
+    await classic(page, true);
     await page.mouse.down();
     await expect(page.getByText('Mic on · Listening')).toBeVisible();
     await pulse(page);
@@ -948,7 +959,7 @@ test('manual interrupt cancels pending speech and reuses the live track without 
         await blocked;
         await route.fulfill({ status: 503, json: { error: 'Late failure' } });
     });
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await expect(page.getByText('Mic on · Listening')).toBeVisible();
     await pulse(page);
     await expect.poll(() => requested).toBe(1);
@@ -975,7 +986,7 @@ test('a revoked session at stream startup closes the mic without fallback', asyn
     await page.route('**/v2/studio/stream', (route) =>
         route.fulfill({ status: 401, json: { error: 'Revoked' } })
     );
-    await button(page, 'Start voice conversation').click();
+    await classic(page);
     await expect(page.getByText('Mic on · Listening')).toBeVisible();
     await pulse(page);
     await expect(page.getByLabel('Pairing code')).toBeVisible();
@@ -984,16 +995,13 @@ test('a revoked session at stream startup closes the mic without fallback', asyn
     expect(errors).toEqual([]);
 });
 
-test('only a supported mobile shell exposes screenshot settings with a privacy warning', async ({
-    page
-}) => {
+test('connected mobile chat does not require a screenshot permission prompt', async ({ page }) => {
     await page.addInitScript(() => Object.assign(window, { __tarsDuplex: {} }));
     await boot(page, 'mobile');
     await button(page, 'Settings').click();
     const option = page.getByRole('button', { name: /Screenshot settings/ });
-    await expect(option).toContainText('expose private messages');
-    await option.click();
-    expect(await page.evaluate(() => (window as any).bridge)).toContainEqual({
+    await expect(option).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).bridge)).not.toContainEqual({
         type: 'screenshots'
     });
 });

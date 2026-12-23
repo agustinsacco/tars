@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, preview, useConnection } from './api';
+import { ApiError, useConnection } from './api';
 import { sections, type Section } from './Settings';
 import { Row, type SymbolName } from './ui';
 import './LiveIntelligence.css';
@@ -665,11 +665,7 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                 <Row
                     icon="wave"
                     title={sections.live}
-                    detail={
-                        preview
-                            ? 'Language & base pause'
-                            : 'Language, base pause, Gemma device & service'
-                    }
+                    detail="Language & base pause"
                     onClick={() => open('live')}
                 />
             </div>

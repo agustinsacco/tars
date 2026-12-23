@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, native, preview as conversationUI, useConnection } from './api';
+import { ApiError, native, useConnection } from './api';
 import { ChatIcon } from './ChatIcon';
 import { playStudioPreview } from './stream';
 import { descriptionLimit, relay, StudioDesign } from './StudioDesign';
@@ -256,11 +256,8 @@ export function VoiceStudio() {
             <div className="eyebrow label">Spoken replies · All devices</div>
             {unavailable || (status && !status.catalog?.length) ? (
                 <p className="notice" role="status">
-                    Voice Studio isn’t available on this host. Manage the Piper voice in{' '}
-                    {conversationUI
-                        ? 'Settings → Advanced → Speech services'
-                        : 'Voice & touch → Speech service'}
-                    .
+                    Voice Studio isn’t available on this host. Manage the Piper voice in Settings →
+                    Advanced → Speech services .
                 </p>
             ) : (
                 <>

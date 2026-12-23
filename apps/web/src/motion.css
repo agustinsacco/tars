@@ -1,0 +1,276 @@
+/* The same three beats mark a pending request in chat and in sheets. */
+.loadingSignal,
+.loadingSignal > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+}
+.loadingSignal > span {
+    height: 16px;
+    gap: 3px;
+}
+.loadingSignal i {
+    width: 3px;
+    height: 6px;
+    border-radius: 2px;
+    background: var(--signal);
+}
+.loadingSignal i:nth-child(2) {
+    height: 12px;
+    animation-delay: 100ms;
+}
+.loadingSignal i:nth-child(3) {
+    animation-delay: 200ms;
+}
+.chatContent > .loadingSignal {
+    align-self: center;
+    padding: 28px 0;
+}
+.device .sheet {
+    scroll-padding-top: 68px;
+}
+.device .sheet > .between:first-child {
+    position: sticky;
+    top: -18px;
+    z-index: 3;
+    padding-block: 10px;
+    margin-block: -10px 0;
+    background: var(--panel);
+}
+.device .nav button.on::after {
+    content: '';
+    position: absolute;
+    background: var(--signal);
+    border-radius: 2px;
+    inset: -10px 30% auto;
+    height: 2px;
+}
+.device .chatComposer {
+    background: linear-gradient(125deg, #19191c, #101012 68%);
+}
+.device .chatComposer:focus-within {
+    border-color: #b66a32;
+    box-shadow:
+        0 0 0 3px #f9731612,
+        0 8px 24px #0005;
+}
+.device .chatTools .icon {
+    min-width: 44px;
+    min-height: 44px;
+}
+.device .chatTools .primary {
+    box-shadow:
+        inset 0 1px #ffffff60,
+        0 2px 16px #fb802022;
+    border-radius: 14px;
+}
+.device .chatTools .primary:disabled {
+    box-shadow: none;
+}
+.device .chatHeading .icon,
+.device .appbar .icon {
+    min-width: 44px;
+    min-height: 44px;
+}
+.device .chatEmpty {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    min-height: min(44dvh, 490px);
+    padding-block: 18px;
+}
+.device .chatEmpty h2 {
+    font-size: clamp(22px, 3.3vw, 32px);
+    letter-spacing: -0.04em;
+    margin-top: 22px;
+}
+.device .chatEmpty p {
+    margin: 0;
+}
+.signalMark {
+    --lamp: #ff913d;
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: clamp(124px, 24dvh, 248px);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: radial-gradient(closest-side, #fc8c310e, transparent 92%);
+    isolation: isolate;
+}
+.chatEmpty .signalMark {
+    width: clamp(88px, 16dvh, 156px);
+}
+.chatEmpty .signalMark img {
+    width: 58%;
+}
+.signalMark:before,
+.signalMark:after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: repeating-conic-gradient(#a6a6ad66 0deg 1deg, transparent 1deg 6deg);
+    mask-image: radial-gradient(closest-side, transparent 91%, black 92% 98%, transparent 99%);
+}
+.signalMark:after {
+    inset: 7%;
+    background: conic-gradient(
+        from -12deg,
+        var(--lamp) 24deg,
+        #ffffff16 24deg 116deg,
+        var(--lamp) 116deg 124deg,
+        #ffffff16 124deg 236deg,
+        var(--lamp) 236deg 244deg,
+        #ffffff16 244deg
+    );
+    mask-image: radial-gradient(closest-side, transparent 96%, black 97% 99%, transparent 100%);
+}
+.signalMark[data-phase='muted'] {
+    --lamp: #888890;
+    filter: grayscale(1);
+    opacity: 0.65;
+}
+.signalMark:is([data-phase='hearing'], [data-phase='playing'])::before {
+    background: repeating-conic-gradient(var(--lamp) 0deg 1.5deg, transparent 1.5deg 6deg);
+}
+.signalMark[data-phase='playing'] {
+    --lamp: #ffe4c6;
+}
+.device .realtime-identity h2 span {
+    display: block;
+}
+@media (min-width: 700px) {
+    .device .nav button.on::after {
+        inset: 20% auto 20% 0;
+        height: auto;
+        width: 2px;
+    }
+    .device:not(.hideRail) .companionHeader .brand {
+        display: none;
+    }
+}
+@media (max-height: 540px) {
+    .device .chatEmpty {
+        min-height: 0;
+        padding-block: 6px;
+    }
+    .chatEmpty .signalMark {
+        display: none;
+    }
+    .device .realtime-voice .realtime-identity {
+        flex-direction: row;
+        min-height: 0;
+        padding: 0;
+        text-align: left;
+    }
+    .realtime-identity .signalMark {
+        width: 76px;
+        flex: none;
+    }
+    .device .chatHeading {
+        height: 44px;
+    }
+    .device .appbar {
+        min-height: 44px;
+        padding-block: 0;
+    }
+    .device .phone .nav {
+        padding-block: 2px;
+    }
+    .device .nav button.on::after {
+        display: none;
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .loadingSignal i {
+        animation-name: signalBeat;
+        animation-duration: 0.9s;
+        animation-iteration-count: infinite;
+    }
+    .device .sheet[open],
+    .device .screen > .scroll,
+    .device .chatTimeline,
+    .device .chatLive,
+    .device .realtime-core,
+    .device .realtime-identity h2 span,
+    .device .chatLatest {
+        animation: surfaceIn 195ms cubic-bezier(0.18, 0.72, 0.24, 1);
+    }
+    .device .sheet[open]::backdrop,
+    .device .sidebar,
+    .device .aside {
+        animation: reveal 160ms ease-out;
+    }
+    .device .chatComposer,
+    .device button,
+    .device .railToggle svg {
+        transition:
+            color 140ms,
+            border-color 160ms,
+            background-color 160ms,
+            box-shadow 180ms,
+            transform 150ms;
+    }
+    .device button:not(:disabled):active {
+        transform: scale(0.975);
+    }
+    .device .nav button.on::after {
+        animation: navIn 210ms ease-out;
+    }
+    .signalMark {
+        transition:
+            filter 250ms,
+            opacity 180ms;
+    }
+    .signalMark::after {
+        animation: sweep 32s linear infinite;
+    }
+    .signalMark[data-phase='muted']::after {
+        animation-play-state: paused;
+    }
+    .signalMark:is([data-phase='thinking'], [data-phase='opening'])::after {
+        animation-duration: 1.9s;
+    }
+    .signalMark:is([data-phase='hearing'], [data-phase='playing'])::before {
+        animation: signalBeat 1050ms ease-in-out infinite;
+    }
+    @keyframes signalBeat {
+        0%,
+        100% {
+            opacity: 0.45;
+            scale: 0.95;
+        }
+        50% {
+            opacity: 1;
+            scale: 1;
+        }
+    }
+    @keyframes sweep {
+        to {
+            transform: rotate(360deg);
+        }
+    }
+    @keyframes surfaceIn {
+        from {
+            opacity: 0.35;
+            transform: translateY(7px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+    @keyframes reveal {
+        from {
+            opacity: 0;
+        }
+    }
+    @keyframes navIn {
+        from {
+            scale: 0.25;
+            opacity: 0.2;
+        }
+    }
+}

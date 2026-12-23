@@ -1,9 +1,8 @@
 import { useCallback, useRef } from 'react';
 import { useConnection } from './api';
 import type { Conversation } from './conversation';
-import { preview } from './api';
 import './preview.css';
-import { LiveConsent, RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
+import { RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
 import { Mark } from './Mark';
 import { Icon, IconButton, Problem } from './ui';
 import { Timeline } from './Timeline';
@@ -61,7 +60,7 @@ function VoiceScreen({ chat, sound }: { chat: Conversation; sound: () => void })
                         : mode}
                 </span>
                 <button className="signal" onClick={() => voice.end()}>
-                    Back to Talk ↗
+                    Exit voice
                 </button>
             </div>
             <section className="hero voicehero">
@@ -132,11 +131,8 @@ export function Talk({
     chat,
     name,
     showChat,
-    openHome,
     core,
     panelOpen,
-    classic,
-    setClassic,
     openChat,
     privateMode,
     actions,
@@ -148,11 +144,8 @@ export function Talk({
     chat: Conversation;
     name: string;
     showChat: boolean;
-    openHome: () => void;
     core: RealtimeCore;
     panelOpen: boolean;
-    classic: boolean;
-    setClassic: (value: boolean) => void;
     openChat: () => void;
     privateMode: boolean;
     actions: () => void;
@@ -176,25 +169,20 @@ export function Talk({
     const hour = new Date().getHours();
     const realtime = useRealtimeTalk(
         !privateMode,
-        panelOpen || (!preview && showChat) || !!stage || !!id,
+        panelOpen || !showChat || !!stage || !!id,
         core,
         voice.prefs
     );
-    const { ready, reason, language, retry } = realtime.status;
-    const liveAction = useRef<HTMLButtonElement>(null);
-    const realtimeSelected = ready && !classic;
+    const { ready, reason, retry, checking } = realtime.status;
     const start = () => {
         if (!online || id) return;
-        if (preview && !privateMode) {
+        if (showChat && !privateMode) {
             if (core.uncertain || core.pending) realtime.setShow(true);
             else if (ready) realtime.start();
             else setup();
             return;
         }
-        // The chat mic returns to the mode and its consent notice before streaming.
-        if (showChat && ready) openHome();
-        else if (realtimeSelected) liveAction.current?.focus();
-        else void voice.begin();
+        void voice.begin();
     };
     function hold() {
         if (!online || id) return;
@@ -209,16 +197,7 @@ export function Talk({
         window.addEventListener('pointercancel', release);
     }
     if (stage) return <VoiceScreen chat={chat} sound={sound} />;
-    if (!privateMode && realtime.show && !id)
-        return (
-            <RealtimeTalk
-                talk={realtime}
-                classic={() => {
-                    setClassic(true);
-                    openHome();
-                }}
-            />
-        );
+    if (!privateMode && realtime.show && !id) return <RealtimeTalk talk={realtime} />;
     return (
         <>
             {showChat ? (
@@ -231,98 +210,27 @@ export function Talk({
                 />
             ) : (
                 <section className="hero talkHome">
-                    {ready && !id && (
-                        <div className="seg talkModes" role="group" aria-label="Talk mode">
-                            <button
-                                className={realtimeSelected ? 'sel' : ''}
-                                aria-pressed={realtimeSelected}
-                                onClick={() => setClassic(false)}
-                            >
-                                <Icon name="wave" /> LIVE
-                            </button>
-                            <button
-                                className={classic ? 'sel' : ''}
-                                aria-pressed={classic}
-                                onClick={() => setClassic(true)}
-                            >
-                                <Icon name="mic" /> Classic
-                            </button>
-                        </div>
-                    )}
                     <Mark
-                        key={realtimeSelected ? 'live' : 'classic'}
                         tap={start}
-                        hold={realtimeSelected ? undefined : hold}
-                        label={
-                            realtimeSelected
-                                ? 'Review Live voice consent'
-                                : 'Start voice conversation'
-                        }
+                        hold={hold}
+                        label="Start Classic voice"
                         offline={!online || !!id}
                     />
-                    {realtimeSelected && !id ? (
+                    <div className="eyebrow">
+                        {online
+                            ? id
+                                ? 'Turn in progress'
+                                : 'Classic · Tap to talk'
+                            : 'Voice unavailable'}
+                    </div>
+                    <h2>
+                        Good <em>{hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'}.</em>
+                    </h2>
+                    <p>{privateMode ? 'Private conversation' : summary}</p>
+                    {online && !id && (
                         <>
-                            <div className="eyebrow">Live · Personal</div>
-                            <h2>
-                                Talk to <em>{name}.</em>
-                            </h2>
-                            <LiveConsent />
-                            <button
-                                ref={liveAction}
-                                className="solid talkStart"
-                                aria-describedby="live-consent"
-                                onClick={
-                                    core.uncertain ? () => realtime.setShow(true) : realtime.start
-                                }
-                            >
-                                <Icon name="mic" />{' '}
-                                {core.uncertain ? 'Check turn status' : 'Start live audio'}
-                            </button>
-                            <button className="talkIdentity" onClick={setup}>
-                                <Icon name="settings" /> {language} · Live settings
-                            </button>
-                        </>
-                    ) : (
-                        <>
-                            <div className="eyebrow">
-                                {online
-                                    ? id
-                                        ? 'Turn in progress'
-                                        : 'Tap to talk'
-                                    : 'Voice unavailable'}
-                            </div>
-                            <h2>
-                                Good{' '}
-                                <em>
-                                    {hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening'}.
-                                </em>
-                            </h2>
-                            <p>{privateMode ? 'Private conversation' : summary}</p>
-                            {online && !id && (
-                                <>
-                                    {!ready && !privateMode && (
-                                        <div className="talkFallback">
-                                            <span>Classic · {reason}</span>
-                                            {realtime.status.setup && (
-                                                <button className="signal" onClick={setup}>
-                                                    Set up Live
-                                                </button>
-                                            )}
-                                            {retry && (
-                                                <IconButton
-                                                    name="refresh"
-                                                    label="Check Live availability"
-                                                    onClick={() => void retry()}
-                                                />
-                                            )}
-                                        </div>
-                                    )}
-                                    <div className="talkHint">
-                                        Tap for hands-free · Hold for one turn
-                                    </div>
-                                    <small>Speech goes directly to Core</small>
-                                </>
-                            )}
+                            <div className="talkHint">Tap for hands-free · Hold for one turn</div>
+                            <small>Speech goes directly to Core</small>
                         </>
                     )}
                     <button type="button" className="chip chatShortcut" onClick={openChat}>
@@ -330,15 +238,12 @@ export function Talk({
                     </button>
                 </section>
             )}
-            <div className="dock stack chatDock">
-                {!privateMode &&
-                    !id &&
-                    core.receipts.length > 0 &&
-                    (!preview || core.pending || core.uncertain) && (
+            {showChat && (
+                <div className="dock stack chatDock">
+                    {!privateMode && !id && core.receipts.length > 0 && (
                         <button
                             className="chip"
                             onClick={() => {
-                                openHome();
                                 realtime.setShow(true);
                             }}
                         >
@@ -347,64 +252,78 @@ export function Talk({
                             <Icon name="go" />
                         </button>
                     )}
-                {!showChat && !privateMode && !id && !core.receipts.length && peek}
-                <Problem error={chat.error} />
-                {id && (
-                    <>
-                        <div className="between">
-                            <span className="chatActivity flex" role="status">
-                                <span className="dot" />
-                                {chat.status.data?.activity || chat.state}
-                            </span>
-                            <button
-                                className="chip"
-                                onClick={() => chat.cancel.mutate()}
-                                disabled={sending || !online || chat.cancel.isPending}
-                            >
-                                Cancel work
-                            </button>
-                        </div>
-                        <Problem error={chat.status.error} retry={chat.status.refetch} />
-                        <Problem error={chat.cancel.error} />
-                    </>
-                )}
-                {preview && !privateMode && !id && !chat.attachments.length && (
-                    <div id="voiceNotice" className="voiceNotice">
-                        {ready ? (
-                            <>
-                                <Icon name="wave" />{' '}
-                                <span>
-                                    Mic streams to your host. Pauses save turns and can run
-                                    authorized reads. Replies play aloud.
+
+                    <Problem error={chat.error} />
+                    {id && (
+                        <>
+                            <div className="between">
+                                <span className="chatActivity flex" role="status">
+                                    <span className="dot" />
+                                    {chat.cancel.isPending
+                                        ? 'Cancelling…'
+                                        : chat.status.data?.activity || chat.state}
                                 </span>
-                            </>
-                        ) : (
-                            <>
-                                <span>{reason}</span>{' '}
-                                <button className="signal" onClick={setup}>
-                                    Voice settings
+                                <button
+                                    className="chip"
+                                    onClick={() => chat.cancel.mutate()}
+                                    disabled={sending || !online || chat.cancel.isPending}
+                                >
+                                    Cancel work
                                 </button>
-                                {retry && (
-                                    <IconButton
-                                        name="refresh"
-                                        label="Retry voice"
-                                        onClick={() => void retry()}
-                                    />
-                                )}
-                            </>
-                        )}
-                    </div>
-                )}
-                <Composer
-                    key={scope}
-                    chat={chat}
-                    name={name}
-                    privateMode={privateMode}
-                    actions={actions}
-                    start={start}
-                    field={field}
-                />
-            </div>
+                            </div>
+                            <Problem error={chat.status.error} retry={chat.status.refetch} />
+                            <Problem error={chat.cancel.error} />
+                        </>
+                    )}
+                    {!privateMode && !id && !chat.attachments.length && (
+                        <div id="voiceNotice" className="voiceNotice">
+                            {checking ? (
+                                <span className="loadingSignal" role="status">
+                                    <span aria-hidden="true">
+                                        <i />
+                                        <i />
+                                        <i />
+                                    </span>
+                                    Checking microphone support…
+                                </span>
+                            ) : ready ? (
+                                <>
+                                    <Icon name="wave" />{' '}
+                                    <span>
+                                        Mic streams to your host. Pauses save turns and allow
+                                        authorized reads. Replies play aloud.
+                                    </span>
+                                </>
+                            ) : (
+                                <>
+                                    <span>{reason}</span>{' '}
+                                    <button className="signal" onClick={setup}>
+                                        Voice settings
+                                    </button>
+                                    {retry && (
+                                        <IconButton
+                                            name="refresh"
+                                            label="Retry voice"
+                                            onClick={() => void retry()}
+                                        />
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    )}
+                    <Composer
+                        key={scope}
+                        chat={chat}
+                        name={name}
+                        privateMode={privateMode}
+                        actions={actions}
+                        start={start}
+                        checkingVoice={checking}
+                        field={field}
+                    />
+                </div>
+            )}
+            {!showChat && !privateMode && !id && peek}
         </>
     );
 }

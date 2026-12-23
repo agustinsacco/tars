@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, preview, useConnection } from './api';
+import { ApiError, useConnection } from './api';
 import { IconButton, Row, Tile } from './ui';
 import './RealtimeProfile.css';
 
@@ -82,7 +82,7 @@ export function LiveSetup({
     screen,
     open
 }: {
-    screen: 'listening' | 'compute' | 'both';
+    screen: 'listening' | 'compute';
     open: (section: 'studio' | 'compute' | 'speech' | 'live') => void;
 }) {
     const { api, online } = useConnection();
@@ -144,8 +144,8 @@ export function LiveSetup({
         return (
             <>
                 <p role="alert">
-                    Live setup is unavailable. Check for a host update or use Classic
-                    {preview ? ' in Settings → Advanced' : ''}.
+                    Live setup is unavailable. Check for a host update or use Classic in Settings →
+                    Advanced.
                 </p>
                 <button
                     className="soft"
@@ -218,8 +218,8 @@ export function LiveSetup({
                 )}
                 {!view.supported ? (
                     <p>
-                        Use Classic{preview ? ' in Settings → Advanced' : ''} on this host. Live
-                        requires Linux x86-64, Python 3.12, Bubblewrap and a systemd user service.
+                        Use Classic in Settings → Advanced on this host. Live requires Linux x86-64,
+                        Python 3.12, Bubblewrap and a systemd user service.
                     </p>
                 ) : (
                     ((write.error && write.variables.action !== 'configure') ||
@@ -303,7 +303,7 @@ export function LiveSetup({
                     <small id="live-pause-hint">
                         Live waits for this much silence before replying. Choose Patient if it cuts
                         you off. Adaptive pause can wait longer for unfinished sentences. See{' '}
-                        {preview ? 'Intelligence' : 'Live intelligence'}.
+                        Intelligence.
                     </small>
                     <div className="flex">
                         {changed && (
@@ -523,11 +523,7 @@ export function LiveSetup({
                 <Row
                     icon="mic"
                     title="Voice Studio"
-                    detail={
-                        preview
-                            ? 'Choose the voice for spoken replies'
-                            : 'Choose the voice shared by Live and Classic'
-                    }
+                    detail="Choose the voice for spoken replies"
                     onClick={() => open('studio')}
                 />
             </div>

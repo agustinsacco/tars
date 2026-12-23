@@ -93,10 +93,10 @@ async function launch(page: Page) {
     });
     await page.goto('/');
     const settings = page.getByRole('button', { name: 'Settings', exact: true });
-    const panel = page.getByRole('dialog', { name: 'Live intelligence' });
+    const panel = page.getByRole('dialog', { name: 'Intelligence' });
     const open = async () => {
         await settings.click();
-        await page.getByText('Live intelligence', { exact: true }).click();
+        await page.getByText('Intelligence', { exact: true }).click();
         await expect(panel.getByLabel('Live instructions')).toBeVisible();
     };
     return { state, panel, settings, open, writes, reads: () => reads };
@@ -261,23 +261,23 @@ test('closing discards instructions; private scope has no navigation or intellig
     expect(reads()).toBe(0);
     await open();
     await panel.getByLabel('Live instructions').fill('Unsaved example');
-    await panel.getByText('How I respond').click();
+    await panel.getByText('Assistant').click();
     await expect(page.getByLabel('Assistant name')).toBeVisible();
     await page.keyboard.press('Escape');
     await page.keyboard.press('Control+k');
-    await page.getByRole('dialog').getByText('Live intelligence').click();
+    await page.getByRole('dialog').getByText('Intelligence').click();
     await expect(panel.getByLabel('Live instructions')).toHaveValue('');
-    await panel.getByText('Voice & touch').click();
+    await panel.getByText('Voice', { exact: true }).click();
     await expect(page.getByLabel('Speaking speed')).toBeVisible();
     await page.keyboard.press('Escape');
     const previous = reads();
     await page.getByRole('button', { name: 'Privacy and scope' }).click();
     await page.getByRole('switch', { name: /Private conversation/ }).click();
     await settings.click();
-    await expect(page.getByText('Live intelligence')).toHaveCount(0);
+    await expect(page.getByText('Intelligence')).toHaveCount(0);
     await page.keyboard.press('Control+k');
     await expect(page.getByRole('dialog')).toBeVisible();
-    await expect(page.getByText('Live intelligence')).toHaveCount(0);
+    await expect(page.getByText('Intelligence')).toHaveCount(0);
     expect(reads()).toBe(previous);
     expect(writes).toEqual([]);
 });
@@ -310,7 +310,7 @@ test('offers CLI and OAuth side by side and links only explicitly selected reads
         });
     });
     await settings.click();
-    await page.getByText('Accounts & tools', { exact: true }).click();
+    await page.getByText('Tools & connections', { exact: true }).click();
     await expect(page.getByRole('button', { name: 'Connect Google' })).toBeVisible();
     await page.getByRole('button', { name: 'Use Google Workspace CLI' }).click();
     await page.getByLabel('Primary email address').fill('owner@example.test');
@@ -364,7 +364,7 @@ test('an incompatible host does not expose controls or issue writes until an exp
         { times: 1 }
     );
     await settings.click();
-    await page.getByText('Live intelligence', { exact: true }).click();
+    await page.getByText('Intelligence', { exact: true }).click();
     await expect(panel.getByRole('alert')).toContainText('unavailable');
     await expect(panel.getByLabel('Live instructions')).toHaveCount(0);
     await panel.getByRole('button', { name: 'Try again' }).click();
@@ -380,8 +380,8 @@ test('Core first is host-gated and opening Intelligence from Voice preserves a s
     state.coreFirst = true;
     state.settings = { ...balanced, core: 'frequent' };
     await settings.click();
-    await page.getByText('Voice & touch', { exact: true }).click();
-    await page.getByRole('dialog').getByText('Live intelligence', { exact: true }).click();
+    await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
+    await page.getByRole('dialog').getByText('Intelligence', { exact: true }).click();
     const route = panel.getByLabel('Ask Core for help');
     await expect(route).toHaveValue('frequent');
     await route.selectOption('first');
