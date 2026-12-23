@@ -1,0 +1,42 @@
+.scroll.settings-index {
+    padding-block: 20px 32px;
+    padding-inline: max(16px, (100% - 680px) / 2);
+}
+.settings-index .cell {
+    padding: 0;
+    border-radius: 14px;
+}
+.settings-index .row {
+    padding: 13px 15px;
+    border-radius: 0;
+}
+.settings-index .row:first-child {
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+}
+.settings-index .row:last-child {
+    border-end-start-radius: inherit;
+    border-end-end-radius: inherit;
+}
+.settings-index .row b {
+    font-size: 15px;
+}
+.settings-index .eyebrow {
+    padding-inline: 4px;
+    font-size: 11px;
+}
+.settings-index .row:focus-visible {
+    outline-offset: -2px;
+}
+.traits .trait input[type='range'],
+.intelligence .intelligence-range input,
+.traceLog .traceStamp button,
+.account-panel .account-setup summary {
+    min-height: 44px;
+}
+.traceLog .traceStamp button {
+    color: var(--signal);
+}
+.traceLog .field textarea {
+    font: 12px/1.5 var(--code);
+}

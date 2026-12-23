@@ -124,7 +124,7 @@ export function LiveSetup({
         if (view) void cache.invalidateQueries({ queryKey: ['realtime/status'] });
     }, [view?.stage, view?.ready, view?.language, view?.pauseMs, cache]);
 
-    if (!online) return <p>Reconnect to manage Live on your host.</p>;
+    if (!online) return <p role="status">Reconnect to manage Live on your host.</p>;
     if (setup.isPending) return <p role="status">Checking your host…</p>;
     if (
         setup.error ||
@@ -144,10 +144,15 @@ export function LiveSetup({
         return (
             <>
                 <p role="alert">
-                    Live setup is unavailable. Check for a host update or use Classic.
+                    Live setup is unavailable. Check for a host update or use Classic
+                    {preview ? ' in Settings → Advanced' : ''}.
                 </p>
-                <button className="soft" onClick={() => void setup.refetch()}>
-                    Check again
+                <button
+                    className="soft"
+                    disabled={setup.isFetching}
+                    onClick={() => void setup.refetch()}
+                >
+                    {setup.isFetching ? 'Checking…' : 'Check again'}
                 </button>
             </>
         );
@@ -166,7 +171,11 @@ export function LiveSetup({
                 <div className="flex">
                     <Tile name="wave" signal={view.ready} />
                     <div className="grow" role="status">
-                        <h3>{status(view)}</h3>
+                        <h3>
+                            {write.isPending && write.variables.action !== 'configure'
+                                ? 'Updating Live…'
+                                : status(view)}
+                        </h3>
                         {view.supported && (
                             <p className="sub">
                                 {view.installed &&
@@ -209,8 +218,8 @@ export function LiveSetup({
                 )}
                 {!view.supported ? (
                     <p>
-                        Use Classic on this host. Live requires Linux x86-64, Python 3.12,
-                        Bubblewrap and a systemd user service.
+                        Use Classic{preview ? ' in Settings → Advanced' : ''} on this host. Live
+                        requires Linux x86-64, Python 3.12, Bubblewrap and a systemd user service.
                     </p>
                 ) : (
                     ((write.error && write.variables.action !== 'configure') ||
@@ -224,13 +233,27 @@ export function LiveSetup({
                     )
                 )}
             </div>
+            {screen === 'listening' && (
+                <div className="cell">
+                    <Row
+                        icon="host"
+                        title="Voice infrastructure"
+                        detail={
+                            view.ready
+                                ? 'Manage Live, downloads & services'
+                                : 'Check requirements and set up Live'
+                        }
+                        onClick={() => open('compute')}
+                    />
+                </div>
+            )}
             {view.supported && screen !== 'compute' && (
                 <div className="card stack">
                     <div className="eyebrow">Next Live session · All devices</div>
-                    <h3>Speech to text</h3>
+                    <h3>How Live listens</h3>
                     <p className="sub">
-                        Nemotron 3.5 transcribes speech on the host CPU. Choose the language you
-                        speak, or use automatic detection if you switch languages.
+                        Choose the language you speak, or use automatic detection if you switch
+                        languages.
                     </p>
                     <label className="field">
                         Recognition language
@@ -278,9 +301,8 @@ export function LiveSetup({
                         ))}
                     </div>
                     <small id="live-pause-hint">
-                        Set how much silence ends your turn (480–1500 ms). Shorter pauses feel
-                        faster but can cut off corrections. Unfinished phrases can take longer,
-                        especially with Adaptive pause in{' '}
+                        Live waits for this much silence before replying. Choose Patient if it cuts
+                        you off. Adaptive pause can wait longer for unfinished sentences. See{' '}
                         {preview ? 'Intelligence' : 'Live intelligence'}.
                     </small>
                     <div className="flex">
@@ -297,16 +319,18 @@ export function LiveSetup({
                             </button>
                         )}
                         <button
-                            className="soft grow"
+                            className="solid grow"
                             disabled={locked || !changed}
                             onClick={() => write.mutate({ action: 'configure', language, pauseMs })}
                         >
-                            Save recognition
+                            {write.isPending && write.variables.action === 'configure'
+                                ? 'Saving…'
+                                : 'Save recognition'}
                         </button>
                     </div>
                     {write.error && write.variables.action === 'configure' && (
                         <small role="alert">
-                            Couldn’t confirm recognition settings. Reopen this screen to check.
+                            Couldn’t confirm recognition settings. Refresh to check what was saved.
                         </small>
                     )}
                     {!changed && write.isSuccess && write.variables.action === 'configure' && (
@@ -341,15 +365,14 @@ export function LiveSetup({
                                     <dd>{gib(view.model.minimumMiB)}</dd>
                                 </dl>
                                 <small>
-                                    Packaged model. The host can lower the context to fit available
-                                    memory. Set the reply budget and tool access in Intelligence.
+                                    The host can limit conversation history to fit available memory.
+                                    Set reply length and tool access in Intelligence.
                                 </small>
                             </details>
                         )}
                         <p className="sub">
-                            Gemma 4 E4B runs through llama.cpp. Use CPU without a GPU, or Vulkan to
-                            offload work to a compatible AMD GPU with Mesa RADV. The host checks
-                            compatibility when you install or start Live.
+                            Gemma answers Live questions on your host. Choose CPU if you’re unsure
+                            or use a compatible AMD graphics card for faster replies.
                         </p>
                         <label className="field">
                             Gemma compute device
@@ -371,11 +394,18 @@ export function LiveSetup({
                                 {view.backends.map((name) => devices[name]).join(', ')}.
                             </small>
                         )}
-                        <small>
-                            This only changes Gemma. Recognition stays on CPU. Speech output is
-                            separate, including optional Gufo on ROCm. Core uses its own model and
-                            provider.
-                        </small>
+                        <details className="modelProfile">
+                            <summary>How the voice services work</summary>
+                            <p className="sub">
+                                Gemma 4 E4B runs through llama.cpp. The AMD option requires Mesa
+                                RADV. Your host checks compatibility when you install or start Live.
+                            </p>
+                            <p className="sub">
+                                Nemotron 3.5 transcribes speech on the host CPU. Speech output is
+                                separate, including optional Gufo on ROCm. Core uses its own model
+                                and provider.
+                            </p>
+                        </details>
                         {(!view.enabled || backend !== view.backend || !installed) && (
                             <small>
                                 End Live audio first. Applying this choice starts or restarts Live
@@ -430,10 +460,9 @@ export function LiveSetup({
                         <div className="card stack">
                             <h3>Live service · {devices[view.backend]}</h3>
                             <small>
-                                End Live audio on all devices first. Start and Stop don’t change
-                                startup at login. Restart reloads the models on the host. Disable
-                                stops Live and turns off automatic startup without removing
-                                downloads.
+                                End Live audio on all devices first. Stop is temporary. Restart
+                                reloads the models. Disable stops Live and turns off automatic
+                                startup without removing downloads.
                             </small>
                             <div className="live-actions">
                                 {view.running ? (
@@ -475,20 +504,12 @@ export function LiveSetup({
                 </>
             )}
             <div className="cell">
-                {screen === 'listening' && (
-                    <Row
-                        icon="host"
-                        title="Voice infrastructure"
-                        detail="Gemma compute device, downloads & services"
-                        onClick={() => open('compute')}
-                    />
-                )}
                 {screen === 'compute' && (
                     <>
                         <Row
                             icon="wave"
                             title="Listening & recognition"
-                            detail="Nemotron on CPU · Language & pause"
+                            detail="Language and pause before replying"
                             onClick={() => open('live')}
                         />
                         <Row

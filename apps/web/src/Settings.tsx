@@ -18,6 +18,7 @@ import { VoiceManager } from './VoiceManager';
 import { AccountManager } from './AccountManager';
 import type { AudioPrefs, Mode } from './voice';
 import { speakingSpeeds, temporarySpeed } from './workspace';
+import './Settings.css';
 
 export const sections = {
     updates: 'Updates',
@@ -49,22 +50,15 @@ export function Updates() {
     return (
         <>
             <div className="card stack">
-                <div className="eyebrow">Web · {host.host}</div>
-                <b>Development preview</b>
-                <p>
-                    This interface uses your real host, conversation and settings. Reload after a
-                    preview update. End voice and finish active work first.
-                </p>
-                <a className="chip" href="/">
-                    Return to the regular app
-                </a>
-            </div>
-            <div className="card stack">
-                <b>Server releases</b>
+                <div className="eyebrow">{host.host}</div>
+                <h3>Web app &amp; server</h3>
                 {import.meta.env.VITE_PREVIEW_VERSION && (
-                    <small>Preview built for TARS {import.meta.env.VITE_PREVIEW_VERSION}</small>
+                    <small>Web app · TARS {import.meta.env.VITE_PREVIEW_VERSION}</small>
                 )}
-                <p>Server upgrades are managed on the host.</p>
+                <p>
+                    Update TARS on your host, then reload this page. Finish any active conversations
+                    or tasks before updating.
+                </p>
                 {!mobile && (
                     <a
                         className="chip"
@@ -77,7 +71,7 @@ export function Updates() {
                 )}
             </div>
             <div className="card stack">
-                <b>Android app</b>
+                <h3>Android app</h3>
                 {window.__TARS_UPDATES__ ? (
                     <button className="soft" onClick={() => native({ type: 'updates' })}>
                         Check for Android updates
@@ -87,8 +81,8 @@ export function Updates() {
                 ) : (
                     <>
                         <p>
-                            Open the newest TARS Android release on your phone. Download tars.apk
-                            and choose Update, not Uninstall.
+                            On your phone, download tars.apk from the latest release and choose
+                            Update, not Uninstall.
                         </p>
                         <a
                             className="chip"
@@ -116,14 +110,23 @@ export function SettingsView({
         query = useSnapshot('settings'),
         settings = query.data;
     return (
-        <div className="scroll stack">
+        <div className="scroll stack settings-index">
             <h1>Settings</h1>
-            <Loading query={query} />
+            {online ? (
+                <Loading query={query} />
+            ) : (
+                <p role="status">Offline. Reconnect to update settings on your host.</p>
+            )}
+            {preview && <h2 className="eyebrow label">Conversation</h2>}
             <div className="cell">
                 <Row
                     icon="wave"
                     title={preview ? sections.persona : settings?.name || 'Assistant'}
-                    detail={settings && `${settings.tone} humor · ${settings.detail} replies`}
+                    detail={
+                        preview
+                            ? `${settings?.name || 'TARS'} · Name, personality & reply style`
+                            : settings && `${settings.tone} humor · ${settings.detail} replies`
+                    }
                     signal
                     onClick={() => open('persona')}
                 />
@@ -132,13 +135,26 @@ export function SettingsView({
                     title={sections.sound}
                     detail={
                         preview
-                            ? 'Voice Studio, listening, speed & interruptions'
+                            ? privateMode
+                                ? 'Voice Studio & playback'
+                                : 'Voice Studio, listening & playback'
                             : privateMode
                               ? 'Classic voice & device controls'
                               : 'Voice identity, device & diagnostics'
                     }
                     onClick={() => open('sound')}
                 />
+                {preview && !privateMode && (
+                    <Row
+                        icon="star"
+                        title={sections.intelligence}
+                        detail="How Live answers and what it can look up"
+                        onClick={() => open('intelligence')}
+                    />
+                )}
+            </div>
+            <h2 className="eyebrow label">{preview ? 'Personalization' : 'Intelligence'}</h2>
+            <div className="cell">
                 <Row
                     icon="pulse"
                     title={sections.pulse}
@@ -148,10 +164,7 @@ export function SettingsView({
                     }
                     onClick={() => open('pulse')}
                 />
-            </div>
-            <div className="eyebrow label">{preview ? 'Personalization' : 'Intelligence'}</div>
-            <div className="cell">
-                {!privateMode && (
+                {!preview && !privateMode && (
                     <Row
                         icon="wave"
                         title={sections.intelligence}
@@ -170,22 +183,22 @@ export function SettingsView({
                 <Row
                     icon="memory"
                     title="Memory"
-                    detail="Sources, revisions & corrections"
+                    detail="Review and correct saved facts"
                     onClick={() => open('memory')}
                 />
                 <Row
                     icon="shield"
                     title={sections.privacy}
-                    detail={privateMode ? 'Private session' : 'Personal'}
+                    detail={privateMode ? 'Private session' : 'Personal session'}
                     onClick={() => open('privacy')}
                 />
             </div>
-            <div className="eyebrow label">Access</div>
+            <h2 className="eyebrow label">Connections</h2>
             <div className="cell">
                 <Row
                     icon="link"
                     title={sections.accounts}
-                    detail="Provider & connection status"
+                    detail="Calendar and email access"
                     onClick={() => open('accounts')}
                 />
                 <Row
@@ -200,51 +213,40 @@ export function SettingsView({
                     detail={online ? 'Connected' : 'Disconnected'}
                     onClick={() => open('host')}
                 />
+            </div>
+            <h2 className="eyebrow label">System</h2>
+            <div className="cell">
                 <Row
                     icon="terminal"
                     title="Activity"
                     detail="Conversation and inbox records"
                     onClick={() => open('activity')}
                 />
-            </div>
-            {mobile && '__tarsDuplex' in window && !!window.__tarsDuplex && (
-                <div className="cell">
-                    <Row
-                        icon="shield"
-                        title="Screenshot settings"
-                        detail="Allowing screenshots can expose private messages and account details to other apps."
-                        onClick={() =>
-                            window.ReactNativeWebView?.postMessage(
-                                JSON.stringify({ type: 'screenshots' })
-                            )
-                        }
-                    />
-                </div>
-            )}
-            {preview && (
-                <div className="cell">
-                    <Row
-                        icon="refresh"
-                        title={sections.updates}
-                        detail="Web, Android & server releases"
-                        onClick={() => open('updates')}
-                    />
-                    {!privateMode && (
+                {preview && (
+                    <>
                         <Row
-                            icon="pulse"
-                            title={sections.diagnostics}
-                            detail="Voice timing, activity & feedback"
-                            onClick={() => open('diagnostics')}
+                            icon="refresh"
+                            title={sections.updates}
+                            detail="Web, Android & server releases"
+                            onClick={() => open('updates')}
                         />
-                    )}
-                    <Row
-                        icon="settings"
-                        title={sections.advanced}
-                        detail="Models, services & fallback"
-                        onClick={() => open('advanced')}
-                    />
-                </div>
-            )}
+                        {!privateMode && (
+                            <Row
+                                icon="pulse"
+                                title={sections.diagnostics}
+                                detail="Voice timing, activity & feedback"
+                                onClick={() => open('diagnostics')}
+                            />
+                        )}
+                        <Row
+                            icon="settings"
+                            title={sections.advanced}
+                            detail="Models, speech services & Classic voice"
+                            onClick={() => open('advanced')}
+                        />
+                    </>
+                )}
+            </div>
             {!preview && window.__TARS_UPDATES__ && (
                 <button className="soft" onClick={() => native({ type: 'updates' })}>
                     Check for Android updates
@@ -306,12 +308,14 @@ export function Preferences({
     return (
         <form
             className="stack"
+            aria-busy={save.isPending}
             onSubmit={(e) => {
                 e.preventDefault();
+                if (!online || save.isPending || (section === 'persona' && !validName)) return;
                 save.mutate({ method: 'PATCH', body: patch });
             }}
         >
-            <div className="eyebrow">Host preference · All devices</div>
+            <div className="eyebrow">Applies to all devices</div>
             {section === 'persona' ? (
                 <>
                     <label className="field">
@@ -319,11 +323,13 @@ export function Preferences({
                         <input
                             required
                             maxLength={48}
+                            aria-invalid={!validName}
+                            aria-describedby={!validName ? 'assistant-name-error' : undefined}
                             value={name}
                             onChange={(e) => setName(e.target.value)}
                         />
                         {!validName && (
-                            <small>
+                            <small id="assistant-name-error" role="alert">
                                 Use letters, numbers, spaces, periods, apostrophes or hyphens.
                             </small>
                         )}
@@ -372,12 +378,13 @@ export function Preferences({
                     <p>Delivery rules are applied by the host. Check your inbox for updates.</p>
                 </>
             )}
+            {!online && <p role="status">Reconnect to save your changes.</p>}
             <Problem error={save.error} />
             <button
                 className="solid"
                 disabled={!online || save.isPending || (section === 'persona' && !validName)}
             >
-                Save settings
+                {save.isPending ? 'Saving…' : 'Save settings'}
             </button>
         </form>
     );
@@ -408,7 +415,7 @@ export function Sound({
                 <Row
                     icon="mic"
                     title={sections.studio}
-                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Edit tone, pitch, delivery, pace, accent & texture' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
+                    detail={`${coreVoice ? `${coreVoice} · ` : ''}${preview ? 'Choose or design a voice' : privateMode ? 'Classic replies' : 'Live & Classic replies'}`}
                     onClick={() => open('studio')}
                 />
                 {!privateMode && (
@@ -424,7 +431,7 @@ export function Sound({
                     <Row
                         icon="star"
                         title={sections.intelligence}
-                        detail="How Gemma answers, when to ask Core & which tools can read"
+                        detail="Reply style, instructions & read-only tools"
                         onClick={() => open('intelligence')}
                     />
                 )}
@@ -434,15 +441,15 @@ export function Sound({
                     <Row
                         icon="host"
                         title={sections.compute}
-                        detail="Gemma compute device, memory, downloads & services"
+                        detail={
+                            ready ? 'Manage Live, downloads & services' : 'Set up Live on your host'
+                        }
                         onClick={() => open('compute')}
                     />
                 </div>
             )}
             <div className="eyebrow label">This device · Playback</div>
-            <small>
-                Changes save automatically here. They apply the next time you start audio.
-            </small>
+            <small>Saved automatically. Changes apply next time you start audio.</small>
             <div className="cell">
                 {!preview && (
                     <Row
@@ -457,7 +464,7 @@ export function Sound({
                 <Row
                     icon="talk"
                     title="Interrupt by speaking"
-                    detail="In Live, speak over a reply to keep talking. Ask for lookups after playback. Interrupting doesn’t cancel work."
+                    detail="Speak over a reply to interrupt it. This doesn’t cancel work in progress."
                     checked={prefs.barge}
                     onClick={() => change({ ...prefs, barge: !prefs.barge })}
                 />
@@ -485,9 +492,8 @@ export function Sound({
                         }
                     />
                     <small>
-                        Live listens for sustained sound. Gentle (160 ms) ignores more brief noises.
-                        Balanced (100 ms) is the default. Quick (60 ms) reacts sooner. Keep talking
-                        when you interrupt. For lookups, wait until playback ends.
+                        Gentle (160 ms) ignores brief noises. Balanced (100 ms) is the default.
+                        Quick (60 ms) reacts sooner. For lookups, wait until the reply ends.
                     </small>
                 </>
             )}
@@ -498,8 +504,8 @@ export function Sound({
                 onChange={(speed) => change({ ...prefs, speed })}
             />
             <small>
-                Play replies slower or faster (0.75×–1.5×). Normal is 1.0×. This doesn’t change how
-                long TARS waits for you or how fast it prepares an answer.
+                Adjust playback (0.75×–1.5×). This won’t change how long TARS waits for you to
+                finish speaking.
             </small>
             {temporarySpeed(prefs.speed) && (
                 <small>This speed is temporary. Update the Android app to save it.</small>
@@ -528,6 +534,7 @@ export function Sound({
                 accept="audio/*"
                 onChange={(e) => {
                     const clip = e.target.files?.[0];
+                    e.target.value = '';
                     if (clip) begin('local clip', clip);
                 }}
             />
@@ -566,8 +573,13 @@ export function Speech() {
     const languages = { auto: 'Detect automatically', en: 'English', es: 'Spanish' };
     return (
         <>
-            <VoiceManager />
+            {online && <VoiceManager />}
             <div className="eyebrow">Dictation &amp; Classic · All devices</div>
+            {online ? (
+                <Loading query={settings} />
+            ) : (
+                <p role="status">Reconnect to manage speech services and language.</p>
+            )}
             <fieldset
                 disabled={!online || !settings.data || recognition.isPending}
                 className="recognition"
@@ -592,6 +604,7 @@ export function Speech() {
                     if you switch languages. Qwen ASR detects the language automatically. Live has
                     its own recognition settings.
                 </p>
+                {recognition.isPending && <small role="status">Saving language…</small>}
                 <Problem error={recognition.error} />
             </fieldset>
         </>
@@ -657,7 +670,11 @@ export function Devices({ pair }: { pair: () => void }) {
                 </span>
                 <small>{host.fingerprint}</small>
             </div>
-            <Loading query={devices} />
+            {online ? (
+                <Loading query={devices} />
+            ) : (
+                <p role="status">Reconnect to manage devices.</p>
+            )}
             <div className="cell">
                 <Row
                     icon="plus"
@@ -675,8 +692,12 @@ export function Devices({ pair }: { pair: () => void }) {
                     />
                 ))}
             </div>
-            <button className="soft" onClick={() => void devices.refetch()}>
-                Refresh devices
+            <button
+                className="soft"
+                disabled={!online || devices.isFetching}
+                onClick={() => void devices.refetch()}
+            >
+                {devices.isFetching ? 'Refreshing…' : 'Refresh devices'}
             </button>
             <button className="danger" onClick={() => setForget(true)}>
                 Sign out
@@ -695,7 +716,11 @@ export function Browser() {
     const paused = state === 'paused';
     return (
         <>
-            <Loading query={browser} />
+            {online ? (
+                <Loading query={browser} />
+            ) : (
+                <p role="status">Reconnect to manage the browser.</p>
+            )}
             {browser.data && (
                 <>
                     <div className="card stack">
@@ -731,7 +756,9 @@ export function Browser() {
                             </button>
                         </form>
                     ) : state === 'unavailable' || state === 'disabled' ? (
-                        <div className="ghost">Browser service unavailable.</div>
+                        <div className="ghost" role="status">
+                            The browser is unavailable. Check that it’s enabled on your host.
+                        </div>
                     ) : (
                         <>
                             <button
