@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.65.0](https://github.com/agustinsacco/tars/compare/v1.64.0...v1.65.0) (2026-12-23)
+
+
+### Features
+
+* modularize Live inference, ground inbox follow-ups and confirm Android playback ([#229](https://github.com/agustinsacco/tars/issues/229)) ([c6c5cd8](https://github.com/agustinsacco/tars/commit/c6c5cd8b1cb139df52cc34afab5f4b84f7551d60))
+
 ## [1.64.0](https://github.com/agustinsacco/tars/compare/v1.63.0...v1.64.0) (2026-12-21)
 
 
