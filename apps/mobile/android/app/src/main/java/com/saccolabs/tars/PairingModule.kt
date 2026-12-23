@@ -78,7 +78,9 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
             } else if (requestCode == scanRequest) {
                 val scan = ScanIntentResult.parseActivityResult(resultCode, data)
                 result = null
-                promise.resolve(scan.contents?.takeIf { it.length <= 4096 })
+                val code = scan.contents?.takeIf { it.length <= 4096 }
+                if (code != null) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                promise.resolve(if (resultCode == Activity.RESULT_FIRST_USER) "" else code)
             }
         }
     }
@@ -124,7 +126,8 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
 
     @ReactMethod fun scan(promise: Promise) = launch(promise) {
         val scan = ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-            .setBeepEnabled(false).setPrompt("Scan the invite on your Tars host")
+            .setCaptureActivity(InviteScanner::class.java).setOrientationLocked(false)
+            .setBeepEnabled(false).setBarcodeImageEnabled(false)
         it.startActivityForResult(scan.createScanIntent(it), scanRequest)
     }
 
@@ -132,7 +135,7 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
         it.startActivityForResult(Intent(it, CompanionActivity::class.java), openRequest)
     }
 
-    @ReactMethod fun saved(promise: Promise) = run(promise, "Cannot unlock pairing. Forget and pair again.") {
+    @ReactMethod fun saved(promise: Promise) = run(promise, "Cannot unlock the saved pairing. Unlock your phone and retry.") {
         store.load()?.identity?.origin
     }
 
@@ -141,6 +144,10 @@ class PairingModule(private val context: ReactApplicationContext) : ReactContext
         pending = null
         DeviceReminders.clearPairing(context)
         null
+    }
+
+    @ReactMethod fun lastIssue(promise: Promise) = run(promise, "Cannot check connection status.") {
+        store.lastIssue()
     }
 
     @ReactMethod fun reminderStatus(promise: Promise) = run(promise, "Cannot read reminder settings.") {

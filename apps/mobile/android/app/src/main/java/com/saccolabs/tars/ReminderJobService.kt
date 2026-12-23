@@ -53,8 +53,11 @@ class ReminderJobService : JobService() {
             val settings = channel.readReminder(ReminderRead.SETTINGS)
             val inbox = channel.readReminder(ReminderRead.INBOX)
             DeviceReminders.deliver(this, session, optIn, inbox, settings) { !attempt.stopped }
-        } catch (_: PairingRevoked) {
-            DeviceReminders.clearPairing(this, session)
+        } catch (_: PairingRejected) {
+            if (!attempt.stopped) {
+                DeviceReminders.pauseChecks(this, session)
+                SessionStore(this).noteIssue(session, "REMINDERS")
+            }
         }
     }
 

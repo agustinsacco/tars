@@ -36,7 +36,9 @@ internal object DeviceReminders {
     }
 
     fun status(context: Context): String = synchronized(SessionStore.lock) {
-        if (SessionStore(context).reminders().optIn == null) "off"
+        val store = SessionStore(context)
+        if (store.reminders().optIn == null) "off"
+        else if (store.suspended()) "paused"
         else if (allowed(context)) "on" else "blocked"
     }
 
@@ -52,6 +54,7 @@ internal object DeviceReminders {
             return@synchronized "off"
         }
         checkNotNull(store.load())
+        check(!store.suspended())
         manager(context).createNotificationChannel(NotificationChannel(CHANNEL, "Reminders",
             NotificationManager.IMPORTANCE_DEFAULT).apply { lockscreenVisibility = Notification.VISIBILITY_SECRET })
         if (!allowed(context)) return@synchronized "blocked"
@@ -75,7 +78,17 @@ internal object DeviceReminders {
         }
     }
 
+    fun pauseChecks(context: Context, session: Session) = synchronized(SessionStore.lock) {
+        val store = SessionStore(context)
+        if (session.matches(store.load())) {
+            try { store.suspendReminders(true) } finally { cancel(context) }
+        }
+    }
+
     fun onOpen(context: Context, session: Session) = synchronized(SessionStore.lock) {
+        val store = SessionStore(context)
+        if (!session.matches(store.load())) return@synchronized
+        store.suspendReminders(false)
         if (ready(context, session)) {
             ensurePeriodic(context)
             schedule(context, REFRESH, Instant.now(), keepEarlier = true)
@@ -93,6 +106,7 @@ internal object DeviceReminders {
     fun snapshot(context: Context): Pair<Session, String>? = synchronized(SessionStore.lock) {
         if (!allowed(context)) return@synchronized null
         val store = SessionStore(context)
+        if (store.suspended()) return@synchronized null
         val optIn = store.reminders().optIn ?: return@synchronized null
         val session = store.load() ?: return@synchronized null
         session to optIn
@@ -103,7 +117,7 @@ internal object DeviceReminders {
         val items = inboxReminders(inbox)
         synchronized(SessionStore.lock) {
             val store = SessionStore(context)
-            if (!active() || !allowed(context) || !session.matches(store.load())) return
+            if (!active() || store.suspended() || !allowed(context) || !session.matches(store.load())) return
             val state = store.reminders()
             if (state.optIn != optIn) return
             val now = Instant.now()
@@ -121,7 +135,7 @@ internal object DeviceReminders {
 
     private fun ready(context: Context, session: Session): Boolean {
         val store = SessionStore(context)
-        return allowed(context) && store.reminders().optIn != null && session.matches(store.load())
+        return !store.suspended() && allowed(context) && store.reminders().optIn != null && session.matches(store.load())
     }
 
     private fun job(context: Context, id: Int) = JobInfo.Builder(id, ComponentName(context, ReminderJobService::class.java))

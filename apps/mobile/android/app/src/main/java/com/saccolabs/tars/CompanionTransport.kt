@@ -16,7 +16,27 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 
-internal class PairingRevoked : Exception()
+internal class PairingRejected : Exception()
+internal class HostChanged : Exception()
+
+// Only fixed categories cross the activity boundary, never exception text, addresses or tokens.
+internal fun connectionIssue(error: Exception): String = when (error) {
+    is PairingRejected -> "AUTH"
+    is HostChanged, is javax.net.ssl.SSLException -> "IDENTITY"
+    is java.io.IOException -> "NETWORK"
+    is java.security.GeneralSecurityException -> "LOCKED"
+    else -> "VERIFY"
+}
+// Verification is read-only, even after a failed write. A stale attempt cannot unlock a page.
+internal fun verifyDevice(expected: Identity, current: () -> Boolean, hello: () -> Identity,
+                          devices: () -> JSONObject) {
+    check(current())
+    if (hello() != expected) throw HostChanged()
+    check(current())
+    val list = devices().getJSONArray("devices")
+    check(current() && (0 until list.length()).any { list.getJSONObject(it).optBoolean("current") })
+}
+
 internal enum class ReminderRead(val path: String) { INBOX("/v2/inbox"), SETTINGS("/v2/settings") }
 
 internal class CompanionTransport(
@@ -100,7 +120,7 @@ internal class CompanionTransport(
         try {
             check(!closed && active.contains(id))
             return call.execute().use { response ->
-                if (response.code == 401) throw PairingRevoked()
+                if (response.code == 401) throw PairingRejected()
                 require(response.code !in 300..399)
                 val bytes = checkNotNull(response.body).readLimited(8L * 1024 * 1024)
                 if (response.code == 200 && method == "GET" && url.encodedPath == "/v2/calendar") calendar(bytes)
@@ -124,11 +144,9 @@ internal class CompanionTransport(
         // Do not reuse idle sockets from the previous network for the pin and identity checks.
         check(!closed && current())
         host.client.connectionPool.evictAll()
-        check(host.hello() == session.identity)
-        check(current())
-        // Hello is public. Require an authenticated response before exposing a retained document.
-        val devices = readAuthenticated("/v2/devices").getJSONArray("devices")
-        check((0 until devices.length()).any { devices.getJSONObject(it).optBoolean("current") })
+        verifyDevice(session.identity, { !closed && current() }, { host.hello() }) {
+            readAuthenticated("/v2/devices")
+        }
     }
 
     fun readReminder(resource: ReminderRead): JSONObject = readAuthenticated(resource.path)
@@ -138,7 +156,7 @@ internal class CompanionTransport(
         call.timeout().timeout(15, TimeUnit.SECONDS)
         check(!closed)
         return call.execute().use { response ->
-            if (response.code == 401) throw PairingRevoked()
+            if (response.code == 401) throw PairingRejected()
             check(response.code == 200)
             JSONObject(checkNotNull(response.body).readLimited(8L * 1024 * 1024).toString(Charsets.UTF_8))
         }

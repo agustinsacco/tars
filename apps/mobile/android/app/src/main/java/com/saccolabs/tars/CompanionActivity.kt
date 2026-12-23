@@ -37,7 +37,6 @@ class CompanionActivity : Activity() {
     companion object {
         private const val MIC_REQUEST = 1
         private const val DUPLEX_MIC_REQUEST = 3
-        private const val REVOKED = "Pairing expired or revoked. Pair again to continue."
     }
 
     private val page = CompanionLifecycle()
@@ -105,8 +104,10 @@ class CompanionActivity : Activity() {
         val previousSession = pairedSession
         if (cover == null) cover = OpeningView(this).also { surface.addView(it) }
         workers.execute {
+            var checking: Session? = null
             try {
                 val session = checkNotNull(store.load())
+                checking = session
                 if (retained != null) check(session.matches(previousSession))
                 val channel = retained ?: CompanionTransport(session) { bytes ->
                     runCatching { DeviceReminders.onCalendar(this, session, bytes) }
@@ -114,16 +115,20 @@ class CompanionActivity : Activity() {
                 try {
                     channel.verifyPairing { attempt == page.generation }
                     check(session.matches(store.load()))
-                } catch (_: PairingRevoked) {
-                    channel.close()
-                    val status = clearPairing(session, REVOKED)
-                    runOnUiThread { if (attempt == page.generation || transport === channel) exit(status) }
+                } catch (_: PairingRejected) {
+                    if (retained == null || attempt == page.generation) channel.close()
+                    if (attempt == page.generation) {
+                        runCatching { DeviceReminders.pauseChecks(this, session) }
+                        runCatching { store.noteIssue(session, "AUTH") }
+                        runOnUiThread { if (attempt == page.generation) exit("AUTH") }
+                    }
                     return@execute
                 } catch (error: Exception) {
                     if (retained == null) channel.close()
                     throw error
                 }
                 val resume = if (retained == null) runCatching { store.workspace(session) }.getOrDefault("") else ""
+                if (attempt == page.generation) runCatching { DeviceReminders.onOpen(this, session) }
                 runOnUiThread {
                     if (isFinishing || !page.verify(attempt)) {
                         if (retained == null) channel.close()
@@ -136,10 +141,11 @@ class CompanionActivity : Activity() {
                         }
                     } else resumeVerifiedPage()
                 }
-                if (attempt == page.generation) runCatching { DeviceReminders.onOpen(this, session) }
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                val issue = connectionIssue(error)
+                if (attempt == page.generation) checking?.let { runCatching { store.noteIssue(it, issue) } }
                 runOnUiThread {
-                    if (attempt == page.generation) exit("Cannot verify the host. Check your network. If its key changed, verify it locally and pair again.")
+                    if (attempt == page.generation) exit(issue)
                 }
             }
         }
@@ -182,7 +188,7 @@ class CompanionActivity : Activity() {
                 if (!page.verified) return channel.blocked()
                 val response = try { channel.asset(request) } catch (_: Exception) { channel.blocked() }
                 if (request.isForMainFrame && response.statusCode != 200) {
-                    runOnUiThread { if (browser === web) exit("Could not load the companion on this host.") }
+                    runOnUiThread { if (browser === web) exit("NETWORK") }
                 }
                 return response
             }
@@ -244,7 +250,7 @@ class CompanionActivity : Activity() {
         surface.addView(view, 0)
         val attempt = page.generation
         view.postDelayed({
-            if (browser === view && page.generation == attempt && !page.ready) exit("Opening Tars timed out. Check your private connection and retry.")
+            if (browser === view && page.generation == attempt && !page.ready) exit("NETWORK")
         }, 30000L)
         view.loadUrl("${host.origin}/")
     }
@@ -267,10 +273,17 @@ class CompanionActivity : Activity() {
                 workers.execute {
                     val response = try {
                         channel.request(message)
-                    } catch (_: PairingRevoked) {
-                        channel.close()
-                        val status = clearPairing(session, REVOKED)
-                        runOnUiThread { if (transport === channel) exit(status) }
+                    } catch (_: PairingRejected) {
+                        if (attempt == page.generation) {
+                            runOnUiThread {
+                                if (transport === channel && attempt == page.generation) {
+                                    channel.close()
+                                    exit("AUTH")
+                                }
+                            }
+                            runCatching { DeviceReminders.pauseChecks(this, session) }
+                            runCatching { store.noteIssue(session, "AUTH") }
+                        }
                         return@execute
                     } catch (_: Exception) {
                         failure
