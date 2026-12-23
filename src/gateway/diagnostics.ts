@@ -110,6 +110,7 @@ const tools = new Set([
     'upcoming_calendar',
     'search_memory',
     'read_mail_headers',
+    'read_inbox_headers',
     'list_skills',
     'list_workers'
 ]);

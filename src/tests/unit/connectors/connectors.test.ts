@@ -487,8 +487,25 @@ if (args[0]==='gmail') {
         assert.equal(params.userId,'me');
         console.log(JSON.stringify({emailAddress:${JSON.stringify(ACCOUNT)}}));
     } else {
+        if (args[3]==='get') {
+            assert.equal(params.format,'metadata');
+            assert.equal(params.id,'fixture');
+            const envelope={id:'fixture',labelIds:['INBOX','UNREAD'], internalDate:String(Date.now()-1000)};
+            if(params.metadataHeaders) {
+                assert.deepEqual(params.metadataHeaders,['From','Subject']);
+                envelope.payload={headers:[{name:'From',value:'fixture@example.test'},{name:'Subject',value:'Garden club'}]};
+            }
+            console.log(JSON.stringify(envelope));
+            process.exit(0);
+        }
         assert.equal(args.slice(0,-2).join(' '),'gmail users messages list');
         assert.equal(params.userId,${JSON.stringify(ACCOUNT)});
+        if(params.labelIds.includes('UNREAD')){
+            assert.deepEqual(params.labelIds,['INBOX','UNREAD']);
+            assert.equal(params.maxResults,3);
+            console.log(JSON.stringify({messages:[{id:'fixture'}]}));
+            process.exit(0);
+        }
         assert.deepEqual(params.labelIds,['INBOX']);
         console.log(JSON.stringify({resultSizeEstimate:0}));
     }
@@ -548,6 +565,16 @@ if (resource === 'calendarList' && method === 'get') {
                 undefined,
                 vi.fn()
             );
+            const inbox = await liveReply(
+                home,
+                'Show my three unread emails',
+                new AbortController().signal,
+                { attachments: [], update() {}, trace },
+                undefined,
+                vi.fn()
+            );
+            expect(inbox).toContain('“Garden club”');
+            expect(trace).toHaveBeenCalledWith('tool_end', 'read_inbox_headers');
             expect(result).toContain('0 matching mail headers');
             expect(result).not.toContain('incomplete');
             expect(trace).toHaveBeenCalledWith('tool_end', 'read_mail_headers');

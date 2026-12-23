@@ -469,6 +469,89 @@ describe('Live conversational answers', () => {
     });
 });
 
+describe('multi-turn voice assistance', () => {
+    const prior: LiveTurn = {
+        ...turn,
+        recent: () => [
+            { role: 'user', text: 'How can I learn to play guitar?' },
+            { role: 'assistant', text: 'Practice changing chords.' }
+        ]
+    };
+    it.each(['Tell me more.', 'Give me an example.', '¿Por qué?', 'Seguí.'])(
+        'continues a conversation directly: %s',
+        async (text) => {
+            engine.route = 'clarify';
+            expect(await liveReply(home, text, signal, prior, workers, reason)).toBe(
+                'Synthetic reply'
+            );
+            expect(engine.requests).toHaveLength(1);
+            expect(engine.requests[0]).toMatchObject({ format: 'text' });
+            expect(JSON.stringify(engine.requests)).toContain('Practice changing chords.');
+            expect(engine.requests[0]).not.toHaveProperty('tools');
+        }
+    );
+    it('retries an empty helpdesk response through tool-free Core with relevant history', async () => {
+        engine.answer = { text: 'Could you clarify what you want?', ms: 10 };
+        expect(await liveReply(home, 'Tell me more.', signal, prior, workers, reason)).toBe(
+            'A longer answer.'
+        );
+        expect(reason).toHaveBeenCalledWith(expect.stringContaining('Practice changing chords.'));
+        expect(reason).toHaveBeenCalledTimes(1);
+    });
+    it('recovers a malformed plan for an independent question without granting any read', async () => {
+        engine.proposals = [{ name: 'workers', args: { injected: true } }];
+        expect(await ask('Which planet has the most moons?')).toBe('A longer answer.');
+        expect(reason).toHaveBeenCalledWith('[]');
+        expect(workers).not.toHaveBeenCalled();
+        expect(trace).toHaveBeenCalledWith('live_bad_call');
+        expect(trace).toHaveBeenCalledWith('live_escalate');
+    });
+    it('a receipt can resolve a date without waiting for a second model decision', async () => {
+        const recent: LiveTurn['recent'] = () => [
+            { role: 'user', text: 'What is on my calendar today?' },
+            { role: 'assistant', text: 'Today: no events.', calendarRead: true }
+        ];
+        await liveReply(home, 'And Friday?', signal, { ...turn, recent }, workers, reason);
+        expect(trace).toHaveBeenCalledWith('tool_start', 'upcoming_calendar');
+        expect(engine.requests).toHaveLength(0);
+    });
+    it('routes inbox reads without asking for a sender, not during overlap or after a bare yes', async () => {
+        const text = 'Check my recent emails';
+        expect(await liveReply(home, text, signal, turn, workers, reason, true)).toContain(
+            'repeat'
+        );
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+        await ask('Yes');
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+        expect(await ask(text)).toContain('No connected mailbox');
+        expect(trace).toHaveBeenCalledWith('tool_start', 'read_inbox_headers');
+        expect(reason).not.toHaveBeenCalled();
+    });
+    it('honours disabled automatic reads on direct requests and follow-ups', async () => {
+        await intelligenceRequest(
+            home,
+            'POST',
+            {
+                action: 'save',
+                settings: { ...intelligence(home), preset: 'Custom', automatic: false },
+                revision: 'default'
+            },
+            signal,
+            testPlanner(home)
+        );
+        const recent: LiveTurn['recent'] = () => [
+            { role: 'user', text: 'Show my 3 unread emails today' },
+            { role: 'assistant', text: 'I found 1 email today.', mailRead: 'current' }
+        ];
+        for (const text of ['Show my 3 unread emails today', 'And yesterday?', 'Which ones?'])
+            expect(
+                await liveReply(home, text, signal, { ...turn, recent }, workers, reason)
+            ).toContain('off');
+        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
+        expect(engine.requests).toHaveLength(0);
+    });
+});
+
 describe('voice routing', () => {
     async function route(core: 'first' | 'off') {
         await intelligenceRequest(

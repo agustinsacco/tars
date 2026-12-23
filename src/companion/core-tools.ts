@@ -510,9 +510,15 @@ export function coreTools(
             }
             return {
                 value: { mail },
-                summary: mail.some((source) => !source.complete)
-                    ? 'Partial results'
-                    : found(mail.reduce((sum, source) => sum + (source.headers?.length ?? 0), 0))
+                summary:
+                    typeof selection !== 'string' &&
+                    !mail.some((source) => source.headers !== undefined)
+                        ? 'Unavailable'
+                        : mail.some((source) => !source.complete)
+                          ? 'Partial results'
+                          : found(
+                                mail.reduce((sum, source) => sum + (source.headers?.length ?? 0), 0)
+                            )
             };
         });
 

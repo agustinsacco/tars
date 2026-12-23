@@ -22,6 +22,7 @@ const names = {
     upcoming_calendar: 'calendar',
     list_skills: 'skills',
     read_mail_headers: 'mail_headers',
+    read_inbox_headers: 'mail_headers',
     search_memory: 'memory'
 };
 const state = resolve(home, 'data/gateway/live');
@@ -49,6 +50,8 @@ try {
             const t = await testPlanner(home)(intelligence(home), key, AbortSignal.timeout(30000));
             console.log('probe', key, JSON.stringify(t));
         }
+    if (process.argv.includes('--dialogue'))
+        await (await import('./dialogue.mjs')).dialogue(liveReply, home);
     if (process.argv.includes('--answers'))
         await (await import('./answers.mjs')).evaluate(dist, home);
     for await (const line of createInterface({ input: process.stdin })) {

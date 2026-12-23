@@ -12,3 +12,7 @@ Use a disposable, owner-only test directory. Never point these scripts at a prod
 4. Count exact ordered route matches. An unexpected read means a requested tool name was absent from the expected list. This does not check arguments, duplicates, returned data or every possible privacy failure. The planner-only script checks date and sender arguments separately and checks for a nonempty memory topic, not semantic equivalence. Review argument validation and grounded replies in the host tests as well. `--answers` checks 20 short responses per sampling preset with literal or pattern checks. This is not a human quality score.
 
 Host times include inference and local fixtures but exclude microphones, endpointing, external providers, real Core work and playback. Never combine them with acoustic latency measurements. Keep only synthetic identifiers, bounded categories, pass counts and numeric timings. Never capture model reasoning or private prompts.
+
+## Synthetic dialogue
+
+Run `node scripts/live-eval/replay.mjs dist /path/to/isolated/agent.sock dev --dialogue </dev/null` after building. The 24 turns exercise bilingual continuations, interruption, corrections and unsupported scopes. The fixture simulates settled receipts after attempted reads, not real account access. The output measures routing, not semantic quality or audible playback.

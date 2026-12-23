@@ -199,3 +199,9 @@ exists, the gateway serves an explicit `503` "not installed" page.
 - **Routing:** unknown extensionless paths fall back to `index.html`.
 - **Caching:** `/assets/*` is immutable; everything else is `no-cache`.
 - **Policy:** the browser CSP allows same-origin connections, the exact WebSocket origin when configured, and same-origin workers (`worker-src 'self'`).
+
+## Live playback and follow-ups
+
+Playback events link to a turn ID. Pending, preparation, waiting for speech, fallback, web or native start, drain, failure and cancellation are distinct. The Android bridge can confirm the AudioTrack playback head. Older builds estimate the drain. Neither a start nor a drain proves audible sound. No PCM, subject or transcript is part of these events.
+
+A date follow-up needs the immediately preceding successful single read on the same device within 120 seconds. A mail result is withheld from later inference. The host checks the new request and enabled operations again.
