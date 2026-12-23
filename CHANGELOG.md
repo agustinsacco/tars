@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.66.0](https://github.com/agustinsacco/tars/compare/v1.65.0...v1.66.0) (2026-12-23)
+
+
+### Features
+
+* make Chat the default and enable connected Android screenshots ([#231](https://github.com/agustinsacco/tars/issues/231)) ([9f537bc](https://github.com/agustinsacco/tars/commit/9f537bcd9f18bab688f984446e97744f8b79b603))
+
 ## [1.65.0](https://github.com/agustinsacco/tars/compare/v1.64.0...v1.65.0) (2026-12-23)
 
 
