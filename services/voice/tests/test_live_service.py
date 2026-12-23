@@ -107,7 +107,10 @@ class LiveServiceTest(unittest.TestCase):
                 patch.object(service, 'ctl', return_value=self.props(enabled=True, active=True)) as ctl:
             self.assertEqual(service.status(self.home, 'cpu'),
                              dict(installed=True, backends=['cpu', 'vulkan'], enabled=True, running=True, backend='vulkan', supported=True,
-                                  availableMiB=12345, freeMiB=9000))
+                                  availableMiB=12345, freeMiB=9000,
+                                  model=dict(id='gemma-4-e4b-it-q4_0', quantization='Q4_0', nativeTools=True,
+                                             thinking=True, maxContext=32768, minimumMiB=10240,
+                                             runtime='llama.cpp', build='llama-b13526')))
             ctl.return_value = self.props(fragment='/operator/private')
             self.assertEqual(service.status(self.home, None)['problem'], 'externally-managed-unit')
             self.assertNotIn('/operator', json.dumps(service.status(self.home, None)))

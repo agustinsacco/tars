@@ -57,6 +57,11 @@ class ModelProfile:
     def contexts(self):
         return tuple(tokens for tokens, _ in self.context_memory_mib)
 
+    def describe(self):
+        """Non-secret packaged capabilities, not a claim about a running process."""
+        return dict(id=self.id, quantization=self.quantization, nativeTools=self.native_tools,
+                    thinking=self.thinking, maxContext=self.contexts[-1], minimumMiB=self.min_memory_mib)
+
     def context_ceiling(self, available_mib):
         return next((tokens for tokens, needed in reversed(self.context_memory_mib) if available_mib >= needed),
                     CONTEXTS[0])

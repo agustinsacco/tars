@@ -3,6 +3,27 @@
     gap: 10px;
     border-radius: 12px;
 }
+.live-setup .modelProfile {
+    border-block: 1px solid #ffffff1a;
+    padding-block: 4px;
+    overflow-wrap: anywhere;
+}
+.modelProfile summary {
+    padding-block: 12px;
+    cursor: pointer;
+}
+.modelProfile dl {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+    margin: 4px 0 12px;
+    font-size: 13px;
+}
+.modelProfile dd {
+    margin: 0;
+    text-align: right;
+    font-family: 'JetBrains Mono', monospace;
+}
 .live-setup progress {
     width: 100%;
     height: 8px;

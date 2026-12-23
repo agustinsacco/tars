@@ -205,6 +205,7 @@ def status(home, requested):
                 problem = 'low-disk'
     result = dict(installed=backend in installed, backends=list(installed), enabled=enabled, running=running, backend=backend,
                   supported=compatible or (backend == 'vulkan' and supported('cpu')), availableMiB=available, freeMiB=free)
+    result['model'] = dict(DEFAULT_MODEL.describe(), runtime='llama.cpp', build=provision.RELEASE_ROOT)
     result.update(progress)
     if problem:
         result['problem'] = problem

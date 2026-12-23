@@ -141,6 +141,28 @@ async function setup(page: Page, start: Partial<LiveSetupView> = {}, preview = f
     };
 }
 
+test('packaged model details are read-only on narrow screens', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    const { panel, writes } = await setup(page, {
+        ...ready,
+        model: {
+            id: 'gemma-4-e4b-it-q4_0',
+            runtime: 'llama.cpp',
+            build: 'llama-b13526',
+            quantization: 'Q4_0',
+            nativeTools: true,
+            thinking: true,
+            maxContext: 32768,
+            minimumMiB: 10240
+        }
+    });
+    await panel.getByText('Model profile · Q4_0').click();
+    await expect(panel.getByText('gemma-4-e4b-it-q4_0')).toBeVisible();
+    await expect(panel).toContainText('llama.cpp · llama-b13526');
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    expect(writes).toEqual([]);
+});
+
 test('owner consent authorizes one download, polls progress, and makes Live available without opening audio', async ({
     page
 }) => {
