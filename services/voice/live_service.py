@@ -17,6 +17,7 @@ import tarfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import live_install as provision
 from live_install import LiveProblem
+from live_models import DEFAULT_MODEL
 from voice_unit import quoted
 
 NAME = 'tars-live.service'
@@ -24,7 +25,7 @@ BWRAP = '/usr/bin/bwrap'
 RENDER = '/dev/dri/renderD128'
 VENDOR = '/sys/class/drm/renderD128/device/vendor'
 RADEON = '/usr/share/vulkan/icd.d/radeon_icd.json'
-MIN_MEMORY_MIB = 10 * 1024
+MIN_MEMORY_MIB = DEFAULT_MODEL.min_memory_mib
 
 
 def available_memory():
@@ -257,8 +258,7 @@ def manage(home, action, requested=None):
 
 def sandbox(home, backend, directory):
     root = home / 'voice/live-v1'
-    agent = Path(__file__).resolve().with_name('live_agent.py')
-    inference = agent.with_name('live_inference.py')
+    code = Path(__file__).resolve().parent
     command = [BWRAP, '--unshare-all', '--unshare-user', '--disable-userns', '--cap-drop', 'ALL',
                '--die-with-parent', '--new-session',
                '--clearenv', '--setenv', 'PATH', '/usr/bin:/bin', '--setenv', 'HOME', '/tmp',
@@ -269,9 +269,10 @@ def sandbox(home, backend, directory):
     if backend == 'vulkan':
         command.extend(['--ro-bind', '/sys', '/sys', '--dev-bind', RENDER, RENDER,
                         '--setenv', 'VK_DRIVER_FILES', RADEON])
-    command.extend(['--ro-bind', str(root), '/models', '--ro-bind', str(root / 'bin' / backend), '/models/bin',
-                    '--ro-bind', str(agent), '/agent/live_agent.py',
-                    '--ro-bind', str(inference), '/agent/live_inference.py', '--bind', str(directory), '/run/live',
+    command.extend(['--ro-bind', str(root), '/models', '--ro-bind', str(root / 'bin' / backend), '/models/bin'])
+    for name in ('live_agent.py', 'live_inference.py', 'live_llama.py', 'live_models.py'):
+        command.extend(['--ro-bind', str(code / name), '/agent/' + name])
+    command.extend(['--bind', str(directory), '/run/live',
                     '/models/env/bin/python', '-I', '-B', '/agent/live_agent.py', 'serve'])
     return command
 

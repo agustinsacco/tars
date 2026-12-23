@@ -1,19 +1,22 @@
-"""Bounded local Gemma inference for the Live agent's private `infer` op.
+"""Bounded local inference for the Live agent's private `infer` op.
 
 The parent process supplies the system prompt, tool definitions and any JSON schema; nothing here
 comes from the speaker directly. Requests are strictly validated, prompts are trimmed to the
 requested context budget, hidden reasoning is dropped and model output only becomes tool calls
-through llama.cpp's native OpenAI `tool_calls`, each checked against its declared parameters.
+through native structured calls, each checked against its declared parameters.
 Nothing here logs prompts, messages, reasoning or results, and no tool is ever executed.
 """
 
+from dataclasses import dataclass
 import json
 import math
 import re
+from typing import Protocol
+
+from live_models import CONTEXTS, ModelProfile
 
 ROLES = ('system', 'user', 'assistant')
 FORMATS = ('native', 'json', 'text')
-CONTEXTS = (4096, 8192, 16384, 32768)
 REQUIRED = ('op', 'messages', 'temperature', 'topP', 'topK', 'thinking', 'maxTokens', 'context', 'format')
 OPTIONAL = ('tools', 'schema')
 
@@ -22,7 +25,7 @@ MAX_MESSAGES = 64
 MAX_TOOLS = 16
 MAX_CALLS = 2
 MAX_OUTPUT_TOKENS = 512
-# Reasoning tokens are generated before the answer and share llama.cpp's output limit.
+# Reasoning tokens are generated before the answer and share the output limit.
 THINKING_TOKENS = 1024
 MAX_DESCRIPTION = 1024
 MAX_SCHEMA_BYTES = 16 * 1024
@@ -53,6 +56,35 @@ class Invalid(Exception):
 
 class Offline(Exception):
     """The model or recognizer did not produce an acceptable result."""
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    name: str
+    arguments: str | dict
+
+
+@dataclass(frozen=True)
+class Completion:
+    content: str | None
+    calls: tuple[ToolCall, ...] = ()
+    truncated: bool = False
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
+class InferenceRuntime(Protocol):
+    """Blocking local adapter. Deadlines use monotonic time across all stages of one infer."""
+
+    profile: ModelProfile
+    context: int
+
+    def command(self) -> list[str]: ...
+    def environment(self) -> dict[str, str]: ...
+    def healthy(self) -> bool: ...
+    def complete(self, messages: list, max_tokens: int, timeout: float, labels: tuple | None) -> str: ...
+    def prompt_tokens(self, request: dict, messages: list, budget: int, deadline: float) -> int: ...
+    def generate(self, request: dict, messages: list, deadline: float) -> Completion: ...
 
 
 # ---------------------------------------------------------------------------- request
@@ -306,19 +338,12 @@ def spoken(text):
 
 
 def _calls(raw, tools):
-    if raw in (None, []):
-        return []
     parameters = {tool['function']['name']: tool['function']['parameters'] for tool in tools}
-    if not isinstance(raw, list) or len(raw) > MAX_CALLS:
+    if len(raw) > MAX_CALLS:
         raise Offline
     calls = []
     for call in raw:
-        if not isinstance(call, dict) or call.get('type', 'function') != 'function':
-            raise Offline
-        function = call.get('function')
-        if not isinstance(function, dict):
-            raise Offline
-        name, arguments = function.get('name'), function.get('arguments')
+        name, arguments = call.name, call.arguments
         if not isinstance(name, str) or name not in parameters:
             raise Offline
         if isinstance(arguments, str):
@@ -333,25 +358,15 @@ def _count(value):
     return value if type(value) is int and value >= 0 else None
 
 
-def result(data, request, prompt_tokens):
-    """Turn one llama.cpp chat completion into the strict infer reply (without `ms`)."""
-    try:
-        choice = data['choices'][0]
-        message = choice['message']
-        finish = choice.get('finish_reason')
-        usage = data.get('usage') or {}
-        if not isinstance(message, dict) or not isinstance(usage, dict):
-            raise Offline
-    except (KeyError, IndexError, TypeError, AttributeError):
-        raise Offline from None
+def result(data: Completion, request, prompt_tokens):
+    """Check adapter output before returning the strict infer reply (without `ms`)."""
     output = request['format']
-    raw_calls = message.get('tool_calls')
-    if raw_calls not in (None, []) and (output != 'native' or finish == 'length'):
+    if data.calls and (output != 'native' or data.truncated):
         raise Offline  # Tool calls were not offered, or may be cut off.
-    text = visible(message.get('content'))
-    calls = _calls(raw_calls, request['tools'])
+    text = visible(data.content)
+    calls = _calls(data.calls, request['tools'])
     if output == 'json':
-        if finish == 'length':
+        if data.truncated:
             raise Offline
         value = _json(text)
         if not conforms(value, request['schema']):
@@ -364,46 +379,17 @@ def result(data, request, prompt_tokens):
     if not text and not calls:
         raise Offline
     reply = {'text': text, 'calls': calls,
-             'inputTokens': _count(usage.get('prompt_tokens')) or prompt_tokens,
-             'outputTokens': _count(usage.get('completion_tokens')) or 0}
+             'inputTokens': _count(data.input_tokens) or prompt_tokens,
+             'outputTokens': _count(data.output_tokens) or 0}
     if len(json.dumps(reply, separators=(',', ':'))) > MAX_REPLY_BYTES:
         raise Offline
     return reply
 
 
-# ---------------------------------------------------------------------------- llama.cpp
+# ---------------------------------------------------------------------------- budgeting
 
 def output_tokens(request):
     return request['maxTokens'] + (THINKING_TOKENS if request['thinking'] else 0)
-
-
-def completion_body(request, messages):
-    body = {'messages': messages, 'stream': False, 'cache_prompt': True,
-            'temperature': request['temperature'], 'top_p': request['topP'], 'top_k': request['topK'],
-            'max_tokens': output_tokens(request),
-            'chat_template_kwargs': {'enable_thinking': request['thinking']}}
-    if request['thinking']:
-        body['thinking_budget_tokens'] = THINKING_TOKENS
-    if request['tools']:
-        body.update(tools=request['tools'], tool_choice='auto', parallel_tool_calls=True)
-    if request['format'] == 'json':
-        body['response_format'] = {'type': 'json_schema',
-                                   'json_schema': {'name': 'reply', 'strict': True, 'schema': request['schema']}}
-    return body
-
-
-def prompt_tokens(post, request, messages, timeout):
-    """Exact rendered prompt length from llama-server's own template and tokenizer."""
-    rendered = post('/apply-template', completion_body(request, messages), timeout).get('prompt')
-    if not isinstance(rendered, str):
-        raise Offline
-    size = len(rendered.encode('utf-8'))
-    if size <= request['budget']:
-        return size  # Every token covers at least one byte, so this is an upper bound.
-    tokens = post('/tokenize', {'content': rendered, 'add_special': False, 'parse_special': True}, timeout).get('tokens')
-    if not isinstance(tokens, list):
-        raise Offline
-    return len(tokens)
 
 
 def fit(count, messages, budget):
@@ -428,10 +414,13 @@ def fit(count, messages, budget):
         messages = messages[:head] + history[drop:] + messages[-1:]
 
 
-def infer(post, request, ceiling, timeout):
-    """Blocking inference. `post(path, body, timeout)` returns decoded JSON or raises Offline."""
-    budget = min(request['context'], ceiling) - output_tokens(request)
-    request = {**request, 'budget': budget}
-    messages, tokens = fit(lambda items: prompt_tokens(post, request, items, timeout), request['messages'], budget)
-    data = post('/v1/chat/completions', completion_body(request, messages), timeout)
-    return result(data, request, tokens)
+def infer(runtime: InferenceRuntime, request, deadline):
+    """Apply the same capability, context and result checks regardless of adapter."""
+    profile = runtime.profile
+    if ((request['thinking'] and not profile.thinking) or (request['tools'] and not profile.native_tools)
+            or (request['format'] == 'json' and not profile.json_schema)):
+        raise Invalid
+    budget = min(request['context'], runtime.context, profile.contexts[-1]) - output_tokens(request)
+    messages, tokens = fit(lambda items: runtime.prompt_tokens(request, items, budget, deadline),
+                           request['messages'], budget)
+    return result(runtime.generate(request, messages, deadline), request, tokens)

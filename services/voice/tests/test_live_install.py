@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import live_install as installer
+from live_fixture import FIXTURE_MODEL
 
 
 def archive(path, entries, mode='w:gz'):
@@ -44,8 +45,7 @@ class LiveInstallTest(unittest.TestCase):
         self.addCleanup(os.umask, umask)
 
     def staged_assets(self):
-        gemma = self.cache / 'model.gguf'
-        gemma.write_bytes(b'model')
+        (self.cache / FIXTURE_MODEL.artifact.name).write_bytes(b'model')
         nemotron = self.cache / 'nemotron.tar.bz2'
         archive(nemotron, [('nemotron/' + name, b'network') for name in installer.ASR_FILES], 'w:bz2')
         wheel = self.cache / 'numpy.whl'
@@ -58,7 +58,7 @@ class LiveInstallTest(unittest.TestCase):
                              ('llama-b13526/libggml.so.1', 'libggml.so.1.2.3'),
                              ('llama-b13526/libggml.so', 'libggml.so.1')])
             binaries[backend] = asset(binary)
-        return dict(GEMMA=asset(gemma), NEMOTRON=asset(nemotron), BINARIES=binaries,
+        return dict(NEMOTRON=asset(nemotron), BINARIES=binaries,
                     WHEELS={'numpy==2.2.6': asset(wheel)}, FRESH_DISK_MIB=0, BACKEND_DISK_MIB=0)
 
     @staticmethod
@@ -78,13 +78,15 @@ class LiveInstallTest(unittest.TestCase):
                 self.synthetic_env(folder, downloads)
 
             env.side_effect = build
-            installer.install(self.voice, 'cpu')
-            self.assertEqual(installer.installed_backends(root), ('cpu',))
-            marker = (root / installer.GEMMA.name).stat().st_ino
-            installer.install(self.voice, 'cpu')
-            installer.install(self.voice, 'vulkan')
-            self.assertEqual(installer.installed_backends(root), ('cpu', 'vulkan'))
-            self.assertEqual((root / installer.GEMMA.name).stat().st_ino, marker)
+            installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
+            self.assertEqual(installer.installed_backends(root, profile=FIXTURE_MODEL), ('cpu',))
+            with self.assertRaisesRegex(installer.LiveProblem, '^invalid-installation$'):
+                installer.installed_backends(root)  # The production model is not installed.
+            marker = (root / FIXTURE_MODEL.artifact.name).stat().st_ino
+            installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
+            installer.install(self.voice, 'vulkan', profile=FIXTURE_MODEL)
+            self.assertEqual(installer.installed_backends(root, profile=FIXTURE_MODEL), ('cpu', 'vulkan'))
+            self.assertEqual((root / FIXTURE_MODEL.artifact.name).stat().st_ino, marker)
             self.assertEqual((root / 'bin/vulkan/llama-server').read_bytes(), b'vulkan')
             self.assertEqual((root / 'bin/cpu/libggml.so').read_bytes(), b'elf')
             self.assertEqual((root / 'bin/cpu/llama-server').stat().st_mode & 0o7777, 0o700)
@@ -100,45 +102,45 @@ class LiveInstallTest(unittest.TestCase):
 
     def test_invalid_cache_or_failed_provision_never_publishes(self):
         settings = self.staged_assets()
-        stage = self.cache / settings['GEMMA'].name
+        stage = self.cache / FIXTURE_MODEL.artifact.name
         stage.write_bytes(b'wrong')
         with patch.multiple(installer, **settings), patch.object(installer.subprocess, 'Popen') as network:
             with self.assertRaisesRegex(installer.LiveProblem, '^asset-verification-failed$'):
-                installer.install(self.voice, 'cpu')
+                installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
             self.assertFalse((self.voice / 'live-v1').exists())
             self.assertEqual(json.loads((self.voice / 'live-progress.json').read_text())['stage'], 'failed')
             stage.unlink()
             stage.symlink_to(self.cache / 'numpy.whl')
             with self.assertRaises(OSError):
-                installer.install(self.voice, 'cpu')
+                installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
             self.assertFalse((self.voice / 'live-v1').exists())
             stage.unlink()
             stage.write_bytes(b'model')
             with patch.object(installer, 'build_env', side_effect=subprocess.CalledProcessError(1, ['private'])):
                 with self.assertRaises(subprocess.CalledProcessError):
-                    installer.install(self.voice, 'cpu')
+                    installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
             self.assertFalse((self.voice / 'live-v1').exists())
             self.assertEqual(list(self.voice.glob('.live-stage-*')), [])
             network.assert_not_called()
 
     def test_resume_rechecks_previous_download_and_recovers_live_progress(self):
         settings = self.staged_assets()
-        gemma = settings['GEMMA']
-        progress = installer.Progress(self.voice, (gemma,))
+        model = FIXTURE_MODEL.artifact
+        progress = installer.Progress(self.voice, (model,))
         progress.write('downloading')
         with installer.operation_lock(self.voice):
             self.assertEqual(installer.pending_install(self.voice)['stage'], 'downloading')
         self.assertEqual(installer.pending_install(self.voice), {'problem': 'interrupted'})
         resume = installer.directory(self.voice / 'live-resume', create=True)
-        saved = resume / gemma.name
-        (self.cache / gemma.name).rename(saved)
+        saved = resume / model.name
+        (self.cache / model.name).rename(saved)
         with patch.multiple(installer, **settings), patch.object(installer.subprocess, 'Popen') as network, \
                 patch.object(installer, 'build_env', side_effect=self.synthetic_env):
             saved.write_bytes(b'wrong')
             with self.assertRaisesRegex(installer.LiveProblem, 'asset-verification-failed'):
-                installer.install(self.voice, 'cpu')
+                installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
             saved.write_bytes(b'model')
-            installer.install(self.voice, 'cpu')
+            installer.install(self.voice, 'cpu', profile=FIXTURE_MODEL)
             network.assert_not_called()
             self.assertFalse(saved.exists())
             self.assertEqual(installer.pending_install(self.voice), {})

@@ -128,7 +128,7 @@ class LiveServiceTest(unittest.TestCase):
             self.assertEqual(args[idx - 2:idx], ['--ro-bind', str(self.home / 'voice/live-v1/bin' / backend)])
             self.assertEqual(args[-5:], ['/models/env/bin/python', '-I', '-B', '/agent/live_agent.py', 'serve'])
             code = Path(service.__file__).resolve().parent
-            for name in ('live_agent.py', 'live_inference.py'):
+            for name in ('live_agent.py', 'live_inference.py', 'live_llama.py', 'live_models.py'):
                 at = args.index('/agent/' + name)
                 self.assertEqual(args[at - 2:at], ['--ro-bind', str(code / name)])
             self.assertEqual(service.RENDER in args, backend == 'vulkan')
