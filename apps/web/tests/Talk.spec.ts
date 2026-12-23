@@ -58,7 +58,7 @@ async function open(page: Page, messages: Message[] = []) {
         return route.fulfill({ status: 404, json: {} });
     });
     await page.goto('/');
-    await button(page, 'Conversation').click();
+    await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
     return { history, turns, turn };
 }
 
@@ -289,7 +289,7 @@ test('Composer accepts file selection, drop and paste; sends only retained attac
     await expect(button(page, 'Remove draft.txt')).toBeVisible();
     await button(page, 'Privacy and scope').click();
     await page.getByRole('switch').click();
-    await button(page, 'Conversation').click();
+    await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
     await expect(button(page, 'Search messages')).toHaveCount(0);
     await expect(page.getByText('notes.txt')).toHaveCount(0);
     await expect(page.getByText('draft.txt')).toHaveCount(0);

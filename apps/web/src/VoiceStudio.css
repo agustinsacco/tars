@@ -29,6 +29,7 @@
     grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
 }
 .studio-runtime {
+    flex-wrap: wrap;
     border-top: 1px solid var(--edge);
     padding-top: 12px;
     font-size: 12px;
@@ -139,7 +140,6 @@
 }
 .studio-design select {
     padding: 8px;
-    min-height: 44px;
     background: var(--paper);
 }
 .studio-design .field small {
@@ -172,5 +172,27 @@
 }
 .studio-variation .chip {
     padding: 6px;
+}
+.voice-studio .chip,
+.voice-studio .icon,
+.voice-studio .field select,
+.voice-studio .studio-recipe summary {
     min-height: 44px;
+}
+.voice-studio .icon {
+    min-width: 44px;
+}
+.voice-studio h3[tabindex] {
+    scroll-margin-top: 16px;
+}
+.voice-studio .field [aria-invalid='true'] {
+    border-color: var(--signal);
+}
+@media (max-width: 360px) {
+    .voice-studio .studio-seed {
+        flex-wrap: wrap;
+    }
+    .studio-seed .field {
+        flex-basis: 120px;
+    }
 }

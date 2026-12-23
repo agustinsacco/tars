@@ -34,6 +34,89 @@ async function launch(page: Page, mobile = false) {
     return writes;
 }
 
+test('chat stays usable while history and voice load, with no automatic capture', async ({
+    page
+}) => {
+    const writes = await launch(page);
+    let release!: () => void;
+    const gate = new Promise<void>((done) => {
+        release = done;
+    });
+    for (const [path, json] of [
+        [
+            'history',
+            {
+                more: false,
+                messages: [
+                    {
+                        id: 'one',
+                        role: 'assistant',
+                        text: 'Ready for the walk.',
+                        at: '2026-11-12T12:00:00Z'
+                    }
+                ]
+            }
+        ],
+        ['realtime/status', { available: true, stream: 2, language: 'auto' }]
+    ] as const)
+        await page.route('**/v2/' + path, async (r) => {
+            await gate;
+            await r.fulfill({ json });
+        });
+    await page.goto('/');
+    const mic = page.getByRole('button', { name: 'Start voice conversation' });
+    await expect(mic).toBeDisabled();
+    await expect(page.getByText('Checking microphone support…')).toBeVisible();
+    await expect(
+        page.getByRole('region', { name: 'Conversation' }).getByRole('status')
+    ).toBeVisible();
+    await page.getByLabel('Message Tars').fill('Draft');
+    await expect(page.getByRole('button', { name: 'Send message' })).toBeEnabled();
+    release();
+    await expect(mic).toBeEnabled();
+    await expect(page.getByText('Ready for the walk.')).toBeVisible();
+    await expect(page.getByText('Load older messages')).toHaveCount(0);
+    await expect(page.getByLabel('Message Tars')).toHaveValue('Draft');
+    expect(writes).toEqual([]);
+});
+
+test('chat and settings fit phones, keyboard-height windows and desktop without a mode picker', async ({
+    page
+}) => {
+    await launch(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto('/');
+    await expect(page.getByText('What’s on your mind?')).toBeVisible();
+    const nav = page.getByRole('navigation', { name: 'Main' });
+    for (const [width, height] of [
+        [320, 600],
+        [390, 410],
+        [768, 740],
+        [1024, 768],
+        [1440, 900]
+    ]) {
+        await page.setViewportSize({ width, height });
+        await expect(
+            page.getByRole('button', { name: 'Start voice conversation' })
+        ).toBeInViewport();
+        await expect(page.getByLabel('Message Tars')).toBeInViewport();
+        await expect(page.getByRole('group', { name: 'Talk mode' })).toHaveCount(0);
+        await expect(page.getByText(/^(DEV|Classic|LIVE)$/)).toHaveCount(0);
+        await expect(page.locator('.chatEmpty .signalMark')).toHaveCSS('animation-name', 'none');
+        await nav.getByText('Settings').click();
+        await expect(page.getByText('Advanced', { exact: true })).toBeVisible();
+        await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
+        const panel = page.getByRole('dialog');
+        await expect(panel).toBeVisible();
+        expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await panel.getByText('Speaking speed').first().scrollIntoViewIfNeeded();
+        await expect(panel.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
+        await page.keyboard.press('Escape');
+        await nav.getByText('Chat').click();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+});
+
 test('only an update-capable Android launcher receives a native update request', async ({
     page
 }) => {
@@ -42,27 +125,30 @@ test('only an update-capable Android launcher receives a native update request',
     const settings = page.getByRole('button', { name: 'Settings', exact: true });
     const check = page.getByRole('button', { name: 'Check for Android updates' });
     await settings.click();
+    await page.getByText('Updates', { exact: true }).click();
     await expect(check).toHaveCount(0);
     await page.addInitScript(() => Object.assign(window, { __TARS_UPDATES__: true }));
     await page.reload();
     await settings.click();
+    await page.getByText('Updates', { exact: true }).click();
     await check.click();
     const events = await page.evaluate(() => (window as unknown as { events: unknown[] }).events);
     expect(events).toContainEqual({ type: 'updates' });
 });
 
-test('a tall Android screen uses native insets once and puts the mark below the header', async ({
+test('a tall Android screen uses native insets once and keeps the chat and mic visible', async ({
     page
 }) => {
     await page.setViewportSize({ width: 412, height: 925 });
     await launch(page, true);
     await page.goto('/');
-    await page.getByRole('button', { name: 'Back to Talk' }).click();
+    await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
     const header = await page.locator('.appbar').boundingBox();
     const mark = await page.getByRole('button', { name: 'Start voice conversation' }).boundingBox();
     expect(header!.y).toBe(0);
-    expect(mark!.y - header!.height).toBeLessThan(16);
-    await expect(page.getByText('Tap for hands-free · Hold for one turn')).toBeVisible();
+    expect(mark!.y).toBeGreaterThan(header!.height);
+    expect(mark!.y + mark!.height).toBeLessThan(925);
+    await expect(page.getByRole('group', { name: 'Talk mode' })).toHaveCount(0);
     await expect(page.locator('#launch')).toBeHidden();
 });
 
@@ -152,7 +238,7 @@ test('speaking speed preserves saved choices and both new limits across web relo
             await page.reload();
         }
         await page.getByRole('button', { name: 'Settings', exact: true }).click();
-        await page.getByText('Voice & touch').click();
+        await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
         await expect(speed).toHaveValue(value);
     }
 });
@@ -168,7 +254,7 @@ for (const extended of [false, true]) {
             );
         await page.goto('/');
         await page.getByRole('button', { name: 'Settings', exact: true }).click();
-        await page.getByText('Voice & touch').click();
+        await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
         await page.getByRole('switch', { name: /Haptic cues/ }).click();
         const speed = page.getByLabel('Speaking speed');
         await speed.selectOption('0.9×');

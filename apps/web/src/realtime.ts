@@ -396,8 +396,8 @@ export class RealtimeAudio {
                             : reason === 'busy'
                               ? 'Microphone or audio focus is busy. Close the other call and try again.'
                               : reason === 'unavailable'
-                                ? 'Android audio is unavailable. Check the headset and try Classic.'
-                                : 'Live audio disconnected. Tap to restart, or use Classic.'
+                                ? 'Android audio is unavailable. Check the headset or open Settings → Advanced for Classic.'
+                                : 'Live audio disconnected. Restart audio or use Classic in Settings → Advanced.'
                     );
                 },
                 (reply) => this.receive(reply),

@@ -60,7 +60,7 @@ tars companion pair
    launcher instead. Check the URL and **entire fingerprint** against the terminal before submitting
    the code. For the browser, enter the eight characters without the dash.
 3. Match the request ID and device name on both screens. Approve in the terminal only if they
-   match. Decline unexpected requests. Keep the device open until Talk appears.
+   match. Decline unexpected requests. Keep the device open until Chat appears.
 4. In a personal conversation, type “Remind me in ten minutes to pick up the prints.” Confirm the
    time in Calendar. To test your model too, ask a simple question. [Add speech](/getting-started/voice)
    only after text works.
@@ -74,8 +74,8 @@ on a shared computer or when another service on that host is untrusted. Closing 
 
 Voice and text use one TARS Core session. Ask “What meetings do I have tomorrow?” or “Which background workers are running?” to request a verified read. The voice screen shows activity while Core works. Only the final answer is spoken. **Settings → Activity** shows tool counts, time to first text and reported cache reuse for your last personal Core response. Private turns and uploaded files cannot call tools.
 
-Open **Conversation** to see the same owner timeline on your paired devices. Search for a phrase,
-load older messages or return to Talk. Tars can summarize older model context without resetting
+Open **Chat** to see the same owner timeline on your paired devices. Search for a phrase,
+load older messages or start voice with the microphone. Tars can summarize older model context without resetting
 the transcript. During a turn, watch the reply appear or choose **Cancel work**. Reopening checks
 the status of a pending personal turn instead of sending it again.
 

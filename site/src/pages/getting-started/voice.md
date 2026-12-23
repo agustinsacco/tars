@@ -12,7 +12,7 @@ cloud model may receive the transcript and context. There is no automatic cloud 
 
 ## Set up speech
 
-Open **Settings → Voice & touch → Local speech**. Review the download and choose **Install and
+Open **Settings → Advanced → Speech services**. Review the download and choose **Install and
 start speech**. On Linux x86-64 with Python 3.10–3.12, venv and a systemd user manager, Tars installs
 verified Whisper small and Piper Lessac files for this user. Allow 2 GB free. An existing external
 service keeps its own auto-start policy. You can also run:
@@ -95,13 +95,13 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 
 ## Speak, dictate or type
 
-- **Live voice:** start from Talk in personal mode. Start only when you want speech to enter your conversation. On Android, update the signed app in place for the native microphone, speaker and persistent connection. No new pairing is required.
-- **Classic voice:** tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
+- **Live voice:** tap the microphone in Chat in personal mode. Start only when you want speech to enter your conversation. On Android, update the signed app in place for the native microphone, speaker and persistent connection. No new pairing is required.
+- **Classic voice:** open **Settings → Advanced → Classic fallback**. Tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
   submits the recording. Tars listens again after each spoken reply while the app is open.
   For a single turn, hold the mark until listening, then release to finish.
   Classic voice sends a final transcript directly; a recognized reminder can schedule work.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
-  before pressing Send. **Settings → Voice & touch** has local mic and clip tests, not a host
+  before pressing Send. **Settings → Voice** has local mic and clip tests, not a host
   inference test.
 - **Interrupt:** stop playback with **Interrupt**. If speech interruption is enabled, the mic can
   open during playback to detect a new turn. Watch the mic indicator. **End voice** stops local
@@ -110,15 +110,15 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 
 ## Tune the response
 
-In **Settings → Voice & touch**, choose **Spoken language** to skip language detection on
+In **Settings → Advanced → Speech services**, choose **Spoken language** to skip language detection on
 Whisper. Use **Detect automatically** if you switch languages. This setting applies to all paired
 devices. Restart the host speech service after an upgrade. Voice Studio lets you audition voices
 and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
 different with other text or a different runtime.
 
-Open **Settings → Voice & touch → Live voice** to download and enable recognition and local replies. Live uses Nemotron for streaming recognition, Gemma for short replies and Core for deeper questions. Voice Studio controls the speaking voice. Set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
+Open **Settings → Voice → Voice infrastructure** to download and enable recognition and local replies. Live uses Nemotron for streaming recognition, Gemma for short replies and Core for deeper questions. Voice Studio controls the speaking voice. In **Listening & recognition**, set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
 
-In personal settings, open **Live intelligence** to compare Fast, Balanced and Thoughtful. Adjust the reply style, tool preferences and reasoning budget. Run a synthetic test before saving. Restore a previous version if needed. Speaking speed controls playback, not how long TARS waits for a pause. Ask “What tools can you use?” to check availability.
+In personal settings, open **Intelligence** to compare Fast, Balanced and Thoughtful. Adjust the reply style, tool preferences and reasoning budget. Run a synthetic test before saving. Restore a previous version if needed. Speaking speed controls playback, not how long TARS waits for a pause. Ask “What tools can you use?” to check availability.
 
 Live saves finalized speech to the shared conversation and can run read-only tools automatically. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. Use text for changes. Stop audio ends listening and playback, not pending work.
 
@@ -143,4 +143,4 @@ Use a current browser with microphone permission and AudioWorklet support. Serve
 same-origin JavaScript. Each recording is limited to 30 seconds; synthesis accepts up to 240
 characters per request. Recognition processes one utterance at a time. Qwen synthesis can stream audio.
 There is no wake phrase or background listening. If speech is busy, unavailable
-or denied, return to Talk and type. Check the transcript and Calendar before repeating a request.
+or denied, return to Chat and type. Check the transcript and Calendar before repeating a request.

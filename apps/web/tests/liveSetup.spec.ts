@@ -17,7 +17,7 @@ const initial: LiveSetupView = {
     total: 0
 };
 const ready = { installed: true, enabled: true, running: true, ready: true };
-async function setup(page: Page, start: Partial<LiveSetupView> = {}, preview = false) {
+async function setup(page: Page, start: Partial<LiveSetupView> = {}, listening = false) {
     const state = { ...initial, ...start };
     const writes: unknown[] = [];
     let fail = false;
@@ -118,13 +118,11 @@ async function setup(page: Page, start: Partial<LiveSetupView> = {}, preview = f
         }
         return route.fulfill({ json: state });
     });
-    await page.goto(preview ? '/dev/' : '/');
+    await page.goto('/');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
     await page
-        .getByRole('button', { name: preview ? /^Voice Voice Studio/ : /^Voice & touch/ })
-        .click();
-    await page
-        .getByText(preview ? 'Listening & recognition' : 'Live voice', { exact: true })
+        .getByText(listening ? 'Listening & recognition' : 'Voice infrastructure', { exact: true })
         .click();
     const panel = page.getByRole('region', { name: 'Live setup' });
     await expect(panel).toBeVisible();
@@ -187,7 +185,7 @@ test('owner consent authorizes one download, polls progress, and makes Live avai
     await consent.check();
     await install.click();
     await expect(panel).toContainText('25%');
-    await expect(panel.getByRole('slider')).toBeDisabled();
+    await expect(panel.getByLabel('Gemma compute device')).toBeDisabled();
     await expect(install).toBeDisabled();
     await expect(consent).not.toBeChecked();
     expect(writes).toEqual([{ action: 'install', consent: true, backend: 'vulkan' }]);
@@ -198,15 +196,15 @@ test('owner consent authorizes one download, polls progress, and makes Live avai
     expect(checks()).toBe(done);
     expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.keyboard.press('Escape');
-    await page.getByRole('navigation', { name: 'Main' }).getByText('Talk').click();
-    await expect(page.getByRole('button', { name: 'Start live audio' })).toBeVisible();
+    await page.getByRole('navigation', { name: 'Main' }).getByText('Chat').click();
+    await expect(page.getByRole('button', { name: 'Start voice conversation' })).toBeVisible();
     expect(writes).toHaveLength(1);
 });
 
 test('recognition changes, service management, and shared Voice Studio are separate explicit actions', async ({
     page
 }) => {
-    const { writes, panel, click } = await setup(page, ready);
+    const { writes, panel, click } = await setup(page, ready, true);
     const pause = panel.getByRole('slider');
     await expect(pause).toHaveValue('820');
     await pause.press('Home');
@@ -216,6 +214,7 @@ test('recognition changes, service management, and shared Voice Studio are separ
     await panel.getByLabel('Recognition language').selectOption('es');
     await click('Save recognition');
     await expect(panel.getByRole('button', { name: 'Save recognition' })).toBeDisabled();
+    await panel.getByText('Voice infrastructure', { exact: true }).click();
     await click('Stop service');
     await click('Start service');
     await click('Restart service');
@@ -260,7 +259,7 @@ test('setup failure does not expose host errors, retry automatically, or retain 
     await expect(panel.getByRole('button', { name: 'Download & enable Live' })).toBeDisabled();
 });
 
-test('recognition presets edit only the next session, even while selecting an uninstalled Gemma device', async ({
+test('recognition presets and runtime consent stay separate when switching screens', async ({
     page
 }) => {
     await page.setViewportSize({ width: 320, height: 600 });
@@ -269,13 +268,13 @@ test('recognition presets edit only the next session, even while selecting an un
         backends: ['cpu'],
         pauseMs: 913
     });
-    await expect(panel).toContainText('Next Live session · All devices');
-    await expect(panel).toContainText('Nemotron 3.5 transcribes speech on the host CPU');
+
     await expect(panel).toContainText('Gemma 4 E4B runs through llama.cpp');
     await expect(panel).toContainText('Gufo on ROCm');
+    await expect(panel).toContainText('Nemotron 3.5 transcribes speech on the host CPU');
     await expect(panel).toContainText('Core uses its own model');
     const selects = panel.getByRole('combobox');
-    await expect(selects.first()).toHaveAccessibleName('Recognition language');
+    await expect(panel.getByLabel('Recognition language')).toHaveCount(0);
     await expect(selects.last()).toHaveAccessibleName('Gemma compute device');
     await expect(selects.last().locator('option')).toHaveText(['CPU', 'AMD GPU · Vulkan']);
     await selects.last().selectOption('vulkan');
@@ -283,6 +282,10 @@ test('recognition presets edit only the next session, even while selecting an un
     await expect(panel).toContainText('additional llama.cpp runtime');
     await expect(panel.getByRole('button', { name: 'Download & enable Live' })).toBeDisabled();
     await expect(panel).toContainText('Live service · CPU');
+    await panel.getByText('Listening & recognition', { exact: true }).click();
+    await expect(panel).toContainText('Next Live session · All devices');
+    await expect(panel).not.toContainText('Installed runtimes:');
+    await expect(selects.first()).toHaveAccessibleName('Recognition language');
     const pause = panel.getByRole('slider', { name: 'Pause before sending' });
     await expect(pause).toHaveValue('913');
     for (const ms of [1200, 820, 590]) {
@@ -298,8 +301,8 @@ test('recognition presets edit only the next session, even while selecting an un
     expect(writes).toEqual([]);
     await click('Save recognition');
     await expect(panel).toContainText('Saved for the next Live session');
-    await expect(selects.last()).toHaveValue('vulkan');
-    await expect(panel.getByRole('checkbox')).not.toBeChecked();
+    await expect(panel.getByLabel('Gemma compute device')).toHaveCount(0);
+    await expect(panel.getByRole('checkbox')).toHaveCount(0);
     expect(writes).toEqual([{ action: 'configure', language: 'en', pauseMs: 590 }]);
     expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
@@ -307,7 +310,7 @@ test('recognition presets edit only the next session, even while selecting an un
 test('recognition failure keeps the draft without triggering service actions or retries', async ({
     page
 }) => {
-    const { writes, panel, click, fail } = await setup(page, ready);
+    const { writes, panel, click, fail } = await setup(page, ready, true);
     await panel.getByRole('button', { name: /Quick/ }).click();
     fail();
     await click('Save recognition');
@@ -319,7 +322,7 @@ test('recognition failure keeps the draft without triggering service actions or 
     expect(writes).toEqual([{ action: 'configure', language: 'auto', pauseMs: 590 }]);
 });
 
-test('preview separates listening from host infrastructure without changing settings', async ({
+test('Voice separates listening from host infrastructure without changing settings', async ({
     page
 }) => {
     await page.setViewportSize({ width: 320, height: 640 });

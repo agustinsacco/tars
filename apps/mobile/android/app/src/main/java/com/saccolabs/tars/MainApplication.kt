@@ -25,7 +25,7 @@ class MainApplication : Application(), ReactApplication {
 
     override fun onCreate() {
         super.onCreate()
-        // Include the QR scanner's separate activity. Only a visible, verified companion can opt out.
+        // Protect every activity, including the QR scanner. Only the verified companion clears this flag on reveal.
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

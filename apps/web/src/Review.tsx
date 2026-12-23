@@ -32,12 +32,12 @@ export function Inbox({
             <div className="between">
                 <h1>Inbox</h1>
                 <button className="chip" onClick={pulse}>
-                    Pulse
+                    Automations
                 </button>
             </div>
             <p className="sub">Only you can approve external actions.</p>
             <Loading query={inbox} />
-            {inbox.data && !items.length && <div className="ghost">Nothing to review.</div>}
+            {inbox.data && !items.length && <div className="ghost">You’re all caught up.</div>}
             {[true, false].map((open) => {
                 const rows = items.filter((i) => isOpen(i) === open);
                 return (
@@ -53,7 +53,7 @@ export function Inbox({
                                         icon="inbox"
                                         signal={open}
                                         title={i.title}
-                                        detail={`${i.state} · ${new Date(i.at).toLocaleString()}`}
+                                        detail={`${i.state.replace(/[-_]/g, ' ')} · ${new Date(i.at).toLocaleString()}`}
                                         onClick={() => review(i)}
                                     />
                                 ))}
@@ -100,7 +100,8 @@ export function Review({ item, close }: { item: Item; close: () => void }) {
     return (
         <>
             <div className="eyebrow">
-                {item.kind} · {item.state} · {new Date(item.at).toLocaleString()}
+                {item.kind} · {item.state.replace(/[-_]/g, ' ')} ·{' '}
+                {new Date(item.at).toLocaleString()}
             </div>
             <div className="card pre">{item.detail}</div>
             <Problem error={act.error} />

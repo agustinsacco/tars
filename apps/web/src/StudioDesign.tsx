@@ -44,7 +44,7 @@ const spanish: Choice[] = [
 const directions: { name: string; hint: string; options: Choice[] }[] = [
     {
         name: 'Tone',
-        hint: 'Emotional color',
+        hint: 'How the voice feels',
         options: [
             ['Warm', relayLines.tone],
             ['Cool', 'Sound cool and composed, with a little distance.'],
@@ -100,7 +100,7 @@ const directions: { name: string; hint: string; options: Choice[] }[] = [
     },
     {
         name: 'Texture',
-        hint: 'Breath and resonance',
+        hint: 'Breath and clarity',
         options: [
             ['Mechanical', relayLines.texture],
             ['Airy', 'Let a little breath through for a soft, airy texture.'],
@@ -125,9 +125,14 @@ export function StudioDesign({
     // Only replace complete generated lines, never free-form prose.
     const lines = instructions ? instructions.split('\n') : [];
     return (
-        <div className="studio-design">
-            <small>
-                Each choice adds a suggestion to the description. “As written” removes that cue.
+        <div
+            className="studio-design"
+            role="group"
+            aria-label="Voice directions"
+            aria-describedby={`${id}-hint`}
+        >
+            <small id={`${id}-hint`}>
+                Each choice updates the description. Choose “As written” to remove a suggestion.
             </small>
             {directions.map(({ name, hint, options }) => {
                 const index = lines.findIndex((line) => options.some(([, text]) => text === line));

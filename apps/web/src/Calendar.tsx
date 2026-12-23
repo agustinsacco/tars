@@ -325,7 +325,7 @@ export function Calendar({
                     {filter === 'Agenda' ? 'Agenda' : 'Next runs'} · {zone}
                 </span>
                 <button className="signal sub" onClick={pulse}>
-                    Pulse settings
+                    Automations
                 </button>
             </div>
             <Loading query={calendar} />
@@ -379,7 +379,7 @@ export function Calendar({
                     );
                 })}
                 {calendar.data && !visible.length && (
-                    <div className="ghost">No entries returned for this view.</div>
+                    <div className="ghost">Nothing scheduled in this view.</div>
                 )}
             </div>
             <div className="cell">

@@ -104,7 +104,9 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
         for (const message of page.messages) messages.set(message.id, message);
     }
     if (!query) for (const message of chat.messages) messages.set(message.id, message);
-    const canPage = !privateMode && (pages.data ? pages.hasNextPage : !query && first);
+    const canPage =
+        !privateMode &&
+        (pages.data ? pages.hasNextPage : !query && first && chat.history.data?.more !== false);
     const running = !query && chat.id && chat.status.data?.id === chat.id ? chat.status.data : null;
     const live = running?.state === 'running' ? running.partial : undefined;
     const tools = running?.state === 'running' ? running.tools : undefined;
@@ -123,16 +125,20 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
         pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
         setAway(!pinned.current);
     }
+    // Measure in the scroll container, independent of animated ancestors and offset parents.
+    function rowTop(row: HTMLElement) {
+        return row.getBoundingClientRect().top - list.current!.getBoundingClientRect().top;
+    }
     function older() {
         const row = content.current!.querySelector('article');
-        if (row) anchor.current = { row, top: row.offsetTop };
+        if (row) anchor.current = { row, top: rowTop(row) };
         void pages.fetchNextPage();
     }
     useLayoutEffect(() => {
         if (!anchor.current || pages.isFetching) return;
         const { row, top } = anchor.current;
         anchor.current = null;
-        list.current!.scrollTop += row.offsetTop - top;
+        list.current!.scrollTop += rowTop(row) - top;
         onScroll();
     }, [pages.data, pages.isFetching, pages.error]);
     useLayoutEffect(() => {
@@ -197,8 +203,10 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                         !chat.id &&
                         (privateMode || chat.history.isSuccess) && (
                             <div className="chatEmpty">
-                                <img alt="" src={logo} />
-                                <h2>No messages here yet.</h2>
+                                <div className="signalMark" aria-hidden="true">
+                                    <img alt="" src={logo} />
+                                </div>
+                                <h2>{privateMode ? 'Private chat' : 'What’s on your mind?'}</h2>
                                 <p className="sub">
                                     {privateMode
                                         ? 'Private messages aren’t saved here.'
@@ -283,7 +291,7 @@ export function Timeline(props: TimelineProps) {
                 {search === null ? (
                     <>
                         <span className="eyebrow grow">
-                            {props.privateMode ? 'Private' : 'Personal'} / Conversation
+                            {props.privateMode ? 'Private conversation' : 'Conversation'}
                         </span>
                         {!props.privateMode && (
                             <button

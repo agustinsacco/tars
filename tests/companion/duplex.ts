@@ -43,7 +43,7 @@ export async function exerciseDuplex(
     });
     const urls: string[] = [];
     phone.on('websocket', (ws) => urls.push(new URL(ws.url()).pathname + new URL(ws.url()).search));
-    await phone.getByRole('button', { name: 'Start live audio', exact: true }).click();
+    await phone.getByRole('button', { name: 'Start voice conversation', exact: true }).click();
     await expect.poll(engine.frames, { timeout: 9500 }).toBeGreaterThan(9);
     await expect(phone.getByText('Synthetic voice check', { exact: false }).first()).toBeVisible();
     const receipt = phone.getByRole('region', { name: 'Live turn' });
@@ -51,6 +51,11 @@ export async function exerciseDuplex(
     await receipt.getByRole('button', { name: /Workers/i }).click();
     await expect(receipt).toContainText('Nothing found');
     expect(urls).toEqual(['/v2/realtime/socket']);
+    if (process.env.COMPANION_SCREENSHOTS)
+        await phone.screenshot({
+            path: process.env.COMPANION_SCREENSHOTS + '/phone-live.png',
+            animations: 'disabled'
+        });
     await phone.evaluate(() => window.dispatchEvent(new Event('tars:interrupt')));
     await expect.poll(engine.connected).toBe(0);
     await phone.reload();

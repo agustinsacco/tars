@@ -1,4 +1,6 @@
 const paths = {
+    panel: 'M3 4h18v16H3zM9 4v16',
+    panelRight: 'M3 4h18v16H3zM15 4v16',
     talk: 'M21 11a9 9 0 0 1-9 9H4l1.6-3.6A9 9 0 1 1 21 11M8 11h.1m3.9 0h.1m3.9 0h.1',
     plan: 'M4 5h16v16H4zM8 3v4m8-4v4M4 10h16M8 14h3m2 0h3m-8 3h3',
     inbox: 'M3 14l3-10h12l3 10v6H3zM3 14h5l2 3h4l2-3h5',
@@ -181,10 +183,26 @@ export function Problem({ error, retry }: { error: Error | null; retry?: () => v
 export function Loading({
     query
 }: {
-    query: { error: Error | null; isPending: boolean; refetch: () => unknown };
+    query: {
+        error: Error | null;
+        isPending: boolean;
+        fetchStatus?: string;
+        refetch: () => unknown;
+    };
 }) {
+    if (query.isPending && (query.fetchStatus === 'paused' || query.fetchStatus === 'idle'))
+        return (
+            <p role="status" className="sub">
+                Waiting for a connection…
+            </p>
+        );
     return query.isPending ? (
-        <p className="sub" role="status">
+        <p className="sub loadingSignal" role="status">
+            <span aria-hidden="true">
+                <i />
+                <i />
+                <i />
+            </span>{' '}
             Loading…
         </p>
     ) : (

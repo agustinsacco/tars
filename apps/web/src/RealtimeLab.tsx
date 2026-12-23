@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { VoiceStyleReview } from './Personality';
-import { preview, ApiError, type Turn, useConnection } from './api';
+import { ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
 import { ToolActivity } from './ToolActivity';
@@ -83,6 +83,7 @@ export function useRealtimeStatus(personal: boolean, active = false) {
                     : 'Live unavailable';
     return {
         ready,
+        checking: online && supported && status.isPending && status.isFetching,
         reason,
         setup: supported && status.data?.stream === 2,
         language:
@@ -306,13 +307,7 @@ export function LiveConsent() {
     );
 }
 
-export function RealtimeTalk({
-    talk,
-    classic
-}: {
-    talk: ReturnType<typeof useRealtimeTalk>;
-    classic: () => void;
-}) {
+export function RealtimeTalk({ talk }: { talk: ReturnType<typeof useRealtimeTalk> }) {
     const { online } = useConnection();
     const { audio, session, active, start, status, core, setShow, barge } = talk;
     const latest = core.receipts[0];
@@ -329,7 +324,7 @@ export function RealtimeTalk({
         ? 'Connecting…'
         : !audio.mic && !audio.playing
           ? 'Mic muted'
-          : preview && core.pending && !audio.playing && !audio.speaking
+          : core.pending && !audio.playing && !audio.speaking
             ? core.activity
             : audio.playing
               ? 'Speaking'
@@ -348,7 +343,7 @@ export function RealtimeTalk({
                     {audio.mic ? 'Mic on' : 'Mic off'} ·{' '}
                     {live ? 'Live' : active ? 'Opening' : 'Stopped'}
                 </div>
-                {preview && active && (
+                {active && (
                     <button
                         className="chip"
                         onClick={() => {
@@ -369,27 +364,51 @@ export function RealtimeTalk({
                     </button>
                 ) : (
                     <button className="chip" onClick={() => setShow(false)}>
-                        <Icon name="back" /> {preview ? 'Back to chat' : 'Back to Talk'}
+                        <Icon name="back" /> Back to chat
                     </button>
                 )}
             </div>
             {active && (
                 <div className="card stack realtime-voice">
                     <div className="realtime-identity">
-                        <img
-                            src={mark}
-                            alt=""
-                            style={{ transform: 'scale(' + (1 + (audio.level ?? 0) * 0.16) + ')' }}
-                        />
+                        <div
+                            className="signalMark"
+                            aria-hidden="true"
+                            data-phase={
+                                !live
+                                    ? 'opening'
+                                    : audio.playing
+                                      ? 'playing'
+                                      : !audio.mic
+                                        ? 'muted'
+                                        : audio.speaking
+                                          ? 'hearing'
+                                          : audio.reading || core.pending
+                                            ? 'thinking'
+                                            : 'listening'
+                            }
+                        >
+                            <img
+                                src={mark}
+                                alt=""
+                                style={{
+                                    transform: 'scale(' + (1 + (audio.level ?? 0) * 0.16) + ')'
+                                }}
+                            />
+                        </div>
                         <div>
-                            <div className="eyebrow">Personal · Read only</div>
-                            <h2 aria-live="polite">{heading}</h2>
+                            <div className="eyebrow">Personal · Read-only tools</div>
+                            <h2 aria-live="polite">
+                                <span key={heading}>{heading}</span>
+                            </h2>
                             <p className="sub">
-                                {!audio.mic
-                                    ? 'No microphone audio is sent'
-                                    : audio.muted
-                                      ? 'Replies muted · Mic stays on'
-                                      : 'Saved to conversation'}
+                                {!live
+                                    ? 'Starting audio…'
+                                    : !audio.mic
+                                      ? 'No microphone audio is sent'
+                                      : audio.muted
+                                        ? 'Replies muted · Mic stays on'
+                                        : 'Saved to conversation'}
                             </p>
                         </div>
                     </div>
@@ -412,16 +431,14 @@ export function RealtimeTalk({
                                 </p>
                             )}
                             <div className="flex wrap">
-                                {preview && (
-                                    <button
-                                        className="chip grow"
-                                        aria-pressed={!audio.mic}
-                                        onClick={() => session.current?.toggleMicrophone()}
-                                    >
-                                        <Icon name={audio.mic ? 'mute' : 'mic'} />
-                                        {audio.mic ? 'Mute mic' : 'Unmute mic'}
-                                    </button>
-                                )}
+                                <button
+                                    className="chip grow"
+                                    aria-pressed={!audio.mic}
+                                    onClick={() => session.current?.toggleMicrophone()}
+                                >
+                                    <Icon name={audio.mic ? 'mute' : 'mic'} />
+                                    {audio.mic ? 'Mute mic' : 'Unmute mic'}
+                                </button>
                                 <button
                                     className="chip grow"
                                     aria-pressed={audio.muted}
@@ -486,7 +503,7 @@ export function RealtimeTalk({
                     </div>
                     {pending && (
                         <>
-                            <small>Stopping audio or leaving Talk doesn’t cancel work.</small>
+                            <small>Stopping audio or leaving voice doesn’t cancel work.</small>
                             {turn.error && (
                                 <button
                                     className="soft"
@@ -534,17 +551,6 @@ export function RealtimeTalk({
                                 ? 'Check turn status before starting again.'
                                 : status.reason}
                         </p>
-                    )}
-                    {!preview && (
-                        <button
-                            className="soft"
-                            onClick={() => {
-                                setShow(false);
-                                classic();
-                            }}
-                        >
-                            Switch to Classic
-                        </button>
                     )}
                 </>
             )}

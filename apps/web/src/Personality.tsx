@@ -56,10 +56,13 @@ export function PersonalityControls({
                                 max="100"
                                 disabled={paused}
                                 value={values[k]}
-                                aria-valuetext={`${values[k]} percent`}
+                                aria-valuetext={
+                                    paused ? 'Paused while humor is off' : `${values[k]} percent`
+                                }
+                                aria-describedby={`trait-${k}-range`}
                                 onChange={(e) => change({ ...values, [k]: e.target.valueAsNumber })}
                             />
-                            <small className="between">
+                            <small className="between" id={`trait-${k}-range`}>
                                 <span>{ends[k][0]}</span>
                                 <span>{ends[k][1]}</span>
                             </small>
@@ -68,9 +71,9 @@ export function PersonalityControls({
                 })}
             </div>
             <small>
-                Try “TARS, set humor to 75%”. Typed changes apply directly. Confirm spoken changes
-                on screen. Zero humor pauses sarcasm. These are style targets, not guarantees.
-                Accuracy and permissions never change.
+                Try “TARS, set humor to 75%”. Typed changes apply immediately. Confirm spoken
+                changes on screen. Setting humor to zero pauses sarcasm. These preferences guide
+                reply style, not permissions.
             </small>
         </div>
     );
@@ -100,7 +103,7 @@ export function VoiceStyleReview({ text, reply }: { text: string; reply: string 
                     save.mutate({ method: 'PATCH', body: { personality: { [key]: value } } })
                 }
             >
-                Apply {key} · {value}% on all devices
+                {save.isPending ? 'Applying…' : `Apply ${key} · ${value}% on all devices`}
             </button>
             <Problem error={save.error} />
         </>

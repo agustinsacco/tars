@@ -8,8 +8,6 @@ declare global {
         ReactNativeWebView?: { postMessage: (message: string) => void };
     }
 }
-// A view switch only. Never changes the host, session, API or grants.
-export const preview = typeof location !== 'undefined' && /^\/dev\/?$/.test(location.pathname);
 export const mobile = window.__TARS_MOBILE__ === true;
 export function native(
     message: { type: 'haptic' | 'logout' | 'updates' } | { type: 'audio'; active: boolean }
@@ -158,7 +156,7 @@ interface Snapshot {
         available: boolean;
         workers: { name: string; id: string; state: string; updatedAt: string }[];
     };
-    history: { messages: Message[] };
+    history: { messages: Message[]; more?: boolean };
     inbox: { items: Item[] };
     calendar: CalendarSnapshot;
     memory: { memories: Memory[] };

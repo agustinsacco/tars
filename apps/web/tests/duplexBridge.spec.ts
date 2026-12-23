@@ -163,7 +163,7 @@ async function openAndroid(page: Page, short = false) {
     }, short);
     await page.goto('/');
     const snapshot = () => page.evaluate(() => (window as any).stats);
-    await page.getByRole('button', { name: 'Start live audio' }).click();
+    await page.getByRole('button', { name: 'Start voice conversation' }).click();
     await expect(page.getByText('No meetings.')).toBeVisible();
     return snapshot;
 }

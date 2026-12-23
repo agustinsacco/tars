@@ -426,67 +426,15 @@
         display: none;
     }
 }
-.talkModes.seg {
-    flex: none;
-    margin-top: 12px;
-    border-radius: 14px;
-}
-.talkModes.seg button {
-    display: inline-flex;
-    justify-content: center;
-    align-items: center;
-    gap: 7px;
-    min-height: 40px;
-    border-radius: 10px;
-    padding-inline: 17px;
-    font-weight: 600;
-}
-.talkModes.seg .sel {
-    background: #2b1b10;
-    color: #ffc38c;
-}
-.talkModes svg,
-.talkIdentity svg {
-    width: 16px;
-    height: 16px;
-}
-.talkHome .talkStart {
-    margin-top: 14px;
-    min-width: 200px;
-    border-radius: 12px;
-    flex: none;
-}
-.talkHome .talkStart:focus {
-    outline: 2px solid #ffbf88;
-    outline-offset: 3px;
-}
-.hero .talkConsent {
-    font-size: 13px;
-    text-wrap: pretty;
-    max-width: 380px;
-    color: #c6c6ce;
-}
-.talkFallback,
-.talkIdentity {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    flex-shrink: 0;
-    font: 11px/1.5 var(--code);
-    max-width: 340px;
-    min-height: 40px;
-    color: #b5b5bd;
-}
-.talkFallback .signal {
-    min-height: 40px;
-    white-space: nowrap;
-}
-.talkFallback + .talkHint {
-    margin-top: 0;
-}
-.talkHome .talkIdentity + .chatShortcut {
-    margin-top: 0;
+@media (max-width: 480px) and (max-height: 540px) {
+    .chatComposer:has(button[type='submit']) textarea {
+        flex-basis: 100%;
+        margin-bottom: 0;
+        max-height: 16dvh;
+    }
+    .chatComposer .chatTools {
+        width: 100%;
+    }
 }
 .hero.talkHome {
     container-type: size;
@@ -495,21 +443,17 @@
     .talkHome .orb {
         min-height: 66px;
     }
-    .talkHome .talkModes ~ h2 {
+    .talkHome h2,
+    .talkHome p {
         display: none;
-    }
-    .talkHome .talkConsent {
-        margin-top: 0;
     }
 }
 
-@container (height < 390px) {
-    .talkHome .talkModes ~ .eyebrow {
+@container (height < 320px) {
+    .talkHome .eyebrow {
         display: none;
     }
-    .talkHome .talkModes.seg,
-    .talkHome .talkStart,
-    .screen .hero.talkHome .talkIdentity + .chatShortcut {
+    .screen .hero.talkHome .chatShortcut {
         margin-top: 4px;
     }
 }

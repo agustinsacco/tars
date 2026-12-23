@@ -78,7 +78,7 @@ function Grants({
                                 ? 'Reconnect to add access'
                                 : operation === 'calendar'
                                   ? 'Primary calendar · read only'
-                                  : 'Sender, date and subject · no bodies'
+                                  : 'Sender, date and subject only'
                         }
                         checked={checked}
                         disabled={disabled || unavailable}
@@ -129,7 +129,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
             <div className="between wrap">
                 <h3>{name}</h3>
                 <span className="pill" role="status">
-                    {connected && !account.operations.length ? 'Reads paused' : account.status}
+                    {connected && !account.operations.length ? 'Access paused' : account.status}
                 </span>
             </div>
             <small>
@@ -154,7 +154,9 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                     <p role="status">
                         {pending.stage === 'exchanging'
                             ? 'Checking access…'
-                            : `Finish in your browser by ${new Date(pending.expiresAt).toLocaleTimeString()}, then return here.`}
+                            : link?.attemptId !== pending.id
+                              ? 'Finish in the browser where you started, or cancel sign-in and try again here.'
+                              : `Finish in your browser by ${new Date(pending.expiresAt).toLocaleTimeString()}, then return here.`}
                     </p>
                     {pending.stage === 'waiting' &&
                         link?.attemptId === pending.id &&
@@ -193,7 +195,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
             ) : mode === 'disconnect' ? (
                 <>
                     <p>
-                        Remove this connection for all devices? Tars stops reading it. Revoke
+                        Remove this connection for all devices? TARS stops reading it. Revoke
                         provider consent separately in {name} settings.
                     </p>
                     <button
@@ -201,9 +203,13 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                         disabled={busy}
                         onClick={() => action.mutate({ name: 'disconnect', fields: { accountId } })}
                     >
-                        Disconnect {name}
+                        {action.isPending ? 'Disconnecting…' : `Disconnect ${name}`}
                     </button>
-                    <button className="soft" onClick={() => setMode('view')}>
+                    <button
+                        className="soft"
+                        disabled={action.isPending}
+                        onClick={() => setMode('view')}
+                    >
                         Cancel
                     </button>
                 </>
@@ -212,6 +218,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                     className="stack"
                     onSubmit={(e) => {
                         e.preventDefault();
+                        if (busy || !operations.length) return;
                         action.mutate({
                             name: mode === 'gws' ? 'gws' : 'start',
                             fields: {
@@ -225,7 +232,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                     {mode === 'gws' && (
                         <p>
                             Use the Google account already signed in to the host’s dedicated TARS
-                            gws profile. TARS checks the primary address and selected reads before
+                            gws profile. TARS checks the primary address and permissions before
                             linking it for all paired devices. For host setup, run{' '}
                             <code>tars connect setup google</code>.
                         </p>
@@ -238,19 +245,32 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                             required
                             maxLength={254}
                             autoCapitalize="none"
+                            autoComplete="email"
+                            disabled={busy}
                         />
                     </label>
                     <Grants selected={operations} disabled={busy} change={setOperations} />
                     <small>
-                        Only selected reads are enabled.{' '}
+                        {operations.length
+                            ? 'Only selected permissions are enabled. '
+                            : 'Choose what TARS can read to continue. '}
                         {provider === 'microsoft' && 'Microsoft also asks for profile access. '}
-                        {mode !== 'gws' && 'Allow renewal so Tars can stay connected. '}
+                        {mode !== 'gws' && 'Allow renewal so TARS can stay connected. '}
                         {connected && 'Success replaces the current connection for all devices.'}
                     </small>
                     <button className="solid" disabled={busy || !operations.length}>
-                        {mode === 'gws' ? 'Verify and link CLI account' : 'Prepare secure sign-in'}
+                        {action.isPending
+                            ? 'Checking account…'
+                            : mode === 'gws'
+                              ? 'Verify and link CLI account'
+                              : 'Prepare secure sign-in'}
                     </button>
-                    <button className="soft" type="button" onClick={() => setMode('view')}>
+                    <button
+                        className="soft"
+                        type="button"
+                        disabled={action.isPending}
+                        onClick={() => setMode('view')}
+                    >
                         Cancel
                     </button>
                 </form>
@@ -270,7 +290,7 @@ function AccountPanel({ account, redirect }: { account: Account; redirect?: stri
                                 }
                             />
                             <small>
-                                Switches change Tars access on all devices, not provider consent.
+                                Changes apply to all devices. Manage provider consent separately.
                             </small>
                         </>
                     )}
@@ -352,10 +372,20 @@ export function AccountManager() {
     return (
         <>
             <p>
-                Choose what Tars can read. Sign in only with the provider in your browser. Never
-                share a password or sign-in link.
+                Choose what TARS can read. Sign in only on the provider’s website. Never share a
+                password or sign-in link.
             </p>
-            <Loading query={query} />
+            {!online ? (
+                <p role="status">Reconnect to manage accounts.</p>
+            ) : query.isPending ? (
+                <p role="status">Checking accounts…</p>
+            ) : query.isSuccess && !query.data.accounts.length ? (
+                <p className="ghost" role="status">
+                    No account providers available on this host.
+                </p>
+            ) : (
+                <Loading query={query} />
+            )}
             {query.data?.accounts.map((account) => (
                 <AccountPanel
                     key={account.accountId ?? account.provider}
@@ -368,7 +398,7 @@ export function AccountManager() {
                 disabled={!online || query.isFetching}
                 onClick={() => void query.refetch()}
             >
-                Refresh accounts
+                {query.isFetching ? 'Refreshing…' : 'Refresh accounts'}
             </button>
         </>
     );

@@ -253,19 +253,26 @@ export function VoiceStudio() {
     const unavailable = query.error instanceof ApiError && query.error.status === 404;
     return (
         <>
-            <div className="eyebrow label">Voice Studio · All devices</div>
+            <div className="eyebrow label">Spoken replies · All devices</div>
             {unavailable || (status && !status.catalog?.length) ? (
-                <p className="sub">
-                    Voice Studio isn’t available on this host. Use Local speech for Piper.
+                <p className="notice" role="status">
+                    Voice Studio isn’t available on this host. Manage the Piper voice in Settings →
+                    Advanced → Speech services .
                 </p>
             ) : (
                 <>
                     {!online ? (
-                        <p className="sub">Reconnect to manage voices.</p>
+                        <p className="sub" role="status">
+                            Reconnect to manage voices.
+                        </p>
+                    ) : query.isPending ? (
+                        <p className="sub" role="status">
+                            Checking available voices…
+                        </p>
                     ) : (
                         <Loading query={query} />
                     )}
-                    {status?.catalog?.length && (
+                    {!!status?.catalog?.length && (
                         <StudioPanel
                             status={status}
                             refresh={() => void query.refetch()}
@@ -406,8 +413,8 @@ function StudioPanel({
                         {streaming
                             ? 'Streaming from this host'
                             : profile.engine === 'piper'
-                              ? 'Managed in Local speech'
-                              : 'Piper fallback · Saved voice not streaming'}
+                              ? 'Managed in Speech service'
+                              : 'Piper fallback · Your saved voice isn’t active'}
                     </p>
                 </div>
                 <IconButton
@@ -433,6 +440,7 @@ function StudioPanel({
                 </span>
                 <select
                     aria-label="Voice model"
+                    aria-describedby="studio-model-hint"
                     value={id}
                     onChange={(e) => selectModel(e.target.value)}
                     disabled={change.isPending || preview.playing}
@@ -449,7 +457,7 @@ function StudioPanel({
                         </optgroup>
                     ))}
                 </select>
-                <small>{model.description}</small>
+                <small id="studio-model-hint">{model.description}</small>
             </label>
             {piper &&
                 runtime.supported &&
@@ -476,6 +484,11 @@ function StudioPanel({
                         />
                     );
                 })}
+            {runtime.busy && !runtime.message && (
+                <p role="status" className="sub">
+                    Your host is preparing the voice model…
+                </p>
+            )}
             {runtime.message && (
                 <div
                     className={runtime.failed ? 'notice' : 'sub'}
@@ -505,7 +518,7 @@ function StudioPanel({
                 </>
             ) : !runtime.supported ? (
                 <p className="sub">
-                    This host doesn’t support this runtime. Select Piper to use Local speech.
+                    This host doesn’t support this runtime. Choose Piper for spoken replies.
                 </p>
             ) : !installed && !loaded ? (
                 <>
@@ -529,10 +542,10 @@ function StudioPanel({
             ) : !loaded ? (
                 <>
                     <p className="sub">
-                        Load to preview or save.{' '}
+                        Load the model to listen or save.{' '}
                         {runtime.active && `This replaces ${name(runtime.active)}. `}
-                        Your saved voice won’t change. Replies fall back to Piper when its model
-                        isn’t loaded.
+                        Your saved voice won’t change. If its model isn’t loaded, you’ll hear Piper
+                        instead.
                     </p>
                     <button
                         type="button"
@@ -590,6 +603,7 @@ function StudioPanel({
                                 type="button"
                                 className="soft"
                                 disabled={busy && hidden}
+                                aria-expanded={!hidden}
                                 onClick={() => {
                                     if (hidden) setDraft(voice);
                                     setEditingDescription(hidden);
@@ -617,6 +631,8 @@ function StudioPanel({
                         </span>
                         <textarea
                             aria-label="Preview text"
+                            aria-describedby="studio-preview-hint"
+                            aria-invalid={!text.trim()}
                             maxLength={240}
                             autoComplete="off"
                             rows={2}
@@ -624,10 +640,15 @@ function StudioPanel({
                             value={text}
                             onChange={(e) => setText(e.target.value)}
                         />
-                        <small>
-                            {directions &&
-                                'Use text in the target language. An accent won’t translate it. '}
-                            Preview plays here. Saving changes replies on all devices.
+                        <small id="studio-preview-hint">
+                            {!text.trim() ? (
+                                'Enter a phrase to listen.'
+                            ) : (
+                                <>
+                                    {directions && 'An accent won’t translate your text. '}
+                                    Preview plays here. Saving changes replies on all devices.
+                                </>
+                            )}
                         </small>
                     </label>
                     <div className="studio-actions">
@@ -762,8 +783,8 @@ function StudioComparison({
                 </span>
             </div>
             <p className="sub">
-                Replay generates fresh audio with the same phrase. Use your favorite as a draft,
-                then Save voice to keep it. Switching models or leaving clears this list.
+                Compare up to five drafts using the same phrase. Replay generates new audio. Save
+                your favorite before switching models or leaving, which clears this list.
             </p>
             {!!variations.length && phrase !== text && (
                 <div className="stack">
@@ -990,6 +1011,8 @@ function VoiceFields({
                     </span>
                     <textarea
                         aria-label="Voice description"
+                        aria-describedby="studio-description-hint"
+                        aria-invalid={!voice.instructions.trim()}
                         rows={4}
                         autoComplete="off"
                         spellCheck={false}
@@ -1000,10 +1023,12 @@ function VoiceFields({
                         placeholder="Warm and steady, with a low pitch and short pauses."
                         onChange={(e) => editDescription(e.target.value)}
                     />
-                    <small>
-                        Describe how to speak, not what to say. Omit private details.
+                    <small id="studio-description-hint">
+                        {voice.instructions.trim()
+                            ? 'Describe how to speak, not what to say. Omit private details.'
+                            : 'Add a description to preview or save this voice.'}
                         {model.id === 'design' &&
-                            ` Cues that would exceed ${descriptionLimit} characters are disabled.`}
+                            ` Choices that exceed ${descriptionLimit} characters are disabled.`}
                     </small>
                 </label>
             )}
@@ -1018,6 +1043,7 @@ function VoiceFields({
                                 min={1}
                                 max={maxSeed}
                                 aria-invalid={!validSeed(voice.seed)}
+                                aria-describedby="studio-seed-hint"
                                 disabled={disabled}
                                 value={Number.isNaN(voice.seed) ? '' : voice.seed}
                                 onChange={(e) =>
@@ -1039,9 +1065,9 @@ function VoiceFields({
                             <Icon name="refresh" /> New seed
                         </button>
                     </div>
-                    <small>
+                    <small id="studio-seed-hint">
                         {validSeed(voice.seed)
-                            ? `Seed sets the starting variation (1–${maxSeed}). The same seed doesn’t guarantee identical audio.`
+                            ? 'Try a new seed for a different variation. Audio can vary even with the same seed.'
                             : `Enter a whole number from 1 to ${maxSeed}.`}
                     </small>
                 </>
@@ -1112,6 +1138,7 @@ function RecipeTransfer({
                     maxLength={4096}
                     disabled={disabled}
                     aria-invalid={invalid}
+                    aria-describedby={invalid ? 'studio-recipe-error' : undefined}
                     onChange={(e) => {
                         setInput(e.target.value);
                         setInvalid(false);
@@ -1119,7 +1146,7 @@ function RecipeTransfer({
                 />
             </label>
             {invalid && (
-                <small role="alert">
+                <small role="alert" id="studio-recipe-error">
                     Check the model, voice settings and seed. Use a recipe copied from this model.
                 </small>
             )}

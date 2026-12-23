@@ -513,7 +513,49 @@ describe('GatewayServer', () => {
             messages: [],
             more: false
         });
-        expect((await send(port, '/v2/history', { token })).json().messages).toHaveLength(54);
+        const window = (await send(port, '/v2/history', { token })).json();
+        expect(window.messages).toHaveLength(54);
+        expect(window.more).toBe(false);
+    });
+
+    it('advertises older history only beyond a full window and keeps the cursor exclusive', async () => {
+        const { port, home } = await startGateway();
+        const { token } = await pair(port, home);
+        const page = async () => (await send(port, '/v2/history', { token })).json();
+        expect(await page()).toEqual({ messages: [], more: false });
+        for (let index = 0; index <= 100; index++) {
+            const id = 'turn-window-' + index;
+            expect(
+                (
+                    await send(port, '/v2/turns', {
+                        token,
+                        method: 'POST',
+                        body: { id, text: 'test' }
+                    })
+                ).status
+            ).toBe(202);
+            if (index === 99) {
+                await waitForTurn(port, token, id, 'done');
+                const full = await page();
+                expect(full.messages).toHaveLength(200);
+                expect(full.more).toBe(false);
+            }
+        }
+        await waitForTurn(port, token, 'turn-window-100', 'done');
+        const latest = await page();
+        expect(latest.messages).toHaveLength(200);
+        expect(latest.more).toBe(true);
+        const before = (latest.messages as { id: string }[])[0].id;
+        expect(before).toBe('turn-window-1.user');
+        expect(
+            (await send(port, '/v2/history', { token, method: 'POST', body: { before } })).json()
+        ).toEqual({
+            more: false,
+            messages: [
+                expect.objectContaining({ id: 'turn-window-0.user' }),
+                expect.objectContaining({ id: 'turn-window-0.assistant' })
+            ]
+        });
     });
 
     it('isolates private turns from history and other devices', async () => {

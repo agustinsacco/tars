@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { useConnection } from './api';
 import { playbackEvents } from './realtime';
 import './Diagnostics.css';
@@ -41,11 +41,10 @@ function detail(row: EventRow) {
 }
 
 export function Diagnostics() {
-    const { api, deviceId } = useConnection();
+    const { api, deviceId, online } = useConnection();
     const [trace, setTrace] = useState('');
     const [filter, setFilter] = useState('');
     const [report, setReport] = useState('');
-    const [notice, setNotice] = useState('');
     const query = useQuery({
         queryKey: ['diagnostics', deviceId, trace],
         queryFn: ({ signal }) =>
@@ -55,8 +54,14 @@ export function Diagnostics() {
                 trace ? { trace } : undefined,
                 signal
             ),
+        enabled: online,
         retry: false,
         gcTime: 0
+    });
+    const rating = useMutation({
+        mutationFn: (value: number) =>
+            api.request('diagnostics', 'POST', { id: trace, event: 'quality', rating: value }),
+        onSuccess: () => void query.refetch()
     });
     const events = query.data?.events ?? [];
     const rows = events.filter((row) =>
@@ -65,14 +70,14 @@ export function Diagnostics() {
             .toLowerCase()
             .includes(filter.trim().toLowerCase())
     );
-    const frames = events
+    const frames = rows
         .flatMap((row) => (row.event === 'frame' && row.ms != null ? [row.ms] : []))
         .sort((a, b) => a - b);
     function select(id: string) {
         setReport('');
         setTrace(id);
         setFilter('');
-        setNotice('');
+        rating.reset();
     }
     function prepareReport() {
         // Share aggregate timing, not IDs, timestamps, device identity, or user content.
@@ -122,30 +127,26 @@ export function Diagnostics() {
             JSON.stringify({ format: 'TARS timing v1', sample: rows.length, summary }, null, 2)
         );
     }
-    async function rate(rating: number) {
-        try {
-            await api.request('diagnostics', 'POST', { id: trace, event: 'quality', rating });
-            setNotice('Rating recorded.');
-            void query.refetch();
-        } catch {
-            setNotice('Rating not recorded.');
-        }
-    }
     return (
         <div className="traceLog stack">
             <p className="sub">
-                This device only. No prompts, audio or private turns. Newest first. Core milestones
-                show time since admission. Frame time excludes the network.
+                Recent activity on this device, newest first. No prompts, audio or private
+                conversations. Select an ID to review one response or session. Core times start when
+                the host accepts your request.
             </p>
             <div className="traceToolbar">
                 <button
                     className="soft"
-                    disabled={query.isFetching}
+                    disabled={!online || query.isFetching}
                     onClick={() => void query.refetch()}
                 >
                     {query.isFetching ? 'Refreshing…' : 'Refresh'}
                 </button>
-                <button className="soft" disabled={!rows.length} onClick={prepareReport}>
+                <button
+                    className="soft"
+                    disabled={!online || !rows.length || query.isError}
+                    onClick={prepareReport}
+                >
                     Create timing report
                 </button>
                 {trace && (
@@ -155,10 +156,10 @@ export function Diagnostics() {
                 )}
             </div>
             {report && (
-                <div className="stack">
+                <div className="stack field">
                     <p className="sub">
-                        Timing summary of the selected rows at creation. No audio, text, account or
-                        trace identifiers. Select to copy.
+                        This summary includes only the filtered events at creation. No audio, text,
+                        account or trace identifiers. Select to copy.
                     </p>
                     <textarea
                         aria-label="Timing report"
@@ -173,55 +174,73 @@ export function Diagnostics() {
                 </div>
             )}
             {trace && <code>{trace}</code>}
-            <input
-                type="search"
-                aria-label="Filter diagnostic events"
-                placeholder="Filter by ID, stage or tool"
-                value={filter}
-                onChange={(e) => {
-                    setFilter(e.target.value);
-                    setReport('');
-                }}
-            />
-            {query.isError ? (
-                <p role="alert">Could not load diagnostics.</p>
+            <label className="field">
+                Filter diagnostic events
+                <input
+                    type="search"
+                    placeholder="Filter by ID, stage or tool"
+                    value={filter}
+                    onChange={(e) => {
+                        setFilter(e.target.value);
+                        setReport('');
+                    }}
+                />
+            </label>
+            {!online ? (
+                <p role="status">Reconnect to load diagnostics.</p>
+            ) : query.isPending ? (
+                <p role="status">Loading recent events…</p>
+            ) : query.isError ? (
+                <p className="notice" role="alert">
+                    Could not load diagnostics. Check your connection and refresh.
+                </p>
             ) : (
-                query.isSuccess && (
-                    <>
-                        <div className="eyebrow">
-                            {rows.length} of {events.length} recent events
+                <>
+                    <div role="status" className={rows.length ? 'eyebrow' : 'ghost'}>
+                        {!events.length
+                            ? 'No recent events on this device.'
+                            : !rows.length
+                              ? 'No matching events. Try another filter.'
+                              : `${rows.length} of ${events.length} recent events`}
+                    </div>
+                    {!!frames.length && (
+                        <div className="traceSummary">
+                            95% of {frames.length} audio frames took{' '}
+                            <strong>{frames[Math.ceil(frames.length * 0.95) - 1]} ms</strong> or
+                            less, excluding network time. {frames.filter((ms) => ms > 133).length}{' '}
+                            exceeded 133 ms.
                         </div>
-                        {!!frames.length && (
-                            <div className="traceSummary">
-                                <strong>{frames[Math.ceil(frames.length * 0.95) - 1]} ms</strong>{' '}
-                                p95 · {frames.filter((ms) => ms > 133).length} over budget /{' '}
-                                {frames.length} sampled frames
+                    )}
+                    {trace &&
+                        trace.length === 36 &&
+                        events.some(
+                            (e) => e.id === trace && (e.event === 'done' || e.event === 'start')
+                        ) && (
+                            <div>
+                                <div className="sub">
+                                    Rate this response or session · 1 poor, 5 excellent
+                                </div>
+                                <div className="traceToolbar">
+                                    {[1, 2, 3, 4, 5].map((n) => (
+                                        <button
+                                            className="soft"
+                                            key={n}
+                                            aria-label={`Rate ${n} of 5`}
+                                            disabled={rating.isPending}
+                                            onClick={() => rating.mutate(n)}
+                                        >
+                                            {n}
+                                        </button>
+                                    ))}
+                                </div>
+                                {rating.isPending && <p role="status">Saving rating…</p>}
+                                {rating.isSuccess && <p role="status">Rating recorded.</p>}
+                                {rating.isError && (
+                                    <p role="alert">Couldn’t save your rating. Try again.</p>
+                                )}
                             </div>
                         )}
-                        {trace &&
-                            trace.length === 36 &&
-                            events.some(
-                                (e) => e.id === trace && (e.event === 'done' || e.event === 'start')
-                            ) && (
-                                <div>
-                                    <div className="sub">
-                                        Rate this response or session · 1 poor, 5 excellent
-                                    </div>
-                                    <div className="traceToolbar">
-                                        {[1, 2, 3, 4, 5].map((n) => (
-                                            <button
-                                                className="soft"
-                                                key={n}
-                                                aria-label={`Rate ${n} of 5`}
-                                                onClick={() => void rate(n)}
-                                            >
-                                                {n}
-                                            </button>
-                                        ))}
-                                    </div>
-                                    <p role="status">{notice}</p>
-                                </div>
-                            )}
+                    {!!rows.length && (
                         <div className="cell">
                             {rows.map((row, i) => (
                                 <div className="traceRow" key={`${row.at}:${i}`}>
@@ -251,8 +270,8 @@ export function Diagnostics() {
                                 </div>
                             ))}
                         </div>
-                    </>
-                )
+                    )}
+                </>
             )}
         </div>
     );

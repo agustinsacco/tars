@@ -712,7 +712,11 @@ export class GatewayServer {
                 return;
             }
             if (method !== 'GET') throw new GatewayError(405, 'Method not allowed');
-            sendJson(response, 200, { messages: this.turns.history(device.id, HISTORY_LIMIT) });
+            const latest = this.turns.history(device.id, HISTORY_LIMIT + 1);
+            sendJson(response, 200, {
+                messages: latest.slice(-HISTORY_LIMIT),
+                more: latest.length > HISTORY_LIMIT
+            });
             return;
         }
         if (resource === 'devices') {
