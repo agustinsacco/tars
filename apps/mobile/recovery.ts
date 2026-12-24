@@ -5,7 +5,7 @@ export function recovery(status: string | null, attempt: number) {
         AUTH: 'The host declined this phone. Your pairing is saved. Check its device access on the host before pairing again.',
         NETWORK: 'Cannot reach Tars. Check your private network. Your pairing is saved.',
         IDENTITY:
-            'Could not verify the host identity. Check the certificate and fingerprint on the host before reconnecting.',
+            'Could not verify that this is your host. Your pairing is saved. Check that the host is running and up to date, then retry.',
         LOCKED: 'Unlock your phone and try again. Your pairing is saved.',
         VERIFY: 'Could not verify this phone. Check the host and try again.'
     };

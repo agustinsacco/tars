@@ -75,7 +75,18 @@ export function Updates() {
                         Check for Android updates
                     </button>
                 ) : mobile ? (
-                    <p>Update checks require the signed Android app.</p>
+                    <>
+                        <p>
+                            This is an old version of the app. It cannot update itself, and it has
+                            no live voice.
+                        </p>
+                        <p>
+                            In your phone’s browser, open{' '}
+                            <b className="mono">github.com/agustinsacco/tars/releases</b> and
+                            install tars.apk from the newest Android release. Pair it once, then
+                            remove this one.
+                        </p>
+                    </>
                 ) : (
                     <>
                         <p>

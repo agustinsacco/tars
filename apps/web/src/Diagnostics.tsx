@@ -107,6 +107,10 @@ export function Diagnostics() {
             'interruption',
             'drop',
             'disconnect',
+            'voice_client',
+            'voice_check',
+            'voice_busy',
+            'voice_engine',
             'failure',
             'timeout'
         ]) {

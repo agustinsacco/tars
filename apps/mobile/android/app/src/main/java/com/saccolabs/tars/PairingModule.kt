@@ -36,7 +36,7 @@ private fun JSONObject.field(name: String): String = (get(name) as String).also 
     require(it.isNotBlank() && it.length <= 4096)
 }
 
-private fun PrivateHost.exchange(path: String, body: JSONObject? = null): Pair<JSONObject, String> {
+internal fun PrivateHost.exchange(path: String, body: JSONObject? = null): Pair<JSONObject, String> {
     val request = Request.Builder().url(origin + path).apply {
         if (body != null) post(body.toString().toRequestBody("application/json".toMediaType()))
     }.build()

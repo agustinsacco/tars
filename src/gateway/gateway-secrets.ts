@@ -25,6 +25,17 @@ export function randomKey(): string {
     return randomBytes(32).toString('base64url');
 }
 
+/**
+ * Lets a paired phone recognise its host after the TLS key changes, without sending its token first.
+ * Both sides derive the key from the token; the host only ever stored that digest.
+ */
+export function deviceLookup(tokenHash: string): string {
+    return hmacHex(tokenHash, 'tars-device-lookup:v1');
+}
+export function hostProof(tokenHash: string, nonce: string): string {
+    return hmacHex(tokenHash, `tars-host-proof:v1:${nonce}`);
+}
+
 /** Opaque identifier: prefix plus 128 random bits. */
 export function randomId(prefix: string): string {
     return `${prefix}_${randomBytes(16).toString('base64url')}`;

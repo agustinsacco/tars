@@ -83,6 +83,7 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 | `GET /v2/hello`             | no     | `{version:2, host, fingerprint, trustedSessions?}`                                                                            |
 | `POST /v2/pair/start`       | no     | `{code, name}` → `{id, secret}`; consumes the owner's invite                                                                  |
 | `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                                                     |
+| `POST /v2/pair/proof`       | no     | `{device, nonce}` → `{proof}`; shows a paired phone that this is still its host (see below)                                   |
 | `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                                              |
 | `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`                                     |
 | `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?, tools?, metrics?}`                                                                    |
@@ -176,6 +177,8 @@ Safeguards:
 
 - 10 starts and 120 claims per minute, across all clients.
 - After 5 wrong codes in a row, the active invite is burned.
+- `/v2/pair/proof` answers only for an active bearer device, found by a keyed lookup, never by its
+  token. It issues nothing. 60 requests per minute. Unknown and revoked devices get the same 404.
 - At most 5 pending pairings at a time. Pairings expire 10 minutes after creation or approval.
 
 Bearer tokens (`tars_dev_` + 256 random bits), cookie credentials and pairing secrets are stored

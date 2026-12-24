@@ -591,6 +591,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
                         actions={() => open('actions')}
                         sound={() => open('sound')}
                         setup={() => open('compute')}
+                        update={() => open('updates')}
                         summary={summary}
                         peek={peek}
                     />

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayServer, type GatewayServerOptions } from '../../gateway/gateway-server.js';
+import { deviceLookup, hostProof, sha256Hex } from '../../gateway/gateway-secrets.js';
 import { resolveStaticTarget, resolveWebRoot } from '../../gateway/gateway-static.js';
 import { GatewayError, type GatewayHandle, type GatewayRun } from '../../gateway/gateway-types.js';
 import { ApprovalError } from '../../harness/approvals.js';
@@ -220,6 +221,37 @@ describe('GatewayServer', () => {
             devices: [expect.objectContaining({ id: deviceId, name: 'Pixel', current: true })]
         });
         expect((await send(port, `/v2/history?access_token=${token}`)).status).toBe(401);
+    });
+
+    it('proves to a paired phone that it is the same host, and to nobody else', async () => {
+        // The phone checks the same values in HostProofTest.kt.
+        const digest = sha256Hex('tars_dev_' + 'A'.repeat(43));
+        const nonce = '0f'.repeat(32);
+        expect(deviceLookup(digest)).toBe(
+            'a6654c737d8366a10093d6228e81ba2c263d314524762b971f37e5b898cf5e1a'
+        );
+        expect(hostProof(digest, nonce)).toBe(
+            '4fde0871d8cdc6c59ff1ecc6a834780afc96983e3d42475062744c7d3415228b'
+        );
+
+        const { port, home } = await startGateway();
+        const { token, deviceId } = await pair(port, home);
+        const ask = (device: string, value = nonce) =>
+            send(port, '/v2/pair/proof', { method: 'POST', body: { device, nonce: value } });
+        const known = deviceLookup(sha256Hex(token));
+        const reply = await ask(known);
+        expect(reply.status).toBe(200);
+        expect(reply.json()).toEqual({ proof: hostProof(sha256Hex(token), nonce) });
+        expect((await ask(deviceLookup(digest))).status).toBe(404);
+        // Neither the stored digest nor the token is accepted as a lookup.
+        expect((await ask(sha256Hex(token))).status).toBe(404);
+        expect((await ask(token)).status).toBe(400);
+        expect((await ask(known, 'short')).status).toBe(400);
+        expect((await send(port, '/v2/pair/proof')).status).toBe(405);
+        revokeGatewayDevice(home, deviceId);
+        expect((await ask(known)).status).toBe(404);
+        for (let attempt = 0; attempt < 60; attempt += 1) await ask(known);
+        expect((await ask(known)).status).toBe(429);
     });
 
     it('rejects wrong pairing codes and burns the invite after repeated failures', async () => {

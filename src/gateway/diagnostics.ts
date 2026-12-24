@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { GatewayError } from './gateway-types.js';
 import type { CoreMetrics } from './gateway-types.js';
 
+/** Why a tap on the voice button did not start voice. These have no session to belong to. */
+const VOICE_REFUSALS = ['voice_client', 'voice_check', 'voice_busy', 'voice_engine'] as const;
 const clientEvent = z.strictObject({
     id: z.string().uuid(),
     turnId: z.string().uuid().optional(),
@@ -50,7 +52,8 @@ const clientEvent = z.strictObject({
         'jitter',
         'stream_ready',
         'disconnect',
-        'drop'
+        'drop',
+        ...VOICE_REFUSALS
     ]),
     ms: z.number().int().min(0).max(3600000).optional(),
     count: z.number().int().min(0).max(10000000).optional(),
@@ -253,6 +256,7 @@ export class Diagnostics {
         if (++rate.count > 120) throw new GatewayError(429, 'Too many samples');
         const { id, event, ...data } = sample.data;
         if (
+            !(VOICE_REFUSALS as readonly string[]).includes(event) &&
             !this.db
                 .prepare(
                     "SELECT 1 FROM events WHERE device=? AND id=? AND source IN ('engine','gateway') AND at>=? LIMIT 1"

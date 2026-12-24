@@ -383,9 +383,14 @@ function Gateway({
                 if (!isSuccess || !active.current) return;
                 void cache.invalidateQueries({
                     predicate: ({ queryKey }) =>
-                        ['history', 'settings', 'inbox', 'calendar', 'turns'].includes(
-                            String(queryKey[0])
-                        )
+                        [
+                            'history',
+                            'settings',
+                            'inbox',
+                            'calendar',
+                            'turns',
+                            'realtime/status'
+                        ].includes(String(queryKey[0]))
                 });
             });
         }

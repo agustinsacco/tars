@@ -58,6 +58,11 @@ or background behavior on your handset.
 
 ## Replace or forget a phone
 
+An early **preview** build installs next to the normal app instead of updating. It has no live voice
+and cannot update itself. If **Settings → Updates** says that the app is old, install the current
+`tars.apk`, pair it once, and remove the preview.
+
 Use Android Back to return to the launcher. **Forget this phone** clears local access; also revoke
-it on the host. If the host identity or TLS key changes, verify the change independently, revoke
-the old pairing, forget locally and pair again. Never bypass a certificate warning.
+it on the host. A renewed certificate doesn't need a new pairing: the host proves that it already
+knows your phone. If the host fingerprint changes, verify the change independently, revoke the old
+pairing, forget locally and pair again. Never bypass a certificate warning.

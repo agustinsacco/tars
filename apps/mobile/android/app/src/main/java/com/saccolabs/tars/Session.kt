@@ -21,7 +21,9 @@ internal data class Identity(val origin: String, val pin: String, val fingerprin
     }
 }
 internal class Session(val identity: Identity, val token: String) {
-    fun matches(other: Session?) = other != null && token == other.token && identity == other.identity
+    /** The same pairing. Its TLS key can change while a page or reminder check still uses the old one. */
+    fun matches(other: Session?) = other != null && token == other.token &&
+        identity.copy(pin = other.identity.pin) == other.identity
 }
 
 /** The bearer never crosses into the RN runtime, WebView storage, intents or URLs. */
@@ -32,9 +34,21 @@ internal class SessionStore(context: Context) {
     private fun keys() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun key() = keys().getKey(alias, null) as? SecretKey
 
+    private fun encode(session: Session) = JSONObject().put("origin", session.identity.origin)
+        .put("pin", session.identity.pin).put("fingerprint", session.identity.fingerprint)
+        .put("token", session.token)
+
+    /** Replaces only the TLS key of the current pairing. Keeps its draft, reminders and settings. */
+    fun renew(previous: Session, next: Session) = synchronized(lock) {
+        val current = load()
+        check(previous.matches(current) && next.matches(current))
+        // The background reminder check may have renewed it first.
+        if (next.identity == current?.identity) return@synchronized
+        check(prefs.edit().putString("sealed", seal(encode(next), checkNotNull(key()))).remove("issue").commit())
+    }
+
     fun save(session: Session) = synchronized(lock) {
-        val data = JSONObject().put("origin", session.identity.origin).put("pin", session.identity.pin)
-            .put("fingerprint", session.identity.fingerprint).put("token", session.token)
+        val data = encode(session)
         val secret = key() ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             .apply {
                 init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
