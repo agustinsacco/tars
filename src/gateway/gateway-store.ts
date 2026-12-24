@@ -6,8 +6,10 @@ import {
     createDeviceToken,
     createInviteCode,
     createPairingSecret,
+    deviceLookup,
     digestsEqual,
     formatFingerprint,
+    hostProof,
     normalizeInviteCode,
     randomId,
     randomKey,
@@ -119,6 +121,7 @@ const DeviceRow = z.object({
     created_at: z.number(),
     last_seen_at: z.number().nullable()
 });
+const TokenHashRow = z.object({ token_hash: z.string() });
 const PairingRow = z.object({
     id: z.string(),
     secret_hash: z.string(),
@@ -526,6 +529,19 @@ export class GatewayStore {
             device.last_seen_at = now;
         }
         return toDevice(device);
+    }
+    /** Proves to an active bearer device that this host already knows it. Null for anyone else. */
+    proveHost(lookup: string, nonce: string): string | null {
+        const rows = this.db
+            .prepare(
+                `SELECT token_hash FROM devices WHERE trusted_host IS NULL AND ${ACTIVE_DEVICE}`
+            )
+            .all(this.now() - TRUSTED_SESSION_TTL_MS);
+        for (const row of rows) {
+            const { token_hash } = TokenHashRow.parse(row);
+            if (digestsEqual(deviceLookup(token_hash), lookup)) return hostProof(token_hash, nonce);
+        }
+        return null;
     }
     isDeviceActive(id: string): boolean {
         return Boolean(

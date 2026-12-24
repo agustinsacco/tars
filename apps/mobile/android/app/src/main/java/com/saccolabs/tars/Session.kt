@@ -32,9 +32,21 @@ internal class SessionStore(context: Context) {
     private fun keys() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun key() = keys().getKey(alias, null) as? SecretKey
 
+    private fun encode(session: Session) = JSONObject().put("origin", session.identity.origin)
+        .put("pin", session.identity.pin).put("fingerprint", session.identity.fingerprint)
+        .put("token", session.token)
+
+    /** Replaces only the TLS key of the current pairing. Keeps its draft, reminders and settings. */
+    fun renew(previous: Session, next: Session) = synchronized(lock) {
+        val current = load()
+        // The background reminder check may have renewed it first.
+        if (next.matches(current)) return@synchronized
+        check(previous.matches(current) && previous.token == next.token)
+        check(prefs.edit().putString("sealed", seal(encode(next), checkNotNull(key()))).remove("issue").commit())
+    }
+
     fun save(session: Session) = synchronized(lock) {
-        val data = JSONObject().put("origin", session.identity.origin).put("pin", session.identity.pin)
-            .put("fingerprint", session.identity.fingerprint).put("token", session.token)
+        val data = encode(session)
         val secret = key() ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             .apply {
                 init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

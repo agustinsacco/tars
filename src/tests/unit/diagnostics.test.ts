@@ -46,6 +46,29 @@ describe('Companion diagnostics', () => {
             log.close();
         }
     });
+    it('records why voice did not start, although there is no session to link it to', () => {
+        const log = new Diagnostics(home);
+        try {
+            for (const event of ['voice_client', 'voice_check', 'voice_busy', 'voice_engine'])
+                log.handle('phone', 'POST', { id: randomUUID(), event, count: 503 });
+            expect(() =>
+                log.handle('phone', 'POST', { id: randomUUID(), event: 'voice_client', why: 'x' })
+            ).toThrow();
+            expect(() =>
+                log.handle('phone', 'POST', { id: randomUUID(), event: 'playback' })
+            ).toThrow();
+            expect(log.handle('phone', 'GET', undefined)).toMatchObject({
+                events: [
+                    { event: 'voice_engine', count: 503 },
+                    { event: 'voice_busy' },
+                    { event: 'voice_check' },
+                    { event: 'voice_client' }
+                ]
+            });
+        } finally {
+            log.close();
+        }
+    });
     it('links only closed playback stages and cancellation reasons without client content', () => {
         const log = new Diagnostics(home);
         const id = randomUUID();

@@ -139,6 +139,7 @@ export function Talk({
     actions,
     sound,
     setup,
+    update,
     peek,
     summary
 }: {
@@ -152,6 +153,7 @@ export function Talk({
     actions: () => void;
     sound: () => void;
     setup: () => void;
+    update: () => void;
     peek: React.ReactNode;
     summary: string;
 }) {
@@ -174,13 +176,12 @@ export function Talk({
         core,
         voice.prefs
     );
-    const { ready, reason, retry, checking } = realtime.status;
+    const { ready, reason, declined, outdated, retry, checking } = realtime.status;
     const start = () => {
         if (!online || id) return;
         if (showChat && !privateMode) {
             if (core.uncertain || core.pending) realtime.setShow(true);
-            else if (ready) realtime.start();
-            else setup();
+            else void realtime.start();
             return;
         }
         void voice.begin();
@@ -299,11 +300,13 @@ export function Talk({
                                 </>
                             ) : (
                                 <>
-                                    <span>{reason}</span>{' '}
-                                    <button className="signal" onClick={setup}>
-                                        Voice settings
+                                    <span role={declined ? 'alert' : undefined}>
+                                        {declined ? `Voice didn’t start. ${reason}.` : reason}
+                                    </span>{' '}
+                                    <button className="signal" onClick={outdated ? update : setup}>
+                                        {outdated ? 'Get the current app' : 'Voice settings'}
                                     </button>
-                                    {retry && (
+                                    {retry && !outdated && (
                                         <IconButton
                                             name="refresh"
                                             label="Retry voice"

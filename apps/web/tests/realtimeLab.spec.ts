@@ -782,7 +782,9 @@ for (const failure of [
 for (const mode of ['unavailable', 'old host', 'old app'] as const) {
     test(`${mode} keeps Classic Talk and cannot open Live`, async ({ page }) => {
         const host = await open(page, mode);
-        await expect(button(page, 'Voice settings')).toBeVisible();
+        await expect(
+            button(page, mode === 'old app' ? 'Get the current app' : 'Voice settings')
+        ).toBeVisible();
         await expect(button(page, 'Start live audio')).toHaveCount(0);
         await classic(page);
         await expect(page.getByText('Mic on · Listening')).toBeVisible();

@@ -93,6 +93,10 @@ const PairClaimBody = z.object({
     id: z.string().max(64),
     secret: z.string().max(128)
 });
+const HostProofBody = z.strictObject({
+    device: z.string().regex(/^[0-9a-f]{64}$/),
+    nonce: z.string().regex(/^[0-9a-f]{64}$/)
+});
 const HistoryBody = z.strictObject({
     before: z
         .string()
@@ -271,6 +275,7 @@ export class GatewayServer {
     private readonly eventWaits = new Map<string, number>();
     private readonly pairStartLimiter: FixedWindowLimiter;
     private readonly pairClaimLimiter: FixedWindowLimiter;
+    private readonly hostProofLimiter: FixedWindowLimiter;
     private failedInviteCodes = 0;
     private lastDataVersion = -1;
     private watcher: NodeJS.Timeout | undefined;
@@ -291,6 +296,7 @@ export class GatewayServer {
         this.hostName = options.hostName ?? os.hostname();
         this.pairStartLimiter = new FixedWindowLimiter(10, 60_000, this.now);
         this.pairClaimLimiter = new FixedWindowLimiter(120, 60_000, this.now);
+        this.hostProofLimiter = new FixedWindowLimiter(60, 60_000, this.now);
         this.store = new GatewayStore(gatewayDatabasePath(options.home), { now: this.now });
         this.turns = new GatewayTurns(this.store, options.run, {
             diagnostics: options.diagnostics,
@@ -604,6 +610,16 @@ export class GatewayServer {
                 fingerprint: this.store.fingerprint(),
                 ...(trustedHost(request) && { trustedSessions: true })
             });
+            return;
+        }
+        if (pathname === '/v2/pair/proof') {
+            if (method !== 'POST') throw new GatewayError(405, 'Method not allowed');
+            if (!this.hostProofLimiter.take())
+                throw new GatewayError(429, 'Too many attempts; try again shortly');
+            const input = parse(HostProofBody, await this.readBody(request, method));
+            const proof = this.store.proveHost(input.device, input.nonce);
+            if (!proof) throw new GatewayError(404, 'Not found');
+            sendJson(response, 200, { proof });
             return;
         }
         if (pathname === '/v2/pair/start' || pathname === '/v2/pair/claim') {

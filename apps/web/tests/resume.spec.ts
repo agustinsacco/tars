@@ -284,3 +284,118 @@ for (const extended of [false, true]) {
         expect(writes).toEqual([]);
     });
 }
+
+/** A phone page with a working native bridge, and a voice check that each test controls. */
+async function voicePhone(page: Page, check: () => Promise<{ status?: number; json: unknown }>) {
+    await launch(page, true);
+    await page.addInitScript(() => {
+        const ops: string[] = [];
+        const act = (op: string) => () => void ops.push(op);
+        Object.assign(window, {
+            ops,
+            __tarsDuplex: Object.fromEntries(
+                ['open', 'send', 'close', 'startAudio', 'play', 'flush', 'stopAudio'].map((op) => [
+                    op,
+                    act(op)
+                ])
+            )
+        });
+    });
+    const reports: { event: string; count?: number }[] = [];
+    await page.route('**/v2/realtime/status', async (r) => r.fulfill(await check()));
+    await page.route('**/v2/diagnostics', (r) => {
+        reports.push(r.request().postDataJSON());
+        return r.fulfill({ json: {} });
+    });
+    await page.goto('/');
+    await page.getByLabel('Message Tars').fill('');
+    return {
+        reports,
+        mic: page.getByRole('button', { name: 'Start voice conversation' }),
+        notice: page.locator('#voiceNotice'),
+        ops: () => page.evaluate(() => (window as unknown as { ops: string[] }).ops)
+    };
+}
+const readyVoice = { json: { available: true, stream: 2, language: 'auto' } };
+
+test('one voice tap right after returning to the app waits for the check and starts voice', async ({
+    page
+}) => {
+    let answer: () => Promise<{ status?: number; json: unknown }> = async () => readyVoice;
+    const { mic, notice, ops, reports } = await voicePhone(page, () => answer());
+    await expect(notice).toContainText('Mic streams to your host');
+    let release!: () => void;
+    const gate = new Promise<void>((done) => (release = done));
+    answer = async () => ({ status: 503, json: { error: 'Request was interrupted' } });
+    await page.evaluate(() => window.dispatchEvent(new Event('tars:resume')));
+    await expect(notice).toContainText('Voice check failed (503)');
+    answer = async () => {
+        await gate;
+        return readyVoice;
+    };
+    await mic.click();
+    await expect(notice).toContainText('Checking microphone support…');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await ops()).not.toContain('startAudio');
+    release();
+    await expect.poll(ops).toContain('startAudio');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(reports).toEqual([]);
+});
+
+test('a voice tap never opens settings: it says why, reports the reason and recovers alone', async ({
+    page
+}) => {
+    let json: unknown = { available: false, stream: 2, reason: 'offline', language: 'auto' };
+    const { mic, notice, ops, reports } = await voicePhone(page, async () => ({ json }));
+    await expect(notice).toContainText('Live is not running on your host');
+    await mic.click();
+    await expect(notice.getByRole('alert')).toHaveText(
+        'Voice didn’t start. Live is not running on your host.'
+    );
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(reports).toEqual([{ id: expect.any(String), event: 'voice_engine' }]);
+    expect(await ops()).not.toContain('startAudio');
+    json = readyVoice.json;
+    // The engine came back. A later answer must not start the microphone without a new tap.
+    await expect(notice).toContainText('Mic streams to your host', { timeout: 8000 });
+    expect(await ops()).not.toContain('startAudio');
+    await mic.click();
+    await expect.poll(ops).toContain('startAudio');
+    json = { available: false, stream: 2, reason: 'offline', language: 'auto' };
+});
+
+test('voice settings stay one deliberate tap away when voice is not ready', async ({ page }) => {
+    const { mic, notice } = await voicePhone(page, async () => ({
+        json: { available: false, stream: 2, reason: 'busy', language: 'auto' }
+    }));
+    await mic.click();
+    await expect(notice.getByRole('alert')).toContainText('Live in use on another device');
+    await page.getByRole('button', { name: 'Voice settings' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+});
+
+test('an old phone app says so and explains how to get the current one', async ({ page }) => {
+    let checks = 0;
+    const reports: unknown[] = [];
+    await launch(page, true);
+    await page.route('**/v2/realtime/status', (r) => {
+        checks++;
+        return r.fulfill(readyVoice);
+    });
+    await page.route('**/v2/diagnostics', (r) => {
+        reports.push(r.request().postDataJSON());
+        return r.fulfill({ json: {} });
+    });
+    await page.goto('/');
+    await page.getByLabel('Message Tars').fill('');
+    await page.getByRole('button', { name: 'Start voice conversation' }).click();
+    await expect(page.getByRole('alert')).toHaveText(
+        'Voice didn’t start. This app is too old for voice.'
+    );
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(checks).toBe(0);
+    expect(reports).toEqual([{ id: expect.any(String), event: 'voice_client' }]);
+    await page.getByRole('button', { name: 'Get the current app' }).click();
+    await expect(page.getByRole('dialog')).toContainText('This is an old version of the app.');
+});

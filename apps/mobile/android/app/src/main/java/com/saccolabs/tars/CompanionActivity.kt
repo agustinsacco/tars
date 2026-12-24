@@ -31,6 +31,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.util.concurrent.Executors
+import javax.net.ssl.SSLPeerUnverifiedException
 import org.json.JSONObject
 
 class CompanionActivity : Activity() {
@@ -99,6 +100,19 @@ class CompanionActivity : Activity() {
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         }.getOrDefault(false)
         if (!supported) return exit("Update Android System WebView before opening Tars.")
+        connect()
+    }
+
+    /** The saved pairing has a new TLS key. A page opened with the old one cannot continue. */
+    private fun reopen(attempt: Int) = runOnUiThread {
+        if (isFinishing || attempt != page.generation) return@runOnUiThread
+        val resumed = page.resumed
+        destroyPage()
+        if (resumed) page.resume()
+        connect(renewed = true)
+    }
+
+    private fun connect(renewed: Boolean = false) {
         val attempt = page.generation
         val retained = transport
         val previousSession = pairedSession
@@ -108,7 +122,10 @@ class CompanionActivity : Activity() {
             try {
                 val session = checkNotNull(store.load())
                 checking = session
-                if (retained != null) check(session.matches(previousSession))
+                if (retained != null && !session.matches(previousSession)) {
+                    check(session.token == previousSession?.token)
+                    return@execute reopen(attempt)
+                }
                 val channel = retained ?: CompanionTransport(session) { bytes ->
                     runCatching { DeviceReminders.onCalendar(this, session, bytes) }
                 }
@@ -125,7 +142,9 @@ class CompanionActivity : Activity() {
                     return@execute
                 } catch (error: Exception) {
                     if (retained == null) channel.close()
-                    throw error
+                    if (error !is SSLPeerUnverifiedException || renewed || attempt != page.generation) throw error
+                    store.renew(session, renewedSession(session))
+                    return@execute reopen(attempt)
                 }
                 val resume = if (retained == null) runCatching { store.workspace(session) }.getOrDefault("") else ""
                 if (attempt == page.generation) runCatching { DeviceReminders.onOpen(this, session) }
@@ -285,7 +304,11 @@ class CompanionActivity : Activity() {
                             runCatching { store.noteIssue(session, "AUTH") }
                         }
                         return@execute
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        // Renewed while the page is open. Check the host again, but never cut off a conversation.
+                        if (error is SSLPeerUnverifiedException) runOnUiThread {
+                            if (transport === channel && !duplex.capturing) reopen(attempt)
+                        }
                         failure
                     } finally {
                         channel.abort(id)

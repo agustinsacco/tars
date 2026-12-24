@@ -3,7 +3,7 @@ import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/reac
 import { Approvals } from './Approvals';
 import type { LiveTurns } from './live';
 import { VoiceStyleReview } from './Personality';
-import { ApiError, type Turn, useConnection } from './api';
+import { ApiError, mobile, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
 import { ToolActivity } from './ToolActivity';
@@ -49,44 +49,86 @@ function coreReceipt(request: Request, result: Turn | undefined, error: Error | 
     return 'Checking status…';
 }
 
+const usable = (view?: RealtimeStatus) => view?.stream === 2 && view.available === true;
+
 export function useRealtimeStatus(personal: boolean, active = false) {
     const { api, online } = useConnection();
     const supported = personal && supportsDuplex();
+    const [asking, setAsking] = useState(false);
+    const [declined, setDeclined] = useState(false);
     const status = useQuery({
         queryKey: ['realtime/status'],
         queryFn: ({ signal }) =>
             api.request<RealtimeStatus>('realtime/status', 'GET', undefined, signal),
         enabled: online && supported && !active,
         retry: false,
+        // One failed or early check must not leave voice switched off until the app reopens.
         refetchInterval: ({ state }) =>
-            state.data?.stream === 2 && !state.data.available ? 10000 : false,
+            state.error || (state.data?.stream === 2 && !state.data.available) ? 5000 : false,
         gcTime: 0
     });
-    const ready =
-        online &&
-        supported &&
-        !status.error &&
-        status.data?.stream === 2 &&
-        status.data.available === true;
+    const ready = online && supported && !status.error && usable(status.data);
+    useEffect(() => {
+        if (ready) setDeclined(false);
+    }, [ready]);
+
+    /** Asks the host again, for a tap that finds voice not ready. Says why when it still is not. */
+    async function check() {
+        let result: Pick<typeof status, 'data' | 'error'> | undefined;
+        if (online && supported) {
+            setAsking(true);
+            try {
+                // Joins a check that is already running.
+                result = await status.refetch({ cancelRefetch: false });
+            } finally {
+                setAsking(false);
+            }
+            if (!result.error && usable(result.data)) return true;
+        }
+        setDeclined(true);
+        if (online && personal) {
+            const event = !supported
+                ? 'voice_client'
+                : result?.error
+                  ? 'voice_check'
+                  : result?.data?.reason === 'busy'
+                    ? 'voice_busy'
+                    : 'voice_engine';
+            const count = result?.error instanceof ApiError ? result.error.status : undefined;
+            void api
+                .request('diagnostics', 'POST', { id: crypto.randomUUID(), event, count })
+                .catch(() => {});
+        }
+        return false;
+    }
+    const failure = status.error instanceof ApiError && status.error.status;
     const reason = !personal
         ? 'Private conversation'
         : !online
           ? 'Offline'
           : !supported
-            ? 'Live needs a newer app or browser'
-            : status.isFetching
-              ? 'Checking Live'
-              : status.data?.reason === 'busy'
-                ? 'Live in use'
-                : status.data?.reason === 'unsupported'
-                  ? 'Live unsupported on this host'
-                  : status.data?.stream === 1
-                    ? 'Update your host for Live'
-                    : 'Live unavailable';
+            ? mobile
+                ? 'This app is too old for voice'
+                : 'Live needs a newer browser'
+            : status.error
+              ? `Voice check failed${failure ? ` (${failure})` : ''}`
+              : !status.data
+                ? 'Checking Live'
+                : status.data.reason === 'busy'
+                  ? 'Live in use on another device'
+                  : status.data.reason === 'unsupported'
+                    ? 'Live unsupported on this host'
+                    : status.data.stream === 1
+                      ? 'Update your host for Live'
+                      : 'Live is not running on your host';
     return {
         ready,
-        checking: online && supported && status.isPending && status.isFetching,
+        checking: online && supported && (asking || (status.isPending && status.isFetching)),
         reason,
+        declined: declined && !ready,
+        /** An old phone app has no native audio. No host setting can fix that. */
+        outdated: mobile && personal && !supported,
+        check,
         setup: supported && status.data?.stream === 2,
         language:
             status.data?.language === 'en'
@@ -94,7 +136,7 @@ export function useRealtimeStatus(personal: boolean, active = false) {
                 : status.data?.language === 'es'
                   ? 'Spanish'
                   : 'Auto language',
-        retry: supported && online && !status.isFetching ? status.refetch : undefined
+        retry: supported && online ? check : undefined
     };
 }
 
@@ -239,6 +281,13 @@ export function useRealtimeTalk(
     const [show, setShow] = useState(false);
     const active = audio.phase !== 'stopped';
     const status = useRealtimeStatus(personal, active);
+    const allowed = useRef(false);
+    useLayoutEffect(() => {
+        allowed.current = online && personal && !blocked && !core.uncertain;
+        return () => {
+            allowed.current = false;
+        };
+    }, [online, personal, blocked, core.uncertain]);
 
     useLayoutEffect(() => {
         const interrupt = () =>
@@ -272,17 +321,12 @@ export function useRealtimeTalk(
         }
     }, [online, personal, blocked, core.uncertain]);
 
-    function start() {
-        if (
-            session.current ||
-            core.uncertain ||
-            !status.ready ||
-            blocked ||
-            active ||
-            document.hidden ||
-            !navigator.onLine
-        )
-            return;
+    /** Only ever called from the owner's tap. */
+    async function start() {
+        const free = () => allowed.current && !session.current && !document.hidden;
+        if (!free() || active) return;
+        // The screen, network or conversation can change while the host answers.
+        if (!status.ready && (!(await status.check()) || !free())) return;
         setShow(true);
         const source = new RealtimeAudio(
             api,

@@ -5,6 +5,7 @@ import android.app.job.JobService
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
+import javax.net.ssl.SSLPeerUnverifiedException
 
 class ReminderJobService : JobService() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -42,11 +43,21 @@ class ReminderJobService : JobService() {
     }
 
     private fun sync(attempt: Attempt) {
-        val (session, optIn) = DeviceReminders.snapshot(this) ?: return
-        val channel = CompanionTransport(session)
+        val (saved, optIn) = DeviceReminders.snapshot(this) ?: return
+        var session = saved
+        var channel = CompanionTransport(session)
         attempt.channel = channel
         if (attempt.stopped) return
-        check(channel.host.hello() == session.identity)
+        try {
+            check(channel.host.hello() == session.identity)
+        } catch (_: SSLPeerUnverifiedException) {
+            channel.close()
+            session = renewedSession(saved)
+            if (attempt.stopped) return
+            SessionStore(this).renew(saved, session)
+            channel = CompanionTransport(session)
+            attempt.channel = channel
+        }
         if (attempt.stopped) return
         try {
             // Both authenticated reads must succeed in this run. Never post from a local cache.
