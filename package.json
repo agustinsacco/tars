@@ -1,6 +1,6 @@
 {
     "name": "@saccolabs/tars",
-    "version": "1.66.0",
+    "version": "1.67.0",
     "description": "A self-hosted personal AI assistant that lives on your machine. Discord, terminal, and voice channels, bring-your-own model, durable memory, scheduled tasks, skills, and MCP tools.",
     "license": "MIT",
     "homepage": "https://github.com/agustinsacco/tars#readme",
