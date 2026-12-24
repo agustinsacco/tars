@@ -12,7 +12,7 @@ import {
 } from '../../relay/relay-dispatcher.js';
 import { RelayStore, type RelaySendInput } from '../../relay/relay-store.js';
 import type { RelayMessage } from '../../relay/protocol.js';
-import { SUPERVISOR_BUSY_MESSAGE } from '../../supervisor/execution-busy-error.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../../harness/execution-busy-error.js';
 
 const origin = {
     kind: 'agent_for_owner' as const,

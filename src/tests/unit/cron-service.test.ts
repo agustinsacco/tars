@@ -9,8 +9,8 @@ import { withAttentionStore } from '../../attention/attention-store.js';
 import { occurrenceId } from '../../attention/task-schedule.js';
 import type { Config } from '../../config/config.js';
 import { CronService, parseTaskOutcome } from '../../supervisor/cron-service.js';
-import { ExecutionBusyError } from '../../supervisor/execution-busy-error.js';
-import type { Supervisor } from '../../supervisor/supervisor.js';
+import { ExecutionBusyError } from '../../harness/execution-busy-error.js';
+import type { Supervisor } from '../../harness/supervisor.js';
 import { TaskFileStore } from '../../supervisor/task-file-store.js';
 import type { Task } from '../../types/index.js';
 

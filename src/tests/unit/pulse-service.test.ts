@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { withAttentionStore } from '../../attention/attention-store.js';
 import { recordDreamEvidence } from '../../attention/dream-evidence.js';
 import type { Config } from '../../config/config.js';
-import { ExecutionBusyError } from '../../supervisor/execution-busy-error.js';
+import { ExecutionBusyError } from '../../harness/execution-busy-error.js';
 import {
     digestPulseReply,
     extractPulseMarker,
@@ -15,7 +15,7 @@ import {
     localDay,
     PulseService
 } from '../../supervisor/pulse-service.js';
-import type { Supervisor } from '../../supervisor/supervisor.js';
+import type { Supervisor } from '../../harness/supervisor.js';
 
 const clock = new Date('2026-09-08T12:00:00');
 const since = (minutes: number): Date => new Date(clock.getTime() + minutes * 60_000);

@@ -5,7 +5,7 @@ import {
     formatGauge,
     type WorkspaceOperation,
     type WorkspaceStore
-} from '../memory/workspace-store.js';
+} from '../../memory/workspace-store.js';
 
 export const MemoryParamsSchema = Type.Object({
     target: Type.Union([Type.Literal('memory'), Type.Literal('user')], {

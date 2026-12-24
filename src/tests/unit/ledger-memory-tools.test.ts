@@ -10,8 +10,8 @@ import { configure } from '../../companion/preferences.js';
 import { MemoryBridge, cutoverLegacyMemory } from '../../memory/ledger-bridge.js';
 import { closeMemoryLedgers } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
-import { selectMemoryTools } from '../../tools/ledger-memory-tools.js';
-import { MemoryTool } from '../../tools/memory-tool.js';
+import { selectMemoryTools } from '../../harness/tools/ledger-memory-tools.js';
+import { MemoryTool } from '../../harness/tools/memory-tool.js';
 
 const directories: string[] = [];
 

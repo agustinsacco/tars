@@ -2,7 +2,7 @@ import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type } from 'typebox';
 import { describe, expect, it, vi } from 'vitest';
 
-import { routeMcpTools } from '../../tools/mcp-tool-router.js';
+import { routeMcpTools } from '../../harness/tools/mcp-tool-router.js';
 
 function createTool(name: string, description: string): AgentTool {
     return {

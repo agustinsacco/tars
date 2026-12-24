@@ -6,7 +6,7 @@ import { RunCancelledError, type TarsEngine, type StatusUpdateHandler } from './
 import { type SessionManager } from './session-manager.js';
 import type { LiveTurn } from '../gateway/gateway-types.js';
 import { type TarsOutputHandler, type AttachmentContext, type TarsEvent } from '../types/index.js';
-import type { CoreContext } from './core-context.js';
+import type { CoreContext } from '../supervisor/core-context.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
 import { MemoryManager } from '../memory/memory-manager.js';

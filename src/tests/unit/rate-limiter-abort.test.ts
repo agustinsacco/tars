@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LocalRateLimiter } from '../../supervisor/rate-limiter.js';
+import { LocalRateLimiter } from '../../harness/rate-limiter.js';
 
 describe('LocalRateLimiter cancellation', () => {
     beforeEach(() => {

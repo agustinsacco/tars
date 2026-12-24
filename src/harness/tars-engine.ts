@@ -30,17 +30,17 @@ import path from 'path';
 import { type AttachmentContext, type TarsEvent } from '../types/index.js';
 import type { Attachment } from '../gateway/gateway-types.js';
 
-import { SendNotificationTool, type NotificationChannel } from '../tools/send-notification.js';
+import { SendNotificationTool, type NotificationChannel } from './tools/send-notification.js';
 import type { WorkerLifecycle } from '../workers/worker-lifecycle.js';
-import { ManageWorkersTool } from '../tools/manage-workers.js';
+import { ManageWorkersTool } from './tools/manage-workers.js';
 import type { BrokerClient } from '../workers/broker-client.js';
-import { ManageTarsTool } from '../tools/manage-tars.js';
-import { selectMemoryTools } from '../tools/ledger-memory-tools.js';
-import { routeMcpTools } from '../tools/mcp-tool-router.js';
+import { ManageTarsTool } from './tools/manage-tars.js';
+import { selectMemoryTools } from './tools/ledger-memory-tools.js';
+import { routeMcpTools } from './tools/mcp-tool-router.js';
 import { MemoryBridge } from '../memory/ledger-bridge.js';
 
 import { SessionIdSchema, type SessionManager } from './session-manager.js';
-import { coreRequest, type CoreContext } from './core-context.js';
+import { coreRequest, type CoreContext } from '../supervisor/core-context.js';
 import {
     archiveCompactionHistory,
     COMPACTED_HISTORY_OPENER,

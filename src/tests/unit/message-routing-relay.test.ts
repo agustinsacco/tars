@@ -4,9 +4,9 @@ import type { ChannelManager } from '../../channels/channel-manager.js';
 import type { ChannelMessage } from '../../channels/types.js';
 import type { Config } from '../../config/config.js';
 import { wireMessageRouting } from '../../supervisor/bootstrap.js';
-import type { SessionManager } from '../../supervisor/session-manager.js';
-import type { Supervisor } from '../../supervisor/supervisor.js';
-import type { TarsEngine } from '../../supervisor/tars-engine.js';
+import type { SessionManager } from '../../harness/session-manager.js';
+import type { Supervisor } from '../../harness/supervisor.js';
+import type { TarsEngine } from '../../harness/tars-engine.js';
 import type { TarsOutputHandler } from '../../types/index.js';
 
 type RunScript = (onEvent: TarsOutputHandler) => Promise<void>;

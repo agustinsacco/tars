@@ -2,7 +2,7 @@ import pm2 from 'pm2';
 import chalk from 'chalk';
 import { pkg, isDev } from '../../utils/version.js';
 import { Config } from '../../config/config.js';
-import { SessionManager } from '../../supervisor/session-manager.js';
+import { SessionManager } from '../../harness/session-manager.js';
 
 export async function status() {
     // Load config to find session file

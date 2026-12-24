@@ -21,8 +21,8 @@ import type { Config } from '../config/config.js';
 import type { Task } from '../types/index.js';
 import { DLPService } from '../utils/dlp-service.js';
 import logger from '../utils/logger.js';
-import { ExecutionBusyError } from './execution-busy-error.js';
-import type { Supervisor } from './supervisor.js';
+import { ExecutionBusyError } from '../harness/execution-busy-error.js';
+import type { Supervisor } from '../harness/supervisor.js';
 import { TaskDigestStore } from './task-digest-store.js';
 import { TaskFileStore } from './task-file-store.js';
 

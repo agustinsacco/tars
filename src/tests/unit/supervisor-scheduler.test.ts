@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Supervisor } from '../../supervisor/supervisor.js';
-import { RunCancelledError } from '../../supervisor/tars-engine.js';
-import { ExecutionBusyError } from '../../supervisor/execution-busy-error.js';
+import { Supervisor } from '../../harness/supervisor.js';
+import { RunCancelledError } from '../../harness/tars-engine.js';
+import { ExecutionBusyError } from '../../harness/execution-busy-error.js';
 import type { TarsEvent } from '../../types/index.js';
 
 vi.mock('../../memory/memory-manager.js', () => ({

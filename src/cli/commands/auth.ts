@@ -9,7 +9,7 @@ import {
 import { type ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 import { Config } from '../../config/config.js';
-import { createModelRuntime, getAuthStoragePath } from '../../supervisor/model-manager.js';
+import { createModelRuntime, getAuthStoragePath } from '../../harness/model-manager.js';
 import { withTarsHomeMutationLease } from '../../utils/tars-home-lease.js';
 
 /** Minimal provider view used by the auth command and its tests. */

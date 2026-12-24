@@ -11,8 +11,8 @@ import type { Config } from '../config/config.js';
 import { parseHeartbeatDirectives, WorkspaceStore } from '../memory/workspace-store.js';
 import { DLPService } from '../utils/dlp-service.js';
 import logger from '../utils/logger.js';
-import { ExecutionBusyError } from './execution-busy-error.js';
-import type { Supervisor } from './supervisor.js';
+import { ExecutionBusyError } from '../harness/execution-busy-error.js';
+import type { Supervisor } from '../harness/supervisor.js';
 
 const PulseStateSchema = z.object({
     tickCount: z.number().int().nonnegative().default(0),

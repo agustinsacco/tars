@@ -8,7 +8,7 @@ import ora from 'ora';
 import { z } from 'zod';
 import { restartActiveTarsProcessesByHome } from '../../utils/pm2-processes.js';
 import { getTarsHome } from '../../utils/paths.js';
-import { findMcpPolicyViolations, type McpPolicyViolation } from '../../supervisor/mcp-bridge.js';
+import { findMcpPolicyViolations, type McpPolicyViolation } from '../../harness/mcp-bridge.js';
 import { pkg } from '../../utils/version.js';
 import { withTarsHomeMutationLease } from '../../utils/tars-home-lease.js';
 import { printMcpPolicyAudit } from './extensions.js';

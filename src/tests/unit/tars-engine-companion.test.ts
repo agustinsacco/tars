@@ -13,7 +13,7 @@ import {
 import type { Config } from '../../config/config.js';
 import type { Attachment } from '../../gateway/gateway-types.js';
 import { closeMemoryLedgers } from '../../memory/ledger.js';
-import { parseAgentHistory, RunCancelledError, TarsEngine } from '../../supervisor/tars-engine.js';
+import { parseAgentHistory, RunCancelledError, TarsEngine } from '../../harness/tars-engine.js';
 import logger from '../../utils/logger.js';
 
 const session = 'file-review';

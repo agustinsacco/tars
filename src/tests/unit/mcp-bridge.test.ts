@@ -60,7 +60,7 @@ vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
     getDefaultEnvironment: mcpMocks.getDefaultEnvironment
 }));
 
-import { findMcpPolicyViolations, McpBridge } from '../../supervisor/mcp-bridge.js';
+import { findMcpPolicyViolations, McpBridge } from '../../harness/mcp-bridge.js';
 
 function createClient(tools: MockMcpTool[] = []): MockMcpClient {
     return {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { GetQuotaTool } from '../../tools/get-quota.js';
+import { GetQuotaTool } from '../../harness/tools/get-quota.js';
 
 describe('GetQuotaTool - Local Model Support', () => {
     function formatLocalUsage(

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Supervisor } from '../../supervisor/supervisor.js';
+import { Supervisor } from '../../harness/supervisor.js';
 import type { TarsEvent } from '../../types/index.js';
 
 vi.mock('../../memory/memory-manager.js', () => {

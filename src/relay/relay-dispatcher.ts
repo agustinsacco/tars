@@ -1,7 +1,7 @@
 import { type EventEmitter } from 'node:events';
 import type { ChannelMessage } from '../channels/types.js';
 import { DLPService } from '../utils/dlp-service.js';
-import { SUPERVISOR_BUSY_MESSAGE } from '../supervisor/execution-busy-error.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../harness/execution-busy-error.js';
 import type { RelayMessage, RelayTurnMetadata } from './protocol.js';
 import type { RelayStore } from './relay-store.js';
 

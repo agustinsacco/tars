@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { SessionIdSchema } from '../supervisor/session-manager.js';
+import { SessionIdSchema } from '../harness/session-manager.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { assertTarsHomeInactive } from '../utils/pm2-processes.js';
 import { withTarsHomeMutationLease } from '../utils/tars-home-lease.js';

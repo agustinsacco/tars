@@ -9,8 +9,8 @@ import {
     type MemorySummary,
     type ProposeInput,
     type ProposeResult
-} from '../memory/ledger.js';
-import { ownerMemoryReader, type MemoryBridge } from '../memory/ledger-bridge.js';
+} from '../../memory/ledger.js';
+import { ownerMemoryReader, type MemoryBridge } from '../../memory/ledger-bridge.js';
 import { MemoryParamsSchema, MemoryTool, type MemoryParams } from './memory-tool.js';
 
 /**

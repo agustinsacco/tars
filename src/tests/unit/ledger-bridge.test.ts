@@ -20,7 +20,7 @@ import {
     type MemoryChange
 } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
-import { MemoryTool } from '../../tools/memory-tool.js';
+import { MemoryTool } from '../../harness/tools/memory-tool.js';
 
 const OWNER: MemoryActor = { principal: 'owner', label: 'test' };
 const directories: string[] = [];

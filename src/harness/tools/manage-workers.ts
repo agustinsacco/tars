@@ -1,9 +1,9 @@
 import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type, type Static } from 'typebox';
 import { randomUUID } from 'node:crypto';
-import { type BrokerClient } from '../workers/broker-client.js';
-import type { WorkerLifecycle } from '../workers/worker-lifecycle.js';
-import { Operation, type WorkerOperation } from '../workers/protocol.js';
+import { type BrokerClient } from '../../workers/broker-client.js';
+import type { WorkerLifecycle } from '../../workers/worker-lifecycle.js';
+import { Operation, type WorkerOperation } from '../../workers/protocol.js';
 
 const Params = Type.Object({
     action: Type.Union([

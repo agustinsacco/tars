@@ -28,11 +28,11 @@ import {
     loadLaneRelaySettings
 } from '../../relay/relay-channel.js';
 import { wireMessageRouting } from '../../supervisor/bootstrap.js';
-import type { SessionManager } from '../../supervisor/session-manager.js';
-import type { Supervisor } from '../../supervisor/supervisor.js';
-import type { TarsEngine } from '../../supervisor/tars-engine.js';
+import type { SessionManager } from '../../harness/session-manager.js';
+import type { Supervisor } from '../../harness/supervisor.js';
+import type { TarsEngine } from '../../harness/tars-engine.js';
 import type { TarsOutputHandler } from '../../types/index.js';
-import { SUPERVISOR_BUSY_MESSAGE } from '../../supervisor/execution-busy-error.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../../harness/execution-busy-error.js';
 
 const SESSION_ID = '9b2f7a10-0000-4000-8000-0000000000aa';
 const origin = {

@@ -12,8 +12,8 @@ import { configure } from '../../companion/preferences.js';
 import { cutoverLegacyMemory, MemoryBridge } from '../../memory/ledger-bridge.js';
 import { openMemoryLedger, closeMemoryLedgers } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
-import { type ModelSource } from '../../supervisor/model-manager.js';
-import { TarsEngine } from '../../supervisor/tars-engine.js';
+import { type ModelSource } from '../../harness/model-manager.js';
+import { TarsEngine } from '../../harness/tars-engine.js';
 
 const stubModel: Model<Api> = {
     id: 'stub-model',

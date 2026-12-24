@@ -9,9 +9,9 @@ import {
     isToolCallAuthorized,
     RunCancelledError,
     TarsEngine
-} from '../../supervisor/tars-engine.js';
+} from '../../harness/tars-engine.js';
 import { type Config as TarsConfig } from '../../config/config.js';
-import { type ModelSource } from '../../supervisor/model-manager.js';
+import { type ModelSource } from '../../harness/model-manager.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
 
 const stubModel: Model<Api> = {

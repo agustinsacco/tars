@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { SessionManager } from '../../supervisor/session-manager.js';
+import { SessionManager } from '../../harness/session-manager.js';
 import fs from 'fs';
 import path from 'path';
 

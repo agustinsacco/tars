@@ -4,14 +4,14 @@ import path from 'node:path';
 import type { Api, Context, Message, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../../config/config.js';
-import type { ModelSource } from '../../supervisor/model-manager.js';
-import { SessionManager } from '../../supervisor/session-manager.js';
+import type { ModelSource } from '../../harness/model-manager.js';
+import { SessionManager } from '../../harness/session-manager.js';
 import {
     compactionTranscript,
     COMPACTED_HISTORY_OPENER
-} from '../../supervisor/session-compaction.js';
+} from '../../harness/session-compaction.js';
 import { isMachineLocalPath } from '../../cli/commands/export.js';
-import { TarsEngine } from '../../supervisor/tars-engine.js';
+import { TarsEngine } from '../../harness/tars-engine.js';
 
 const SID = 'compaction-session';
 const model: Model<Api> = {

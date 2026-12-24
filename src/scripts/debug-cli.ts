@@ -1,5 +1,5 @@
 import { Config } from '../config/config.js';
-import { TarsEngine } from '../supervisor/tars-engine.js';
+import { TarsEngine } from '../harness/tars-engine.js';
 
 async function main() {
     console.log('🔍 Starting Debug CLI (Native)...');

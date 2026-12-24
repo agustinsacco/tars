@@ -33,7 +33,7 @@ import {
     memoryErrorStatus,
     openMemoryLedger
 } from '../memory/ledger.js';
-import { type Supervisor } from '../supervisor/supervisor.js';
+import { type Supervisor } from '../harness/supervisor.js';
 import { handleVoice, VOICE_INPUT_WAV_MAX_BYTES } from '../voice/voice-service.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { handleSpeechStream, cancelSpeechStreams } from '../voice/stream.js';

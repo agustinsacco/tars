@@ -1,5 +1,5 @@
 import type { ChannelMessage, CommunicationChannel } from '../channels/types.js';
-import type { SessionManager } from '../supervisor/session-manager.js';
+import type { SessionManager } from '../harness/session-manager.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { SessionConversationReader } from './conversation-reader.js';
 import {

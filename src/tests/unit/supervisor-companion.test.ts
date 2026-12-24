@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Supervisor } from '../../supervisor/supervisor.js';
-import { RunCancelledError } from '../../supervisor/tars-engine.js';
+import { Supervisor } from '../../harness/supervisor.js';
+import { RunCancelledError } from '../../harness/tars-engine.js';
 import type { TarsEvent } from '../../types/index.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
 import { DLPService } from '../../utils/dlp-service.js';

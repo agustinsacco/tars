@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { BrokerClient } from '../../workers/broker-client.js';
-import { ManageWorkersTool } from '../../tools/manage-workers.js';
+import { ManageWorkersTool } from '../../harness/tools/manage-workers.js';
 
 describe('worker management compatibility', () => {
     it('keeps stop/abort messaging available for externally owned RPC adapters', async () => {
