@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.67.2](https://github.com/agustinsacco/tars/compare/v1.67.1...v1.67.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep Android paired when the certificate renews, and never open settings from the voice button ([#238](https://github.com/agustinsacco/tars/issues/238)) ([b2e050e](https://github.com/agustinsacco/tars/commit/b2e050e9009964c2a983501a460dfaebe62c66dd))
+
 ## [1.67.1](https://github.com/agustinsacco/tars/compare/v1.67.0...v1.67.1) (2026-12-24)
 
 
