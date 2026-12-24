@@ -109,6 +109,31 @@ describe('inspectCapabilities', () => {
         expect(text).toContain('No problems.');
     });
 
+    it('reports a bundled extension copy that is older than the release', async () => {
+        const home = createHome(bundled);
+        const bundledSource = path.resolve('extensions', 'tasks');
+        const copy = path.join(home, 'extensions', 'tars-tasks');
+        fs.cpSync(path.join(bundledSource, 'src'), path.join(copy, 'src'), { recursive: true });
+        fs.copyFileSync(
+            path.join(bundledSource, 'package-lock.json'),
+            path.join(copy, 'package-lock.json')
+        );
+        fs.writeFileSync(
+            path.join(copy, '.tars-managed-extension.json'),
+            JSON.stringify({ schemaVersion: 1, name: 'tars-tasks' })
+        );
+        const manifest = path.join(copy, 'tars-extension.json');
+        const test = fs.readFileSync(manifest, 'utf8');
+        const outdated = expect.stringContaining('tars-tasks is older than this release');
+        // The test server has its own manifest, so the copy differs.
+        expect((await inspect(home)).problems).toEqual([outdated]);
+        fs.copyFileSync(path.join(bundledSource, 'tars-extension.json'), manifest);
+        expect((await inspect(home)).problems).not.toContainEqual(outdated);
+        fs.writeFileSync(manifest, test);
+        fs.appendFileSync(path.join(copy, 'src', 'server.ts'), '// changed');
+        expect((await inspect(home)).problems).toEqual([outdated]);
+    });
+
     it('reports an extension that gives nothing, a lost tool, a broken skill and a failing task', async () => {
         const home = createHome({ ...bundled, 'tars-search': 'broken', ultrahuman: 'broken' });
         const skill = path.join(home, 'skills', 'no-header');

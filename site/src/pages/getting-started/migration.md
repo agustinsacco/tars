@@ -48,8 +48,8 @@ tars companion migrate --apply
 
 The command repeats the preview, then imports into `data/memory-ledger.db` without changing the
 source files. Keep the batch ID and report private. After cutover, repeated runs report `already`. Disabling the companion does not reactivate legacy memory. Imported values aren't owner confirmations; review conflicts in Inbox and corrections in
-Memory. This is not a two-way sync, a history migration or a conversion of old schedules. Legacy
-monitor scripts are blocked; review each job and replace it deliberately rather than re-enabling it.
+Memory. This is not a two-way sync, a history migration or a conversion of old schedules. Existing schedules
+and their check scripts stay as they are.
 
 ## Resume and verify
 

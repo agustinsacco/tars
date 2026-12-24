@@ -18,6 +18,7 @@ const ManageTaskInputSchema = z
             .enum(['notify', 'silent', 'on-failure', 'on-change', 'action-required', 'digest'])
             .optional(),
         kind: z.enum(['reminder', 'agent']).optional(),
+        monitorScript: z.string().max(4_000).optional(),
         enabledOnly: z.boolean().default(false)
     })
     .strict()
@@ -146,6 +147,11 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                             description:
                                 'reminder delivers the prompt text itself at that time, with no model. agent, the default, runs the prompt with your tools and skills; you cannot message the owner from it, so its result is reported according to mode.'
                         },
+                        monitorScript: {
+                            type: 'string',
+                            description:
+                                'Optional check script for create or modify: a shell command that runs before each scheduled agent turn. When its output is the same as last time, the turn is skipped and no tokens are spent. Use it for cheap change detection, e.g. `curl -s https://example.com/status`. An empty string on modify removes it.'
+                        },
                         enabledOnly: {
                             type: 'boolean',
                             default: false,
@@ -170,8 +176,18 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             throw new Error(`Unknown tool: ${name}`);
         }
 
-        const { action, id, title, prompt, schedule, enabled, mode, kind, enabledOnly } =
-            ManageTaskInputSchema.parse(args);
+        const {
+            action,
+            id,
+            title,
+            prompt,
+            schedule,
+            enabled,
+            mode,
+            kind,
+            monitorScript,
+            enabledOnly
+        } = ManageTaskInputSchema.parse(args);
 
         switch (action) {
             case 'create': {
@@ -192,6 +208,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                     source: 'user',
                     failedCount: 0,
                     ...(kind ? { kind } : {}),
+                    ...(monitorScript ? { monitorScript } : {}),
                     createdAt: new Date().toISOString(),
                     updatedAt: new Date().toISOString()
                 };
@@ -226,7 +243,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                             info += `\n  Last run: ${t.lastRun}`;
                         }
                         if (t.monitorScript)
-                            info += '\n  Runs only when its check script finds a change.';
+                            info += `\n  Runs only when this check script finds a change: \`${t.monitorScript}\``;
                         return info;
                     })
                     .join('\n\n');
@@ -288,6 +305,11 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 if (prompt) updates.prompt = prompt;
                 if (mode) updates.mode = mode;
                 if (kind) updates.kind = kind;
+                if (monitorScript !== undefined) {
+                    updates.monitorScript = monitorScript || undefined;
+                    // The new script starts without a last result to compare with.
+                    updates.lastMonitorHash = undefined;
+                }
                 if (schedule) updates.schedule = schedule;
                 if (schedule || kind)
                     updates.nextRun = nextRunFor(

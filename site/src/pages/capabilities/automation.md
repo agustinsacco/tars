@@ -43,7 +43,7 @@ disabled; a recurring task computes its next run. A recurring task that a restar
 schedule and is not replayed.
 
 A task can have a check script. It runs first, and the prompt runs only when the script's output
-changed since the last successful run.
+changed since the last successful run. Ask Tars to add, change or remove one.
 
 Task creation requires an explicit mode. Modes control result delivery:
 

@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { type Config } from '../config/config.js';
 import type { ExtensionStatus } from '../harness/mcp-bridge.js';
 import { isReviewedTool, POLICY, type Effect, type Verdict } from '../harness/policy.js';
 import { TarsEngine } from '../harness/tars-engine.js';
-import { equipEngine } from '../supervisor/bootstrap.js';
+import { equipEngine, isManagedBundledExtension } from '../supervisor/bootstrap.js';
 import { TaskFileStore } from '../supervisor/task-file-store.js';
 import { BrokerClient } from '../workers/broker-client.js';
 
@@ -53,6 +54,33 @@ function skillsNotLoaded(homeDir: string, loaded: number): number {
     return Math.max(0, present - loaded);
 }
 
+const BUNDLED = fileURLToPath(new URL('../../extensions', import.meta.url));
+
+/** Bundled extensions run from a copy in the TARS home. An old copy keeps the tools it had. */
+function outdatedExtensions(homeDir: string): string[] {
+    const read = (file: string) => {
+        try {
+            return fs.readFileSync(file, 'utf8');
+        } catch {
+            return undefined;
+        }
+    };
+    return ['memory', 'search', 'tasks'].flatMap((name) => {
+        const source = path.join(BUNDLED, name);
+        const copy = path.join(homeDir, 'extensions', `tars-${name}`);
+        if (!isManagedBundledExtension(copy, `tars-${name}`)) return [];
+        const files = fs
+            .readdirSync(path.join(source, 'src'))
+            .filter((file) => !file.includes('.test.'))
+            .map((file) => path.join('src', file));
+        return [...files, 'package-lock.json', 'tars-extension.json'].some(
+            (file) => read(path.join(source, file)) !== read(path.join(copy, file))
+        )
+            ? [`tars-${name}`]
+            : [];
+    });
+}
+
 /**
  * Builds the engine exactly as the supervisor does and lists what it gives the model. It starts
  * the extensions, runs no tool, asks no model and changes nothing.
@@ -95,6 +123,10 @@ export async function inspectCapabilities(
                 ...silent.map(
                     ({ extension }) =>
                         `Extension ${extension} is on but gave no tools. Run "tars logs".`
+                ),
+                ...outdatedExtensions(config.homeDir).map(
+                    (name) =>
+                        `Extension ${name} is older than this release. Run "tars refresh --extensions-only".`
                 ),
                 ...(unloaded
                     ? [`${unloaded} skill folder(s) did not load. Check their SKILL.md header.`]
