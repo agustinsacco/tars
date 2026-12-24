@@ -133,6 +133,10 @@ symlinks to copies so an installed release does not depend on a source checkout.
 who intentionally need live links can set `TARS_DEV_EXTENSION_LINKS=true`; production installations
 should use `tars refresh --extensions-only` instead.
 
+`tars update` refreshes these copies. After an upgrade with `npm install -g`, run
+`tars refresh --extensions-only` yourself. `tars doctor --capabilities` reports a copy that is older than
+the release.
+
 ## Recovery and removal
 
 Keep a recent protected export before upgrades. `tars uninstall` accepts only a recognized Tars

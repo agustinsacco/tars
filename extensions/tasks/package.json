@@ -12,7 +12,7 @@
         "clean": "tsc --build --clean",
         "build": "npm run clean && tsc",
         "start": "node dist/server.js",
-        "test": "npm run build && node --test dist/store.test.js",
+        "test": "npm run build && node --test dist/store.test.js dist/server.test.js",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
