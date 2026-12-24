@@ -1,6 +1,6 @@
 # Live 2: a playback-aware bilingual voice harness
 
-**Status:** Proposed, not deployed. Baseline: TARS 1.66.0, Android build 27. This is a design and qualification plan, not authorization to install models, change permissions or enable an experiment. See the [current Companion contract](../companion.md) and [evaluation guide](../../scripts/live-eval/README.md).
+**Status:** Proposed, not deployed. Blocked until PR 5 of the [unified assistant plan](unified-assistant.md) ships. That plan also replaces the limits below on Discord, scheduled jobs and Core tools. Baseline: TARS 1.66.0, Android build 27. This is a design and qualification plan, not authorization to install models, change permissions or enable an experiment. See the [current Companion contract](../companion.md) and [evaluation guide](../../scripts/live-eval/README.md).
 
 ## Decision and scope
 
