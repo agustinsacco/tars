@@ -56,7 +56,7 @@ import {
     planCompactionTail,
     safeSnapshot
 } from './session-compaction.js';
-import { LocalRateLimiter } from './rate-limiter.js';
+import { isLocalEndpoint, LocalRateLimiter } from './rate-limiter.js';
 import { McpBridge, type ExtensionStatus } from './mcp-bridge.js';
 import { ModelManager, type ModelRole, type ModelSource } from './model-manager.js';
 import { DLPService } from '../utils/dlp-service.js';
@@ -833,7 +833,7 @@ export class TarsEngine extends EventEmitter {
             streamFn: async (streamModel, context, streamOptions) => {
                 await options.beforeRequest?.(streamOptions?.signal);
                 streamOptions?.signal?.throwIfAborted();
-                await this.acquireRequestCapacity(context, streamOptions?.signal);
+                await this.acquireRequestCapacity(streamModel, context, streamOptions?.signal);
                 return this.modelSource.stream(
                     streamModel,
                     context,
@@ -1250,8 +1250,14 @@ export class TarsEngine extends EventEmitter {
         };
     }
 
-    /** Waits for local RPM/TPM capacity before one provider request. */
-    private async acquireRequestCapacity(context: Context, signal?: AbortSignal): Promise<void> {
+    /** Waits for RPM/TPM capacity before one request. A local model has a limit only if one is set. */
+    private async acquireRequestCapacity(
+        model: Pick<Model<Api>, 'baseUrl'>,
+        context: Context,
+        signal?: AbortSignal
+    ): Promise<void> {
+        const { maxRPM, maxTPM } = this.tarsConfig;
+        if (!maxRPM && !maxTPM && isLocalEndpoint(model.baseUrl)) return;
         const characters =
             (context.systemPrompt?.length ?? 0) +
             estimateSerializedCharacters(context.messages) +
@@ -1265,9 +1271,7 @@ export class TarsEngine extends EventEmitter {
         await this.rateLimiter.acquire(
             Math.ceil(characters / 3.8),
             (waitMs) => {
-                logger.info(
-                    `⏳ Local provider limit reached; waiting ${Math.ceil(waitMs / 1000)}s`
-                );
+                logger.info(`⏳ Request limit reached; waiting ${Math.ceil(waitMs / 1000)}s`);
             },
             signal
         );
@@ -1472,7 +1476,7 @@ export class TarsEngine extends EventEmitter {
         maxTokens: number,
         signal: AbortSignal
     ): Promise<string | null> {
-        await this.acquireRequestCapacity(context, signal);
+        await this.acquireRequestCapacity(model, context, signal);
         signal.throwIfAborted();
         const stream = await this.modelSource.stream(model, context, { maxTokens, signal });
 

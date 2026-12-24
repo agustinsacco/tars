@@ -398,6 +398,28 @@ describe('TarsEngine tool authorization and provider requests', () => {
         expect(stream).toHaveBeenCalledTimes(2);
     });
 
+    it('sets no request limit on a local model unless the owner chose one', async () => {
+        const { engine, options } = createEngine(async () => undefined, {
+            stream: vi.fn(async () => ({}) as never)
+        });
+        const acquire = vi.fn(async () => undefined);
+        Reflect.set(engine, 'rateLimiter', { acquire });
+        await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, { ephemeral: true });
+        const settings = Reflect.get(engine, 'tarsConfig');
+        const send = async (baseUrl: string) => {
+            acquire.mockClear();
+            await options[0].streamFn!({ ...stubModel, baseUrl }, { messages: [] }, {});
+            return acquire.mock.calls.length;
+        };
+        Object.assign(settings, { maxRPM: undefined, maxTPM: undefined });
+        for (const host of ['127.0.0.1:8086', 'localhost', '192.168.1.9', '100.99.1.2', '[::1]:80'])
+            expect(await send(`http://${host}/v1`), host).toBe(0);
+        for (const host of ['api.example.com', '8.8.8.8', '100.128.0.1'])
+            expect(await send(`https://${host}/v1`), host).toBe(1);
+        Object.assign(settings, { maxRPM: 30 });
+        expect(await send('http://127.0.0.1:8086/v1')).toBe(1);
+    });
+
     it('omits recalled workspace context and every tool from an isolated run', async () => {
         // ARRANGE
         const { engine, options, homeDir } = createEngine(async () => undefined);

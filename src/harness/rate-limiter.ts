@@ -3,6 +3,20 @@ interface RequestRecord {
     tokens: number;
 }
 
+/** A model on this machine or private network has no request quota to protect. */
+export function isLocalEndpoint(baseUrl: string | undefined): boolean {
+    const host = URL.parse(baseUrl ?? '')?.hostname.replace(/^\[|\]$/gu, '');
+    if (!host) return false;
+    return (
+        host === 'localhost' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        /^(?:127|10)\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\.|^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./u.test(
+            host
+        )
+    );
+}
+
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve, reject) => {
         const onAbort = (): void => {

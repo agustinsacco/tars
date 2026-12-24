@@ -16,7 +16,7 @@ export interface Task {
     source: 'user' | 'system';
     failedCount: number;
     lastOutcomeFingerprint?: string;
-    /** Preserved for inventory; schedules carrying an arbitrary script are blocked. */
+    /** Owner-written check. The prompt runs only when its output changed. */
     monitorScript?: string;
     lastMonitorHash?: string;
     createdAt: string; // ISO date

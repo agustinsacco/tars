@@ -169,11 +169,11 @@ export function toolEffect(toolName: string, toolArgs: unknown): Effect {
 }
 
 /**
- * Files that can hold a login: provider sign-ins, keys, live process state, and every hidden file
- * or folder except the TARS home itself.
+ * A file or folder name that can hold a login: provider sign-ins, account connections, keys, saved
+ * environments, and everything hidden except the TARS home itself.
  */
-const SECRET_FILE =
-    /(?:^|\/)(?:auth(?:\.[^/]*)?\.json|models\.json|id_[a-z0-9]+|[^/]*(?:secret|credential|token|password)[^/]*|[^/]+\.(?:pem|key|p12|pfx|jks|keystore))$|^\/(?:proc|sys|dev)\/|(?:^|\/)\.(?!\.?(?:\/|$)|tars(?:\/|$))[^/]+/iu;
+const SECRET_NAME =
+    /^(?:auth(?:\..*)?\.json|models(?:-store)?\.json|id_[a-z0-9]+|connectors(?:-v\d+)?|.*(?:secret|credential|creds?(?![a-z])|token|password|environ(?![a-z])).*|.*\.(?:pem|key|p12|pfx|jks|keystore)|\.(?!\.?$|tars$).+)$/iu;
 
 /** Checks the path in the form the reader opens it. An automatic transcript never opens these. */
 function isSecretFile(file: string): boolean {
@@ -185,7 +185,11 @@ function isSecretFile(file: string): boolean {
             return true;
         }
     }
-    return SECRET_FILE.test(path.posix.normalize(target));
+    const normal = path.posix.normalize(target);
+    return (
+        /^\/(?:proc|sys|dev)\//u.test(normal) ||
+        normal.split('/').some((name) => SECRET_NAME.test(name))
+    );
 }
 
 export function verdictFor(authority: Authority, toolName: string, toolArgs: unknown): Verdict {

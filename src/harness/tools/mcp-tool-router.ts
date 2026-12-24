@@ -114,7 +114,10 @@ function createInvokeTool(
         parameters: InvokeExtensionToolParams,
         execute: async (toolCallId: string, params: InvokeExtensionToolInput, signal, onUpdate) => {
             const tool = toolsByName.get(params.name);
-            if (!tool) throw new Error(`Unknown optional extension tool: ${params.name}`);
+            if (!tool)
+                throw new Error(
+                    `No extension tool is named "${params.name}". Find the exact name with discover_extension_tools. If it is a skill, open its SKILL.md with the read tool and follow it.`
+                );
             return tool.execute(toolCallId, params.arguments, signal, onUpdate);
         }
     };

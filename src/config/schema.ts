@@ -161,8 +161,9 @@ export const RuntimeConfigSchema = z.object({
     contextWindowTokens: z.coerce.number().int().min(1).max(10_000_000).default(128_000),
     compressionThreshold: z.coerce.number().min(0.1).max(0.9).default(0.6),
     preflightCompressionThreshold: z.coerce.number().min(0.2).max(0.98).default(0.75),
-    maxRPM: z.coerce.number().int().min(1).max(10_000).default(14),
-    maxTPM: z.coerce.number().int().min(1).max(100_000_000).default(900_000),
+    /** Unset: a safe default for remote providers and no limit for a model on this network. */
+    maxRPM: z.coerce.number().int().min(1).max(10_000).optional(),
+    maxTPM: z.coerce.number().int().min(1).max(100_000_000).optional(),
     channels: z.record(z.string(), ChannelConfigSchema).default({}),
     primaryChannel: z.string().trim().min(1).default('discord'),
     discordToken: z.string().default(''),

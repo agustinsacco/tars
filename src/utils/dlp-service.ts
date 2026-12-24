@@ -94,10 +94,11 @@ export class DLPService {
         return this.scrub(
             content
                 .replace(
-                    /\b(authorization|proxy-authorization|cookie|x-[\w-]*(?:key|token|secret|auth)[\w-]*)(\s*:\s*)[^"'\r\n]+/giu,
+                    /\b(authorization|proxy-authorization|x-[\w-]*(?:key|token|secret|auth)[\w-]*|cookie(?=\s*:\s*[^\s"'=;]+=))(\s*:\s*)[^"'\r\n]+/giu,
                     '$1$2[REDACTED]'
                 )
-                .replace(/\b(bearer|basic)\s+[\w.~+/=-]+/giu, '$1 [REDACTED]')
+                .replace(/\b(bearer)\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{6,}/giu, '$1 [REDACTED]')
+                .replace(new RegExp(`(["']${name}["']\\s*:\\s*)${value}`, 'giu'), '$1[REDACTED]')
                 .replace(/(:\/\/)[^\s/@"']+@/gu, '$1[REDACTED]@')
                 .replace(new RegExp(`(--?${name}(?:\\s+|=))(?!-)${value}`, 'giu'), '$1[REDACTED]')
                 .replace(new RegExp(`((?:^|[^\\w-])${name}=)${value}`, 'giu'), '$1[REDACTED]')

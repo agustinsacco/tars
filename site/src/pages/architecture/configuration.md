@@ -19,23 +19,27 @@ schema, and numeric intervals, context sizes, thresholds, and rate limits are bo
 
 ## Common settings
 
-| JSON                                | Environment                         | Purpose                      |
-| ----------------------------------- | ----------------------------------- | ---------------------------- |
-| `assistantName`                     | `ASSISTANT_NAME`                    | Display identity             |
-| `piProvider`                        | `PI_PROVIDER`                       | Model provider               |
-| `piModel`                           | `PI_MODEL`                          | Provider model ID            |
-| `piThinkingLevel`                   | `PI_THINKING_LEVEL`                 | Reasoning effort (`off`…)    |
-| `piBaseUrl`                         | `PI_BASE_URL`                       | Compatible custom endpoint   |
-| `heartbeatIntervalSec`              | `HEARTBEAT_INTERVAL_SEC`            | Maintenance cadence          |
-| `initiative.mode`                   | `TARS_INITIATIVE_MODE`              | Initiative authority mode    |
-| `initiative.intervalSec`            | `TARS_INITIATIVE_INTERVAL_SEC`      | Initiative cadence           |
-| `initiative.maxNotificationsPerDay` | `TARS_INITIATIVE_MAX_NOTIFICATIONS` | Attention budget             |
-| `contextWindowTokens`               | `CONTEXT_WINDOW_TOKENS`             | Actual model context limit   |
-| `compressionThreshold`              | `COMPRESSION_THRESHOLD`             | Normal compression trigger   |
-| `preflightCompressionThreshold`     | `PREFLIGHT_COMPRESSION_THRESHOLD`   | Before-request trigger       |
-| `channels.discord.enabled`          | —                                   | Explicit channel toggle      |
-| `channels.discord.ownerId`          | `DISCORD_OWNER_ID`                  | Authorized Discord owner     |
-| `channels.laneRelay.enabled`        | —                                   | Lane relay (on with Discord) |
+| JSON                                | Environment                         | Purpose                              |
+| ----------------------------------- | ----------------------------------- | ------------------------------------ |
+| `assistantName`                     | `ASSISTANT_NAME`                    | Display identity                     |
+| `piProvider`                        | `PI_PROVIDER`                       | Model provider                       |
+| `piModel`                           | `PI_MODEL`                          | Provider model ID                    |
+| `piThinkingLevel`                   | `PI_THINKING_LEVEL`                 | Reasoning effort (`off`…)            |
+| `piBaseUrl`                         | `PI_BASE_URL`                       | Compatible custom endpoint           |
+| `heartbeatIntervalSec`              | `HEARTBEAT_INTERVAL_SEC`            | Maintenance cadence                  |
+| `initiative.mode`                   | `TARS_INITIATIVE_MODE`              | Initiative authority mode            |
+| `initiative.intervalSec`            | `TARS_INITIATIVE_INTERVAL_SEC`      | Initiative cadence                   |
+| `initiative.maxNotificationsPerDay` | `TARS_INITIATIVE_MAX_NOTIFICATIONS` | Attention budget                     |
+| `contextWindowTokens`               | `CONTEXT_WINDOW_TOKENS`             | Actual model context limit           |
+| `compressionThreshold`              | `COMPRESSION_THRESHOLD`             | Normal compression trigger           |
+| `preflightCompressionThreshold`     | `PREFLIGHT_COMPRESSION_THRESHOLD`   | Before-request trigger               |
+| `maxRPM`, `maxTPM`                  | `TARS_MAX_RPM`, `TARS_MAX_TPM`      | Model requests and tokens per minute |
+| `channels.discord.enabled`          | —                                   | Explicit channel toggle              |
+| `channels.discord.ownerId`          | `DISCORD_OWNER_ID`                  | Authorized Discord owner             |
+| `channels.laneRelay.enabled`        | —                                   | Lane relay (on with Discord)         |
+
+A remote provider defaults to 14 requests and 900,000 tokens per minute. A model on this machine or your
+private network has no limit unless you set one.
 
 Provider credentials belong in `~/.tars/auth.json` through `tars model` or `tars auth login`
 (OAuth tokens and API keys), or in `.env` through `tars secret set` for legacy environment

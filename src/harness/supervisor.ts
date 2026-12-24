@@ -11,7 +11,7 @@ import { type SessionManager } from './session-manager.js';
 import type { Attachment, CoreMetrics } from '../gateway/gateway-types.js';
 import type { CoreStage } from '../gateway/diagnostics.js';
 import { type TarsOutputHandler, type AttachmentContext } from '../types/index.js';
-import { verdictFor, type Authority, type Origin } from './policy.js';
+import { describeTool, verdictFor, type Authority, type Origin } from './policy.js';
 import { FILE_HINT, VOICE_HINT } from './turn-context.js';
 import { memoryRequest } from './tools/ledger-memory-tools.js';
 import logger from '../utils/logger.js';
@@ -467,7 +467,12 @@ export class Supervisor extends EventEmitter {
                     return await this.tarsEngine.run(
                         prompt,
                         (event) => {
-                            if (event.type === 'tool_call') run.effectStarted = true;
+                            if (event.type !== 'tool_call') return;
+                            run.effectStarted = true;
+                            // The name only. Nobody is watching this run, so the log shows its steps.
+                            logger.info(
+                                `🛠️  [Background] ${describeTool(event.toolName ?? '', event.toolArgs).name}`
+                            );
                         },
                         BACKGROUND_SESSION_ID,
                         undefined,

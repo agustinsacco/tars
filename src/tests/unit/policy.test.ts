@@ -109,7 +109,12 @@ describe('permission policy', () => {
             '~/.git-credentials',
             '~/.ssh/config',
             '/proc/self/environ',
-            'keys/server.pem'
+            'keys/server.pem',
+            `${home}/secrets/provider.json`,
+            `${home}/gateway-creds.json`,
+            `${home}/connectors-v2/google.json`,
+            `${home}/supervisor-environ.bak-1`,
+            `${home}/models-store.json`
         ]) {
             expect(verdictFor('spoken', 'read', { path }), path).toBe('deny');
             expect(verdictFor('owner', 'read', { path }), path).toBe('run');
@@ -120,6 +125,8 @@ describe('permission policy', () => {
             '../notes.md',
             `${home}/skills/health/SKILL.md`,
             '~/.tars/workspace/MEMORY.md',
+            `${home}/workspace/environment.md`,
+            `${home}/data/credit-cards-compared.md`,
             '/home/owner/reports/authors.json'
         ])
             expect(verdictFor('spoken', 'read', { path }), path).toBe('run');
@@ -179,7 +186,9 @@ describe('what the owner sees for a call', () => {
             'DB_PASSWORD=Hunter2x ./run.sh',
             'psql postgres://owner:Hunter2x@db/app',
             'mysql -u root -pHunter2x app',
-            'sshpass -p Hunter2x ssh host'
+            'sshpass -p Hunter2x ssh host',
+            `curl -d '{"user":"a","password":"Hunter2x"}' https://example.org`,
+            'curl -b "Cookie: session=Hunter2x" https://example.org'
         ]) {
             const { detail } = describeTool('bash', { command });
             expect(detail, command).toContain('[REDACTED');
@@ -192,6 +201,13 @@ describe('what the owner sees for a call', () => {
             'cat tokens.md | wc -l'
         ])
             expect(describeTool('bash', { command }).detail).toBe(command);
+        for (const query of [
+            'basic income canada',
+            'best cookie: chewy or crisp',
+            'bearer shares meaning',
+            'password manager reviews'
+        ])
+            expect(describeTool('web_search', { query }).detail).toBe(query);
     });
     it('never shows a memory value, a credential or a personal result', () => {
         const fact = describeTool('manage_facts', { action: 'store', value: 'private value' });
