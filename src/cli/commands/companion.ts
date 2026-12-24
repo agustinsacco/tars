@@ -1,10 +1,10 @@
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import QRCode from 'qrcode';
 import { setTimeout as delay } from 'node:timers/promises';
 import { type Command } from 'commander';
 import { configure, listener } from '../../companion/preferences.js';
 import { getTarsHome } from '../../utils/paths.js';
+import { fitsTerminal, terminalQr } from '../terminal-qr.js';
 import {
     DEFAULT_GATEWAY_PORT,
     approvePairing,
@@ -67,17 +67,27 @@ async function pair() {
         throw new Error('No matching gateway. Check tars companion status and restart Tars.');
     const previous = new Set(listPendingPairings(home).map((p) => p.id));
     const { code, fingerprint, expiresAt } = createPairingInvite(home);
-    const qr = await QRCode.toString(JSON.stringify({ url: settings.origin, code, fingerprint }), {
-        type: 'terminal',
-        small: true
-    });
+    const qr = terminalQr(JSON.stringify({ url: settings.origin, code, fingerprint }));
     heading();
-    console.log(qr);
     console.log(
         `  ${settings.origin}\n  Host fingerprint: ${fingerprint}\n  Code: ${chalk.hex('#fb923c').bold(code)} · single use · 2 minutes`
     );
-    console.log('  Open the address or scan with TARS. Compare the fingerprint on your device.');
+    console.log(
+        '  In TARS, scan the QR code or tap Enter code. In a browser, open the address.\n  Compare the fingerprint on your device.\n'
+    );
+    let shown = false;
+    const show = () => {
+        if (shown || !fitsTerminal(qr, process.stdout)) return;
+        shown = true;
+        console.log(qr.text);
+    };
+    show();
+    if (!shown)
+        console.log(
+            `  To show the QR code, enlarge this window or shrink its text until it fits ${qr.rows + 1} lines and ${qr.columns} columns.`
+        );
     while (Date.now() < Date.parse(expiresAt)) {
+        show();
         const pending = listPendingPairings(home).find((p) => !previous.has(p.id));
         if (!pending) {
             await delay(750);
@@ -88,7 +98,8 @@ async function pair() {
             {
                 type: 'confirm',
                 name: 'yes',
-                message: 'Is this your device, with the same host fingerprint?',
+                // The QR code can push the first lines out of view.
+                message: `Is this your device, showing the host fingerprint ${fingerprint}?`,
                 default: false
             }
         ]);

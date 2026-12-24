@@ -55,7 +55,8 @@ tars companion pair
 ```
 
 1. Run `pair` in an interactive terminal on the host. Keep the single-use QR and code private.
-   The invitation expires after two minutes; a new invite replaces the unused one.
+   The invitation expires after two minutes; a new invite replaces the unused one. The QR appears
+   only when the whole code fits in the window. Enlarge the window or shrink its text if asked.
 2. Open your **private URL**, not this public site. On Android you can scan the QR in the Tars
    launcher instead. Check the URL and **entire fingerprint** against the terminal before submitting
    the code. For the browser, enter the eight characters without the dash.
