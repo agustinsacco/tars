@@ -672,7 +672,7 @@ export class GatewayStore {
     }
     /** Tool cards of a terminal shared turn, if any were recorded. */
     turnTools(id: string): ToolActivity[] | undefined {
-        const row = this.db.prepare(`SELECT ${cardsOf('?1')} AS tools`).get(id);
+        const row = this.db.prepare(`SELECT ${cardsOf('?')} AS tools`).get(id, id);
         return readTools(z.object({ tools: z.string().nullable() }).parse(row).tools);
     }
     /**
