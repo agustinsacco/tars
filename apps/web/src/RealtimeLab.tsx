@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { type Query, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Approvals } from './Approvals';
+import type { LiveTurns } from './live';
 import { VoiceStyleReview } from './Personality';
 import { ApiError, type Turn, useConnection } from './api';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
@@ -302,12 +304,19 @@ export function LiveConsent() {
     return (
         <p className="talkConsent" id="live-consent">
             Your mic streams to your host. Pauses send and save turns in your personal conversation.
-            Authorized read-only tools run automatically. No writes. Replies play aloud.
+            TARS can look things up by itself. Changes wait for your OK on screen. Replies play
+            aloud.
         </p>
     );
 }
 
-export function RealtimeTalk({ talk }: { talk: ReturnType<typeof useRealtimeTalk> }) {
+export function RealtimeTalk({
+    talk,
+    live: { turns }
+}: {
+    talk: ReturnType<typeof useRealtimeTalk>;
+    live: LiveTurns;
+}) {
     const { online } = useConnection();
     const { audio, session, active, start, status, core, setShow, barge } = talk;
     const latest = core.receipts[0];
@@ -397,7 +406,7 @@ export function RealtimeTalk({ talk }: { talk: ReturnType<typeof useRealtimeTalk
                             />
                         </div>
                         <div>
-                            <div className="eyebrow">Personal · Read-only tools</div>
+                            <div className="eyebrow">Personal · Changes need your OK</div>
                             <h2 aria-live="polite">
                                 <span key={heading}>{heading}</span>
                             </h2>
@@ -467,6 +476,7 @@ export function RealtimeTalk({ talk }: { talk: ReturnType<typeof useRealtimeTalk
                     {audio.error}
                 </div>
             )}
+            <Approvals turns={turns} />
             {core.receipts.map(({ request, turn, pending }) => (
                 <div
                     className="card stack realtime-core"

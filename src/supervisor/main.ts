@@ -11,7 +11,8 @@ async function main(): Promise<void> {
             config,
             tarsEngine,
             sessionManager,
-            supervisor,
+            harness,
+            mirror,
             channelManager,
             heartbeat,
             pulse,
@@ -21,14 +22,14 @@ async function main(): Promise<void> {
         } = await bootstrap({ laneRelay: true });
 
         // Wire message routing (shared slash commands + event handling)
-        wireMessageRouting(channelManager, supervisor, sessionManager, tarsEngine, config);
+        wireMessageRouting(channelManager, harness, sessionManager, tarsEngine, config);
 
         // Start everything
         const companion = await startCompanion({
             home: config.homeDir,
             model: config.piModel,
             listWorkers: () => workers.client.request({ op: 'list' }),
-            supervisor
+            harness
         });
         try {
             await channelManager.start();
@@ -55,6 +56,8 @@ async function main(): Promise<void> {
         const shutdown = async () => {
             if (stopping) return;
             stopping = true;
+            mirror?.stop();
+            harness.stop();
             await companion?.stop();
             logger.info('🛑 Shutting down...');
             await workers.stop();

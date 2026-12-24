@@ -153,7 +153,8 @@ program
     .command('doctor')
     .description('Run read-only health, security, task, extension, and brain diagnostics')
     .option('--json', 'Print a machine-readable report')
-    .action(async (options: { json?: boolean }) => {
+    .option('--capabilities', 'Start every extension and list what each surface can do')
+    .action(async (options: { json?: boolean; capabilities?: boolean }) => {
         if (!(await doctor(options))) process.exitCode = 1;
     });
 

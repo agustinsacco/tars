@@ -1,3 +1,4 @@
+import type { ToolStep, TurnUpdate } from '../harness/turn-log.js';
 import type { CoreStage } from './diagnostics.js';
 /**
  * The user transcript is the turn text. A speech frontend may supply a separate advisory
@@ -13,10 +14,7 @@ export interface VoiceHandoff {
     overlap?: true;
 }
 
-/**
- * Fixed, owner-visible tool card metadata. Only these names and summaries ever cross the API or
- * reach storage, so arguments, results, reasoning and provider errors cannot leak through them.
- */
+/** Cards for the narrow reads Live does without the main model. Names and outcomes are fixed. */
 export const TOOL_ACTIVITY_LABELS = {
     memory: 'Memory',
     calendar: 'Calendar',
@@ -36,15 +34,20 @@ export const TOOL_ACTIVITY_SUMMARIES = [
 ] as const;
 export type ToolActivitySummary = (typeof TOOL_ACTIVITY_SUMMARIES)[number];
 export const TOOL_ACTIVITY_STATES = ['running', 'done', 'failed', 'cancelled'] as const;
-export const MAX_TOOL_ACTIVITY = 12;
+export const MAX_TOOL_ACTIVITY = 200;
 
-/** One tool card. `elapsedMs` is the final duration, or the time so far while running. */
+/**
+ * One tool card. `elapsedMs` is the final duration, or the time so far while running. The harness
+ * writes `detail` and `preview`; both are redacted, short and absent for personal results.
+ */
 export interface ToolActivity {
-    name: ToolActivityName;
+    name: string;
     label: string;
     state: (typeof TOOL_ACTIVITY_STATES)[number];
     elapsedMs: number;
-    summary?: ToolActivitySummary;
+    summary?: string;
+    detail?: string;
+    preview?: string;
 }
 
 export function isToolActivityName(name: string): name is ToolActivityName {
@@ -86,11 +89,16 @@ export interface RecentMessage {
 }
 
 export interface LiveTurn {
+    readonly turnId: string;
+    /** Name of the paired device that sent the turn. */
+    readonly from?: string;
+    /** Adds or updates one tool call of the main model. Absent on private turns. */
+    step?: (step: Omit<ToolStep, 'elapsedMs'>) => void;
     trace?: (stage: CoreStage, tool?: string) => void;
     complete?: (metrics: CoreMetrics) => void;
     attachments: Attachment[];
     /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */
-    update: (event: { delta?: string; activity?: string; reset?: boolean }) => void;
+    update: (event: TurnUpdate) => void;
     /**
      * Starts a tool card for an allowlisted {@link ToolActivityName}; other names are ignored.
      * Absent on private and attachment turns.

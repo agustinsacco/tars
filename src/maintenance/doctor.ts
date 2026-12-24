@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 
 import { type Config } from '../config/config.js';
-import { findMcpPolicyViolations } from '../supervisor/mcp-bridge.js';
+import { findMcpPolicyViolations } from '../harness/mcp-bridge.js';
 import { TaskFileStore } from '../supervisor/task-file-store.js';
 import { DLPService } from '../utils/dlp-service.js';
 

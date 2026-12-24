@@ -184,8 +184,8 @@ export class Config {
     public readonly contextWindowTokens: number;
     public readonly compressionThreshold: number;
     public readonly preflightCompressionThreshold: number;
-    public readonly maxRPM: number;
-    public readonly maxTPM: number;
+    public readonly maxRPM?: number;
+    public readonly maxTPM?: number;
     public readonly systemPromptPath: string;
 
     private constructor() {

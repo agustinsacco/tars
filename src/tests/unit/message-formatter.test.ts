@@ -40,6 +40,23 @@ describe('MessageFormatter', () => {
             expect(output).toContain('• **Cell 1** · Cell 2');
             expect(output).not.toContain('| --- |');
         });
+
+        it('keeps every line with a pipe that is not a table', () => {
+            for (const text of [
+                'Run this:\n```sh\ncat notes.txt | grep heron\n```',
+                'cat notes.txt | grep heron',
+                'one | two\nthree | four\nfive',
+                '```\na | b\n--- | ---\nc | d\n```'
+            ])
+                expect(MessageFormatter.format(text)).toBe(text);
+        });
+
+        it('keeps the text around a table, and a table without rows', () => {
+            expect(
+                MessageFormatter.format('Before\nA | B\n:-- | --:\n1 | 2\n3 | 4\n\nAfter | end')
+            ).toBe('Before\n• **1** · 2\n• **3** · 4\n\nAfter | end');
+            expect(MessageFormatter.format('| A | B |\n|---|---|')).toBe('**A** · B');
+        });
     });
 
     describe('split', () => {

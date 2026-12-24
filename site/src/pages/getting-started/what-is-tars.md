@@ -11,8 +11,7 @@ bot, public gateway or separate dashboard to use the companion.
 
 ## A first conversation
 
-Try **“Remind me in ten minutes to pick up the prints.”** In a personal conversation the host can
-schedule this directly, without asking a language model. Check the time in **Calendar**, then look
+Try **“Remind me in ten minutes to pick up the prints.”** Check the time in **Calendar**, then look
 in **Inbox** when it's due. This is a host reminder, not a phone alarm. Leave the host running.
 
 Try **“Remember that I prefer morning meetings.”** Open **+ → Memory** to check the wording.
@@ -38,7 +37,7 @@ voice relay accepts text from a separate client. It isn't a microphone service o
 - Review [scheduled work](/capabilities/automation) and [memory](/capabilities/memory). A paired
   device has owner access, not a guest view.
 - Extend the host with reviewed [skills](/capabilities/skills) and [MCP servers](/capabilities/extensions).
-  The companion model does not have a general-purpose tool or shell interface.
+  They work the same from the app, Discord and the terminal. See what [each turn may do](/capabilities/security).
 
 Start with the [installation guide](/getting-started/installation). Already have a Tars home?
 Read [migration and rollback](/getting-started/migration) before changing it.

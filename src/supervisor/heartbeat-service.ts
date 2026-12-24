@@ -1,9 +1,9 @@
 import path from 'path';
-import { type Supervisor } from './supervisor.js';
+import { type Supervisor } from '../harness/supervisor.js';
 import logger from '../utils/logger.js';
 import { type Config } from '../config/config.js';
 import { AttachmentProcessor } from '../utils/attachment-processor.js';
-import { type SessionManager } from './session-manager.js';
+import { type SessionManager } from '../harness/session-manager.js';
 import { type InitiativeService } from '../initiative/initiative-service.js';
 
 /**

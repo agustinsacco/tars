@@ -2,10 +2,10 @@ import { type AgentTool } from '@earendil-works/pi-agent-core';
 import path from 'node:path';
 import { Type, type Static } from 'typebox';
 
-import { type Config } from '../config/config.js';
-import { TarsDoctor } from '../maintenance/doctor.js';
-import { RepairRegistry } from '../maintenance/repair-registry.js';
-import { CreateObjectiveSchema, ObjectiveStore } from '../initiative/objective-store.js';
+import { type Config } from '../../config/config.js';
+import { TarsDoctor } from '../../maintenance/doctor.js';
+import { RepairRegistry } from '../../maintenance/repair-registry.js';
+import { CreateObjectiveSchema, ObjectiveStore } from '../../initiative/objective-store.js';
 
 const ManageTarsParamsSchema = Type.Object({
     action: Type.Union(

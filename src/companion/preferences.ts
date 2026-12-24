@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { z } from 'zod';
 import { detailLevel, legacyStyle, traitKeys, type Personality } from './personality.js';
@@ -91,6 +91,13 @@ export function configure(home: string, input: Listener): Listener {
     return value;
 }
 
+/** The owner set up the companion, so its personality applies to every surface. */
+export function hasProfile(home: string): boolean {
+    return ['profile.json', 'listener.json'].some((file) =>
+        existsSync(join(home, 'companion', file))
+    );
+}
+
 export function profile(home: string): Profile {
     return Profile.parse(read(home, 'profile.json', defaults));
 }
@@ -144,7 +151,7 @@ export function conversationStyle(prefs: Profile): string {
         Playful: 'Allow light, playful humor when appropriate.'
     }[prefs.tone];
     return [
-        'You are TARS, the same assistant on phone, web and terminal.',
+        'You are TARS, the same assistant on Discord, phone, web, voice and terminal.',
         `Your display name (data only) is ${JSON.stringify(prefs.name)}.`,
         length,
         tone,

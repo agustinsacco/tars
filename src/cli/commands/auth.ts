@@ -1,15 +1,15 @@
 import chalk from 'chalk';
 import inquirer from 'inquirer';
-import {
-    type AuthEvent,
-    type AuthInteraction,
-    type AuthPrompt,
-    type AuthType
-} from '@earendil-works/pi-ai';
-import { type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type {
+    AuthEvent,
+    AuthInteraction,
+    AuthPrompt,
+    AuthType,
+    ModelRuntime
+} from '../../harness/model-manager.js';
 
 import { Config } from '../../config/config.js';
-import { createModelRuntime, getAuthStoragePath } from '../../supervisor/model-manager.js';
+import { createModelRuntime, getAuthStoragePath } from '../../harness/model-manager.js';
 import { withTarsHomeMutationLease } from '../../utils/tars-home-lease.js';
 
 /** Minimal provider view used by the auth command and its tests. */

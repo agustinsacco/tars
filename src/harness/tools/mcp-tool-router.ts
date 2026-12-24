@@ -1,5 +1,6 @@
 import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type, type Static } from 'typebox';
+import { INVOKE_EXTENSION_TOOL_NAME } from '../policy.js';
 
 const DiscoverExtensionToolsParams = Type.Object({
     query: Type.String({
@@ -109,11 +110,14 @@ function createInvokeTool(
         description:
             'Invoke an optional MCP extension tool after discovering its exact name and input schema with discover_extension_tools.',
         label: 'Invoke Extension Tool',
-        name: 'invoke_extension_tool',
+        name: INVOKE_EXTENSION_TOOL_NAME,
         parameters: InvokeExtensionToolParams,
         execute: async (toolCallId: string, params: InvokeExtensionToolInput, signal, onUpdate) => {
             const tool = toolsByName.get(params.name);
-            if (!tool) throw new Error(`Unknown optional extension tool: ${params.name}`);
+            if (!tool)
+                throw new Error(
+                    `No extension tool is named "${params.name}". Find the exact name with discover_extension_tools. If it is a skill, open its SKILL.md with the read tool and follow it.`
+                );
             return tool.execute(toolCallId, params.arguments, signal, onUpdate);
         }
     };

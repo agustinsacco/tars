@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { Supervisor } from '../../supervisor/supervisor.js';
-import type { TarsEvent } from '../../types/index.js';
+import { Supervisor } from '../../harness/supervisor.js';
+import type { TarsOutputHandler } from '../../types/index.js';
 
 vi.mock('../../memory/memory-manager.js', () => {
     return {
@@ -17,13 +17,16 @@ describe('Supervisor', () => {
     let supervisor: Supervisor;
     let mockGemini: any;
     let mockSessionManager: any;
+    const ask = (text: string, onEvent: TarsOutputHandler) =>
+        supervisor.run({ text, origin: 'discord', authority: 'owner', onEvent });
 
     beforeEach(() => {
         mockGemini = {
             run: vi.fn().mockImplementation(async (content: string, onEvent: any) => {
                 await onEvent({ type: 'done' });
+                return 'reply';
             }),
-            runSync: vi.fn().mockResolvedValue('task output'),
+            turnContext: vi.fn().mockReturnValue('host facts'),
             compressSession: vi.fn().mockResolvedValue(true),
             refreshSystemInstruction: vi.fn()
         };
@@ -43,7 +46,7 @@ describe('Supervisor', () => {
 
     it('should use existing session if available', async () => {
         const onEvent = vi.fn();
-        await supervisor.run('hello', onEvent);
+        await ask('hello', onEvent);
 
         expect(mockSessionManager.load).toHaveBeenCalled();
         expect(mockGemini.run).toHaveBeenCalledWith(
@@ -52,7 +55,10 @@ describe('Supervisor', () => {
             'existing-session',
             undefined,
             undefined, // onStatus (not passed from this call site)
-            { signal: expect.any(AbortSignal) }
+            expect.objectContaining({
+                signal: expect.any(AbortSignal),
+                context: 'host facts'
+            })
         );
         expect(onEvent).toHaveBeenCalledWith({ type: 'done' });
     });
@@ -60,7 +66,7 @@ describe('Supervisor', () => {
     it('should create new session if none exists', async () => {
         mockSessionManager.load.mockReturnValue(null);
         const onEvent = vi.fn();
-        await supervisor.run('hello', onEvent);
+        await ask('hello', onEvent);
 
         // Should NOT save a generated tars- ID anymore
         expect(mockSessionManager.save).not.toHaveBeenCalledWith(expect.stringContaining('tars-'));
@@ -70,7 +76,10 @@ describe('Supervisor', () => {
             undefined,
             undefined,
             undefined, // onStatus (not passed from this call site)
-            { signal: expect.any(AbortSignal) }
+            expect.objectContaining({
+                signal: expect.any(AbortSignal),
+                context: 'host facts'
+            })
         );
     });
 
@@ -85,35 +94,32 @@ describe('Supervisor', () => {
             undefined,
             undefined,
             {
-                allowMemoryWrites: false,
-                allowNotifications: false,
-                allowedToolNames: ['web_search', 'fetch_page'],
-                recallWorkspace: false,
                 ephemeral: true,
                 modelRole: 'background',
+                context: 'host facts',
+                gate: expect.any(Function),
+                beforeRequest: expect.any(Function),
                 signal: expect.any(AbortSignal)
             }
         );
     });
 
-    it('should execute background tasks with notifications when allowed', async () => {
-        await supervisor.executeTask('heartbeat prompt', { allowNotifications: true });
-        expect(mockGemini.run).toHaveBeenCalledWith(
-            'heartbeat prompt',
-            expect.any(Function),
-            '00000000-0000-4000-8000-000000000001',
-            undefined,
-            undefined,
-            {
-                allowMemoryWrites: false,
-                allowNotifications: true,
-                allowedToolNames: ['web_search', 'fetch_page', 'send_notification'],
-                recallWorkspace: false,
-                ephemeral: true,
-                modelRole: 'background',
-                signal: expect.any(AbortSignal)
-            }
+    it('gives scheduled work every tool except messages and memory writes', async () => {
+        await supervisor.executeTask('task');
+        const { gate } = mockGemini.run.mock.calls[0][5];
+        const allowed = (name: string, args: unknown = {}) =>
+            gate({ id: 'call', name, args }) === undefined;
+        expect(allowed('bash', { command: 'date' })).toBe(true);
+        expect(allowed('write', { path: 'report.md' })).toBe(true);
+        expect(allowed('read', { path: 'skills/health/SKILL.md' })).toBe(true);
+        expect(allowed('web_fetch', { url: 'https://example.org' })).toBe(true);
+        expect(allowed('invoke_extension_tool', { name: 'qt_get_positions', arguments: {} })).toBe(
+            true
         );
+        expect(allowed('manage_facts', { action: 'list' })).toBe(true);
+        expect(allowed('manage_facts', { action: 'store', key: 'a', value: 'b' })).toBe(false);
+        expect(allowed('memory')).toBe(false);
+        expect(allowed('send_notification')).toBe(false);
     });
 
     it('runs worker events plan-only and signals idle on success and failure', async () => {
@@ -128,8 +134,7 @@ describe('Supervisor', () => {
             undefined,
             expect.objectContaining({
                 allowedToolNames: [],
-                allowMemoryWrites: false,
-                allowNotifications: false,
+                recallWorkspace: false,
                 ephemeral: true
             })
         );
@@ -141,7 +146,7 @@ describe('Supervisor', () => {
     });
 
     it('should track user activity on run', async () => {
-        await supervisor.run('hello', vi.fn());
+        await ask('hello', vi.fn());
         expect(mockSessionManager.touchActivity).toHaveBeenCalled();
     });
 
@@ -152,17 +157,15 @@ describe('Supervisor', () => {
             await onEvent({ type: 'done' });
         });
 
-        await supervisor.run('hello', vi.fn());
+        await ask('hello', vi.fn());
 
         expect(mockSessionManager.save).toHaveBeenCalledWith('new-uuid');
     });
 
     it('should handle errors from gemini cli', async () => {
         mockGemini.run.mockRejectedValue(new Error('CLI Error'));
-        const onEvent = vi.fn();
-
-        await supervisor.run('hello', onEvent);
-        expect(onEvent).toHaveBeenCalledWith({ type: 'error', error: 'CLI Error' });
+        await expect(ask('hello', vi.fn())).rejects.toThrow('CLI Error');
+        expect(supervisor.isBusy()).toBe(false);
     });
 
     it('should update usage stats from gemini done event', async () => {
@@ -171,38 +174,22 @@ describe('Supervisor', () => {
             await onEvent({ type: 'done', usageStats });
         });
 
-        await supervisor.run('hello', vi.fn());
+        await ask('hello', vi.fn());
 
         expect(mockSessionManager.updateUsage).toHaveBeenCalledWith(usageStats);
-    });
-
-    it('should refresh system instruction on memory mutation instead of invalidating session', async () => {
-        mockGemini.run.mockImplementation(async (content: string, onEvent: any) => {
-            await onEvent({
-                type: 'tool_call',
-                toolName: 'tars-memory_memory_store_fact',
-                toolArgs: { key: 'test', value: 'data' }
-            });
-            await onEvent({ type: 'done' });
-        });
-
-        await supervisor.run('store test fact', vi.fn());
-
-        expect(mockGemini.refreshSystemInstruction).toHaveBeenCalled();
-        expect(mockSessionManager.forceInvalidate).not.toHaveBeenCalled();
     });
 
     it('should refresh system instruction on manage_facts memory mutation', async () => {
         mockGemini.run.mockImplementation(async (content: string, onEvent: any) => {
             await onEvent({
                 type: 'tool_call',
-                toolName: 'tars-memory_manage_facts',
+                toolName: 'manage_facts',
                 toolArgs: { action: 'store', key: 'test', value: 'data' }
             });
             await onEvent({ type: 'done' });
         });
 
-        await supervisor.run('store test fact', vi.fn());
+        await ask('store test fact', vi.fn());
 
         expect(mockGemini.refreshSystemInstruction).toHaveBeenCalled();
         expect(mockSessionManager.forceInvalidate).not.toHaveBeenCalled();
@@ -216,7 +203,7 @@ describe('Supervisor', () => {
         });
 
         const events: any[] = [];
-        await supervisor.run('hello', (e) => events.push(e));
+        await ask('hello', (event) => void events.push(event));
 
         expect(mockGemini.compressSession).toHaveBeenCalled();
         expect(mockSessionManager.recordCompression).toHaveBeenCalled();
@@ -237,7 +224,7 @@ describe('Supervisor', () => {
             await onEvent({ type: 'done', usageStats });
         });
 
-        await supervisor.run('hello', vi.fn());
+        await ask('hello', vi.fn());
 
         expect(mockGemini.compressSession).not.toHaveBeenCalled();
     });
@@ -254,7 +241,7 @@ describe('Supervisor', () => {
 
         const events: any[] = [];
         // Compression failures are now silent - should not throw
-        await expect(supervisor.run('hello', (e) => events.push(e))).resolves.not.toThrow();
+        await expect(ask('hello', (event) => void events.push(event))).resolves.not.toThrow();
 
         // Verify no user-facing error message was sent (silent compression)
         const errorEvents = events.filter(
@@ -275,7 +262,7 @@ describe('Supervisor', () => {
         });
 
         // ACT
-        await supervisor.run('hello', vi.fn());
+        await ask('hello', vi.fn());
 
         // ASSERT
         expect(mockGemini.compressSession).toHaveBeenCalledWith(
@@ -284,36 +271,6 @@ describe('Supervisor', () => {
             expect.any(AbortSignal)
         );
         expect(mockSessionManager.recordCompression).not.toHaveBeenCalled();
-    });
-
-    it('redacts sensitive keys and token values before forwarding events', async () => {
-        // ARRANGE
-        const githubToken = `ghp_${'a'.repeat(82)}`;
-        mockGemini.run.mockImplementation(async (content: string, onEvent: any) => {
-            await onEvent({
-                type: 'tool_call',
-                toolName: 'example',
-                toolArgs: { password: 'short-secret' }
-            });
-            await onEvent({
-                type: 'tool_response',
-                toolName: 'call-1',
-                content: JSON.stringify({ token: 'short-secret', value: 'safe' })
-            });
-            await onEvent({ type: 'text', role: 'assistant', content: githubToken });
-            await onEvent({ type: 'done' });
-        });
-        const events: TarsEvent[] = [];
-
-        // ACT
-        await supervisor.run('hello', (event) => events.push(event));
-
-        // ASSERT
-        expect(events[0].toolArgs).toEqual({ password: '[REDACTED_SECRET]' });
-        expect(events[1].content).toBe(
-            JSON.stringify({ token: '[REDACTED_SECRET]', value: 'safe' })
-        );
-        expect(events[2].content).not.toContain(githubToken);
     });
 
     it('waits for asynchronous event delivery before completing a run', async () => {
@@ -325,7 +282,7 @@ describe('Supervisor', () => {
         });
 
         // ACT
-        await supervisor.run('hello', async () => {
+        await ask('hello', async () => {
             await Promise.resolve();
             sequence.push('event-delivered');
         });
@@ -343,11 +300,11 @@ describe('Supervisor', () => {
         mockGemini.run.mockImplementation(async () => {
             await runPromise;
         });
-        const accepted = Array.from({ length: 9 }, (_, i) => supervisor.run(`turn ${i}`, vi.fn()));
+        const accepted = Array.from({ length: 9 }, (_, i) => ask(`turn ${i}`, vi.fn()));
         await vi.waitFor(() => expect(mockGemini.run).toHaveBeenCalledTimes(1));
 
         // ACT / ASSERT
-        await expect(supervisor.run('one too many', vi.fn())).rejects.toThrow(/retry in a moment/);
+        await expect(ask('one too many', vi.fn())).rejects.toThrow(/retry in a moment/);
 
         // Clean up
         resolveRun!();

@@ -1,5 +1,5 @@
 import { type EventEmitter } from 'node:events';
-import { ExecutionBusyError } from '../supervisor/execution-busy-error.js';
+import { ExecutionBusyError } from '../harness/execution-busy-error.js';
 import { z } from 'zod';
 import { type BrokerClient } from './broker-client.js';
 import { Decision, Delivery, NextEvent } from './protocol.js';

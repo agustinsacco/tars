@@ -1,7 +1,8 @@
+import { withoutTurnContext } from '../harness/turn-context.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { SessionIdSchema } from '../supervisor/session-manager.js';
+import { SessionIdSchema } from '../harness/session-manager.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { assertTarsHomeInactive } from '../utils/pm2-processes.js';
 import { withTarsHomeMutationLease } from '../utils/tars-home-lease.js';
@@ -97,7 +98,7 @@ function visibleText(message: PiMessage): string {
     if (message.role === 'user' && typeof message.content === 'string') text = message.content;
     else if (Array.isArray(message.content)) {
         const visible: string[] = [];
-        for (const part of message.content) {
+        for (const part of withoutTurnContext(message.content) as typeof message.content) {
             const parsed = TextPart.safeParse(part);
             if (parsed.success) visible.push(parsed.data.text);
             // Pi keeps reasoning in its own blocks. For all other unrecognized blocks (notably

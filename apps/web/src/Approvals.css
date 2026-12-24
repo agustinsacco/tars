@@ -1,0 +1,58 @@
+.approvals {
+    display: grid;
+    gap: 8px;
+}
+.approval {
+    display: grid;
+    gap: 9px;
+    padding: 11px 12px 12px;
+    border: 1px solid #6d3f1e;
+    border-radius: 12px;
+    background: linear-gradient(130deg, #1c120b, #130e0a);
+}
+.approval header {
+    gap: 8px;
+    font-size: 13.5px;
+}
+.approval header svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--signal);
+}
+.approval pre {
+    margin: 0;
+    max-height: 20dvh;
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 9px 11px;
+    border: 1px solid var(--edge);
+    border-radius: 8px;
+    background: #0b0b0d;
+    font: 12px/1.6 var(--code);
+    color: #d4d4d8;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.approval .chip {
+    min-height: 44px;
+    font-size: 12.5px;
+}
+.approval .approve {
+    background: var(--strong);
+    border-color: #ff822c;
+    color: #0a0908;
+    font-weight: 650;
+}
+.approval .approve:hover {
+    background: var(--signal);
+    color: black;
+}
+.approval .chip:disabled {
+    opacity: 0.55;
+}
+.settledApproval {
+    margin: 8px 0 0;
+    font: 12px/1.55 var(--code);
+    color: var(--muted, #a1a1aa);
+}

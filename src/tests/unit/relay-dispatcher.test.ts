@@ -12,7 +12,7 @@ import {
 } from '../../relay/relay-dispatcher.js';
 import { RelayStore, type RelaySendInput } from '../../relay/relay-store.js';
 import type { RelayMessage } from '../../relay/protocol.js';
-import { SUPERVISOR_BUSY_MESSAGE } from '../../supervisor/execution-busy-error.js';
+import { SUPERVISOR_BUSY_MESSAGE } from '../../harness/execution-busy-error.js';
 
 const origin = {
     kind: 'agent_for_owner' as const,
@@ -228,7 +228,7 @@ describe('RelayDispatcher', () => {
         expect(first.content.match(/\[Relayed/g)).toHaveLength(1);
         expect(first).toMatchObject({
             senderId: `lane:bee1/${origin.laneRef}`,
-            senderName: 'Agent on bee1 for owner',
+            senderName: 'Agent on bee1',
             channelId: 'lane-relay',
             metadata: {
                 relay: {

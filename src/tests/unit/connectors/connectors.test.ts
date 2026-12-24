@@ -552,7 +552,7 @@ if (resource === 'calendarList' && method === 'get') {
                 home,
                 'What is on my calendar today?',
                 new AbortController().signal,
-                { attachments: [], update() {}, trace },
+                { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
                 vi.fn()
             );
@@ -561,7 +561,7 @@ if (resource === 'calendarList' && method === 'get') {
                 home,
                 'Show mail from sender@example.test',
                 new AbortController().signal,
-                { attachments: [], update() {}, trace },
+                { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
                 vi.fn()
             );
@@ -569,7 +569,7 @@ if (resource === 'calendarList' && method === 'get') {
                 home,
                 'Show my three unread emails',
                 new AbortController().signal,
-                { attachments: [], update() {}, trace },
+                { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
                 vi.fn()
             );

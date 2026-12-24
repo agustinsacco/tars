@@ -20,7 +20,8 @@ notice to **Inbox**; don't rely on a phone alarm or background push.
 “Remember that I prefer morning meetings.” Open **+ → Memory** to check the saved wording, history
 and source. Correct it there if the preference changes. In **Inbox**, inspect a proposed memory
 before approving or declining it. A memory approval is about that entry, not permission to send a
-message. A private conversation skips these direct memory and reminder actions.
+message. TARS saves a fact at once only when you type a clear request such as “Remember that…”. Anything
+you say by voice or mention in passing waits in Inbox. A private conversation skips memory and reminders.
 
 ## Ask about an account
 
@@ -45,8 +46,8 @@ substitute `microsoft` as appropriate. Disconnect locally using `tars connect di
 
 ## Separate host features
 
-Host-side [skills](/capabilities/skills), [memory tools](/extensions/tars-memory) and
-[task tools](/extensions/tars-tasks) are not a general tool interface for companion chat. The
-optional [dedicated browser](https://github.com/agustinsacco/tars/tree/main/src/browser) needs its
+[Skills](/capabilities/skills), [memory tools](/extensions/tars-memory),
+[task tools](/extensions/tars-tasks) and your own extensions work from typed chat as they do on
+Discord. The optional [dedicated browser](https://github.com/agustinsacco/tars/tree/main/src/browser) needs its
 own isolated Linux account and explicit site grants. The companion can manage a session's lifecycle,
 not view your desktop, perform agent browsing or remotely enter credentials.

@@ -16,7 +16,8 @@ import {
 import {
     MAX_TOOL_ACTIVITY,
     TOOL_ACTIVITY_LABELS,
-    TOOL_ACTIVITY_SUMMARIES,
+    isToolActivityName,
+    isToolActivitySummary,
     type RecentMessage,
     type ToolActivity
 } from './gateway-types.js';
@@ -77,13 +78,22 @@ export interface HistoryMessage {
     text: string;
     at: string;
     files?: { name: string; mime: string }[];
-    /** Tool cards of the turn, on its assistant message only. */
+    /** Tool cards of the turn, on its last message only. */
     tools?: ToolActivity[];
+    /** Surface that sent the turn, when it was not typed in the app. */
+    origin?: string;
+    /** Host or terminal that sent it, when it was not the owner. */
+    from?: string;
+    /** On the owner's message, when the turn ended without a reply. */
+    outcome?: 'failed' | 'cancelled';
 }
-/** Settled tool card as stored. The label is derived from the name when read. */
-export type StoredToolActivity = Omit<ToolActivity, 'label' | 'state'> & {
+/** Settled tool card as stored. */
+export type StoredToolActivity = Omit<ToolActivity, 'state' | 'label'> & {
+    label?: string;
     state: Exclude<ToolActivity['state'], 'running'>;
 };
+/** Owner of turns that did not come from a paired device. Never listed and never usable. */
+export const HOST_DEVICE_ID = 'host';
 export interface HistoricalPiMessage {
     id: string;
     role: HistoryMessage['role'];
@@ -132,20 +142,54 @@ const MessageRow = z.object({
     text: z.string(),
     at: z.number(),
     files: z.string().nullable(),
-    tools: z.string().nullable()
+    tools: z.string().nullable(),
+    source: z.string().nullable(),
+    sender: z.string().nullable(),
+    outcome: z.enum(['failed', 'cancelled']).nullable()
 });
 const RecentRow = z.object({ role: z.enum(['user', 'assistant']), text: z.string() });
 const StoredTools = z
     .array(
         z.strictObject({
-            name: z.enum(Object.keys(TOOL_ACTIVITY_LABELS) as [keyof typeof TOOL_ACTIVITY_LABELS]),
+            name: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+            label: z.string().min(1).max(64).optional(),
             state: z.enum(['done', 'failed', 'cancelled']),
             elapsedMs: z.number().int().min(0).max(MAX_TOOL_ELAPSED_MS),
-            summary: z.enum(TOOL_ACTIVITY_SUMMARIES).optional()
+            summary: z.string().max(80).optional(),
+            detail: z.string().max(200).optional(),
+            preview: z.string().max(200).optional()
         })
     )
     .min(1)
     .max(MAX_TOOL_ACTIVITY);
+
+type StoredTool = z.infer<typeof StoredTools>[number];
+
+function storedTool({ label, ...tool }: StoredToolActivity): StoredTool {
+    if (/^read_(?:mail|inbox)_headers$/.test(tool.name)) return { ...tool, name: 'mail' };
+    return isToolActivityName(tool.name) ? tool : { ...tool, label };
+}
+
+/**
+ * The same cards for TARS 1.66, which drops a whole row when one card is not one of its own. It uses
+ * the mail card to keep subjects out of later prompts, so a rollback must still find that card. In a
+ * mixed turn only the mail card is kept, without its summary: 1.66 then never treats it as current.
+ */
+function legacyTools(cards: readonly StoredTool[]): StoredTool[] {
+    const known = cards.length <= 12 && cards.every(({ name }) => isToolActivityName(name));
+    return (known ? cards : cards.filter(({ name }) => name === 'mail').slice(0, 12)).map(
+        ({ name, state, elapsedMs, summary }) => ({
+            name,
+            state,
+            elapsedMs,
+            ...(known && isToolActivitySummary(summary) && { summary })
+        })
+    );
+}
+
+/** The cards of one turn. Turns from TARS 1.66 have only the older row. */
+const cardsOf = (turn: string): string =>
+    `COALESCE((SELECT cards FROM turn_cards WHERE turn_cards.turn_id=${turn}), (SELECT tools FROM turn_tools WHERE turn_tools.turn_id=${turn}))`;
 
 /** Tolerates a corrupt or foreign row by omitting its cards, never failing history. */
 function readTools(json: string | null): ToolActivity[] | undefined {
@@ -158,7 +202,12 @@ function readTools(json: string | null): ToolActivity[] | undefined {
     }
     const parsed = StoredTools.safeParse(value);
     return parsed.success
-        ? parsed.data.map((tool) => ({ ...tool, label: TOOL_ACTIVITY_LABELS[tool.name] }))
+        ? parsed.data.map((tool) => ({
+              ...tool,
+              label: isToolActivityName(tool.name)
+                  ? TOOL_ACTIVITY_LABELS[tool.name]
+                  : (tool.label ?? tool.name)
+          }))
         : undefined;
 }
 
@@ -277,6 +326,8 @@ export class GatewayStore {
             CREATE INDEX IF NOT EXISTS imported_pi_messages_time ON imported_pi_messages(at,seq);
             -- Additive within schema 4: older releases ignore it, so rolling back keeps working.
             CREATE TABLE IF NOT EXISTS live_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id));
+            CREATE TABLE IF NOT EXISTS turn_sources(turn_id TEXT PRIMARY KEY REFERENCES turns(id), origin TEXT NOT NULL, sender TEXT);
+            CREATE TABLE IF NOT EXISTS turn_cards(turn_id TEXT PRIMARY KEY REFERENCES turns(id), cards TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS turn_tools(turn_id TEXT PRIMARY KEY REFERENCES turns(id), tools TEXT NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
@@ -299,6 +350,14 @@ export class GatewayStore {
             );
             insertMeta.run('host_key', randomKey());
             insertMeta.run('mac_key', randomKey());
+            // A turn needs a device. This one is revoked from birth: it has no usable credential
+            // and no release, older or newer, lists it.
+            const born = this.now();
+            this.db
+                .prepare(
+                    'INSERT OR IGNORE INTO devices(id, name, token_hash, created_at, revoked_at) VALUES (?,?,?,?,?)'
+                )
+                .run(HOST_DEVICE_ID, 'TARS host', randomKey(), born, born);
         });
         for (const suffix of ['-wal', '-shm'])
             if (fs.existsSync(filename + suffix)) fs.chmodSync(filename + suffix, 0o600);
@@ -529,8 +588,13 @@ export class GatewayStore {
         text: string;
         files?: HistoryMessage['files'];
         liveVoice?: boolean;
+        /** Where it came from, when it was not typed in the app. */
+        origin?: string;
+        /** Only for a turn that another agent sent. */
+        from?: string;
+        at?: number;
     }): void {
-        const now = this.now();
+        const now = input.at ?? this.now();
         this.transaction(() => {
             this.db
                 .prepare(
@@ -538,6 +602,10 @@ export class GatewayStore {
                 )
                 .run(input.id, input.deviceId, input.isPrivate ? 1 : 0, input.requestMac, now, now);
             if (!input.isPrivate) {
+                if (input.origin)
+                    this.db
+                        .prepare('INSERT INTO turn_sources(turn_id, origin, sender) VALUES (?,?,?)')
+                        .run(input.id, input.origin, input.from?.slice(0, 80) ?? null);
                 if (input.liveVoice && !input.files?.length)
                     this.db.prepare('INSERT INTO live_turns(turn_id) VALUES (?)').run(input.id);
                 if (
@@ -564,7 +632,7 @@ export class GatewayStore {
      * Moves a non-terminal turn forward. Returns false when the turn already reached a terminal
      * state, so a late result can never overwrite a cancellation. A shared `done` turn records the
      * assistant reply in history within the same transaction. Settled `tools` are stored with a
-     * terminal shared turn without files, in the same transaction; otherwise they are dropped.
+     * terminal shared turn in the same transaction.
      */
     updateTurn(
         id: string,
@@ -588,25 +656,24 @@ export class GatewayStore {
                     )
                     .run(`${id}.assistant`, id, result, now);
             // Invalid cards are dropped rather than failing the state change.
-            const cards = tools?.length ? StoredTools.safeParse(tools) : undefined;
-            if (
-                cards?.success &&
-                state !== 'running' &&
-                !turn.isPrivate &&
-                !this.db
-                    .prepare('SELECT 1 FROM messages WHERE turn_id=? AND files IS NOT NULL')
-                    .get(id)
-            )
+            const cards = tools?.length ? StoredTools.safeParse(tools.map(storedTool)) : undefined;
+            if (cards?.success && state !== 'running' && !turn.isPrivate) {
                 this.db
-                    .prepare('INSERT OR REPLACE INTO turn_tools(turn_id, tools) VALUES (?,?)')
+                    .prepare('INSERT OR REPLACE INTO turn_cards(turn_id, cards) VALUES (?,?)')
                     .run(id, JSON.stringify(cards.data));
+                const legacy = legacyTools(cards.data);
+                if (legacy.length)
+                    this.db
+                        .prepare('INSERT OR REPLACE INTO turn_tools(turn_id, tools) VALUES (?,?)')
+                        .run(id, JSON.stringify(legacy));
+            }
             return true;
         });
     }
     /** Tool cards of a terminal shared turn, if any were recorded. */
     turnTools(id: string): ToolActivity[] | undefined {
-        const row = this.db.prepare('SELECT tools FROM turn_tools WHERE turn_id=?').get(id);
-        return row ? readTools(z.object({ tools: z.string() }).parse(row).tools) : undefined;
+        const row = this.db.prepare(`SELECT ${cardsOf('?')} AS tools`).get(id, id);
+        return readTools(z.object({ tools: z.string().nullable() }).parse(row).tools);
     }
     /**
      * Ephemeral context for the turn `id`: the latest completed shared turns admitted before it,
@@ -628,7 +695,7 @@ export class GatewayStore {
                     THEN 1 ELSE 0 END AS adjacent,
                     e.turn_id IN (SELECT turn_id FROM live_turns) AS spoken,
                     CASE WHEN m.role='assistant' THEN
-                    (SELECT tools FROM turn_tools WHERE turn_id=e.turn_id) END AS cards FROM earlier e JOIN messages m
+                    ${cardsOf('e.turn_id')} END AS cards FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
                  JOIN turns current ON current.id=?
                  WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
@@ -739,22 +806,29 @@ export class GatewayStore {
                     SELECT id, role, text, at, NULL AS files, 0 AS origin, seq, NULL AS turn_id FROM imported_pi_messages
                  )
                  SELECT id, role, text, at, files,
-                   CASE WHEN role='assistant' THEN (SELECT tools FROM turn_tools WHERE turn_tools.turn_id=timeline.turn_id) END AS tools
+                   ${cardsOf('timeline.turn_id')} AS tools,
+                   CASE WHEN role='user' THEN (SELECT origin FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS source,
+                   CASE WHEN role='user' THEN (SELECT sender FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS sender,
+                   CASE WHEN role='user' THEN (SELECT state FROM turns WHERE turns.id=timeline.turn_id AND state IN ('failed','cancelled')) END AS outcome
                  FROM timeline ${where}
                  ORDER BY at DESC, origin DESC, seq DESC LIMIT ?`
             )
             .all(...params, limit)
             .reverse()
             .map((raw) => {
-                const { id, role, text, at, files, tools } = MessageRow.parse(raw);
-                const cards = readTools(tools);
+                const { id, role, text, at, files, tools, source, sender, outcome } =
+                    MessageRow.parse(raw);
+                const cards = role === 'assistant' || outcome ? readTools(tools) : undefined;
                 return {
                     id,
                     role,
                     text,
                     at: iso(at),
                     ...(files && { files: MessageFiles.parse(JSON.parse(files)) }),
-                    ...(cards && { tools: cards })
+                    ...(cards && { tools: cards }),
+                    ...(source && { origin: source }),
+                    ...(sender && { from: sender }),
+                    ...(outcome && { outcome })
                 };
             });
     }

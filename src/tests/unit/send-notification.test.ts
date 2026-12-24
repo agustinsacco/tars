@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { SendNotificationTool } from '../../tools/send-notification.js';
+import { SendNotificationTool } from '../../harness/tools/send-notification.js';
 
 describe('SendNotificationTool', () => {
     it('delivers the requested message through the configured channel', async () => {

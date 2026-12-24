@@ -1,7 +1,7 @@
 import chalk from 'chalk';
 import { Config } from '../../config/config.js';
-import { SessionManager } from '../../supervisor/session-manager.js';
-import { GetQuotaTool } from '../../tools/get-quota.js';
+import { SessionManager } from '../../harness/session-manager.js';
+import { GetQuotaTool } from '../../harness/tools/get-quota.js';
 import ora from 'ora';
 
 export async function quota(): Promise<void> {

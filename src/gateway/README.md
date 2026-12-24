@@ -45,7 +45,7 @@ await gateway.stop();
 Runs one owner turn and resolves with the final reply text.
 
 - The gateway runs one turn at a time and does not start the next until this promise settles.
-- `signal` fires on cancel, device revocation, timeout (`turnTimeoutMs`, default 15 min) or
+- `signal` fires on cancel, device revocation, timeout (`turnTimeoutMs`, default 60 min) or
   shutdown. Stop streaming, tools and subprocesses when it fires. A reply that arrives after
   abort is thrown away.
 - `isPrivate === true`: do not read or write shared history, durable memory or other persistent
@@ -85,9 +85,11 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 | `POST /v2/pair/claim`       | no     | `{id, secret}` → pending or one-time issuance (see below)                                                                     |
 | `GET /v2/session`           | cookie | `{deviceId}` for a valid trusted browser session                                                                              |
 | `POST /v2/turns`            | yes    | `{id, text, private?, voice?, attachments?}` → `202 {id, state}`; identical retry → `200`                                     |
-| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?, metrics?}`                                                                            |
-| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window                                                                 |
-| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at}]}`, the last 200 shared messages                                                             |
+| `GET /v2/turns/:id`         | yes    | `{id, state, text, partial?, activity?, tools?, metrics?}`                                                                    |
+| `POST /v2/turns/:id/cancel` | yes    | `{id, state, text}`, the real state after a 2 s settle window. Any device can cancel any shared turn.                         |
+| `POST /v2/events`           | yes    | `{epoch?, after, wait?}` → `{epoch, seq, reset, turns}` (see Live updates)                                                    |
+| `POST /v2/approvals/:id`    | yes    | `{decision: 'approve'\|'decline'}` → `{ok:true}`, or `410` if it was answered or expired                                      |
+| `GET /v2/history`           | yes    | `{messages:[{id, role, text, at, tools?, origin?, from?, outcome?}], more}`, the last 200 shared messages                     |
 | `POST /v2/history`          | yes    | `{before?, query?}` → `{messages, more}`. Use the oldest returned message ID as the next cursor. Query limit: 200 characters. |
 | `GET /v2/activity`          | yes    | Reported worker names and states only. No prompts, commands or worker results.                                                |
 | `GET /v2/devices`           | yes    | `{devices:[{id, name, createdAt, lastSeenAt, current}]}`                                                                      |
@@ -95,6 +97,26 @@ The fourth `context` argument is in addition to the three-argument contract. Han
 
 Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410, 413, 415,
 421, 429, 500 and 503.
+
+### Live updates
+
+`POST /v2/events` returns every shared turn that changed after `after`, whichever surface sent it:
+its text, origin, state, `thinking`, `activity`, `partial`, `steps`, `approvals` and `reply`. A turn is
+always sent whole, so the newest copy replaces the older one.
+
+- Read once without `epoch`. Then send the last `epoch` and `seq` with `wait: true`. The host answers at
+  once when something changed, otherwise after 8 seconds.
+- `reset: true` means the host restarted or the client fell too far behind. Replace the local turns and
+  read history again.
+- A device can hold six requests. More get `429`. Revocation ends a held request with `401`.
+- It is a request, not a stream, because the Android network bridge returns complete responses only.
+- `steps` has every tool call with a label, `detail` and `preview`. The harness redacts and shortens
+  them. Personal results have no preview. Reasoning text is never sent.
+- Private turns never appear here.
+
+`outcome` in history is `failed` or `cancelled`, on the owner's message of a turn that ended without a
+reply. `origin` is absent for turns typed in the app. Turns from other surfaces belong to an internal
+`host` device that is revoked from the start and never listed.
 
 ### Turn semantics
 
@@ -105,17 +127,19 @@ Errors are always `{error: string}`. Statuses: 400, 401, 403, 404, 405, 409, 410
   or UTF-8 text. Limit: 4 MiB decoded total, 2 MiB per image, 64 KiB of text combined.
   Do not combine attachments and voice. The model sees the payload only for this turn.
   Shared history may have `files: [{name,mime}]`. The answer can quote the supplied material.
-- While running, `live.update` projects cumulative answer text and current activity for polling.
+- While running, `live.update` projects cumulative answer text and current activity for polling, and to
+  the shared turn log.
   These temporary updates are not final receipts. Reconnect with the same turn ID. Never resubmit
   after an unknown outcome. Cancellation and revocation discard the preview. A tool call
   clears speculative text. The submitting device can retrieve its last completed personal
   Core turn's timings, tool count and provider token totals. Metrics stay in memory only.
 - A conversational frontend supplies `voice: {transcript, instructions}`. The transcript must
   equal `text`. Instructions are untrusted suggestions (up to 1,000 characters), not part of
-  the saved conversation or a grant. Only the transcript drives deterministic actions and recall.
+  the saved conversation or a grant. Speech gets the `spoken` authority: it can look
+  things up, and a change waits for approval.
 - Authenticated `GET /v2/realtime/intelligence` returns settings, presets and version metadata. POST accepts only a revision-checked save, restore or fixed synthetic planner test. Custom instructions are private. Do not log request or response bodies. The personal settings screen does not appear in private mode.
 - Live Talk checks `GET /v2/realtime/status` for `stream: 2` and `available: true`. After explicit microphone consent, authenticated POSTs to `/v2/realtime/start` with `{consent:true,stream:2}` then `/v2/realtime/ticket` create the lane and issue a single-use ticket valid for ten seconds. A client connects to `/v2/realtime/socket` on the same origin without a query or subprotocol. The gateway checks the Host and exact Origin. The first message must be `{id,ticket}` within five seconds. Wait for `{ready:true}`. The stream does not authenticate via ambient cookies. Never put credentials, tickets or audio in a URL or log.
-- Stream `{seq,pcm,muted}` in sequence from zero, at most six outstanding. Each message carries 3,200 mono 24 kHz PCM16 samples encoded in base64. Replies are ordered `{seq,pcm:"",ms,speaking,partial?,final?,skipped?}`. Zero muted frames. Submit only final speech as a shared turn with `voice:{live:true,transcript:text,instructions:""}`. Set `voice.overlap:true` for potentially clipped Live speech. It restricts the turn to conversation without tools, Core or preference proposals. It is part of the retry digest, not an authorization grant. The client may hold six additional unsent frames. It stops on overflow, 800 ms of local queue age or 1,600 ms of outstanding frame age. Never resend a frame. Only the active lane may stream. The gateway processes one engine step at a time. The phone can continue sending while waiting for replies. End with `POST /v2/realtime/stop {id}` or close the socket. Device expiry, revocation, malformed packets, sustained backpressure and disconnects end the lane. Use Classic when the stream version differs. `GET /v2/realtime/setup` shows service status. POST only closed setup actions.
+- Stream `{seq,pcm,muted}` in sequence from zero, at most six outstanding. Each message carries 3,200 mono 24 kHz PCM16 samples encoded in base64. Replies are ordered `{seq,pcm:"",ms,speaking,partial?,final?,skipped?}`. Zero muted frames. Submit only final speech as a shared turn with `voice:{live:true,transcript:text,instructions:""}`. Set `voice.overlap:true` for potentially clipped Live speech. It restricts the turn to conversation without tools, the main model or preference proposals. It is part of the retry digest, not an authorization grant. The client may hold six additional unsent frames. It stops on overflow, 800 ms of local queue age or 1,600 ms of outstanding frame age. Never resend a frame. Only the active lane may stream. The gateway processes one engine step at a time. The phone can continue sending while waiting for replies. End with `POST /v2/realtime/stop {id}` or close the socket. Device expiry, revocation, malformed packets, sustained backpressure and disconnects end the lane. Use Classic when the stream version differs. `GET /v2/realtime/setup` shows service status. POST only closed setup actions.
 - Authenticated `GET /v2/studio/status` lists runtimes, voices and saved settings. POST
   `install` (explicit consent), `load`, `profile` or `test` under the same prefix.
   POST `stream` with `{text, preview?}` (up to 240 characters, optional unsaved profile).

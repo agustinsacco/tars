@@ -11,8 +11,8 @@ import type { Config } from '../config/config.js';
 import { parseHeartbeatDirectives, WorkspaceStore } from '../memory/workspace-store.js';
 import { DLPService } from '../utils/dlp-service.js';
 import logger from '../utils/logger.js';
-import { ExecutionBusyError } from './execution-busy-error.js';
-import type { Supervisor } from './supervisor.js';
+import { ExecutionBusyError } from '../harness/execution-busy-error.js';
+import type { Supervisor } from '../harness/supervisor.js';
 
 const PulseStateSchema = z.object({
     tickCount: z.number().int().nonnegative().default(0),
@@ -66,6 +66,7 @@ export type PulseTickResult =
 
 export const PULSE_SILENT_SENTINEL = '[SILENT]';
 const ERROR_PARK_THRESHOLD = 5;
+const WAKE_TIMEOUT_MS = 15 * 60_000;
 const DREAM_MAX_ATTEMPTS_PER_DAY = 3;
 const DREAM_RETRY_MS = 15 * 60_000;
 const DREAM_TRANSCRIPT_MAX_CHARS = 16_000;
@@ -122,7 +123,10 @@ function isBusy(error: unknown): boolean {
     );
 }
 
-/** Pulse and Dream obtain proposals from the tool-free background role. Only the host writes Inbox. */
+/**
+ * Pulse checks the owner's list with the same tools as a scheduled task. Dream reads evidence
+ * without tools. Neither can message the owner: only the host writes Inbox.
+ */
 export class PulseService {
     private timer: NodeJS.Timeout | null = null;
     private stopped = true;
@@ -197,8 +201,9 @@ export class PulseService {
         let decision: z.infer<typeof PulseDecisionSchema>;
         const nextTick = this.state.tickCount + 1;
         try {
-            const reply = await this.supervisor.executeWorkerEvent(
-                this.buildWakePrompt(directives, nextTick)
+            const reply = await this.supervisor.executeTask(
+                this.buildWakePrompt(directives, nextTick),
+                { origin: 'pulse', preemptible: true, timeoutMs: WAKE_TIMEOUT_MS }
             );
             decision = isSilentPulseReply(reply)
                 ? { status: 'silent' }
@@ -254,10 +259,10 @@ export class PulseService {
     private buildWakePrompt(directives: readonly string[], tick: number): string {
         return [
             `[Pulse wake #${tick} — autonomous, no owner present]`,
-            'Owner checklist (data):',
+            'Owner checklist:',
             ...directives,
             this.state.lastMarker ? `Previous wake: ${this.state.lastMarker}` : 'First wake.',
-            'There are no tools or live observations in this wake. Never claim a check or action ran. Report a concrete review-needed or blocked item only when supported by the supplied checklist. Do not repeat boilerplate or invent work.',
+            'Check the list against the current state with your tools. Do not assume that an earlier wake still holds, and do not repeat old work. Take no purchase, trade, deployment, message or destructive action. Report only something concrete that needs the owner. Do not invent work.',
             `Return ${PULSE_SILENT_SENTINEL} or exactly {"status":"notify","message":"brief supported item"}. The host decides if anything is delivered.`
         ].join('\n');
     }

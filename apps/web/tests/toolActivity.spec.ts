@@ -29,14 +29,16 @@ const history = [
                 summary: 'Found results'
             },
             { name: 'memory', label: 'Memory', state: 'failed', elapsedMs: 1500 },
-            // Anything the app does not know is never rendered.
             {
-                name: 'shell',
-                label: 'rm -rf /home/owner',
+                name: 'bash',
+                label: 'Shell',
                 state: 'done',
                 elapsedMs: 1,
-                summary: 'secret output'
-            }
+                detail: 'git status --short',
+                preview: '<img src=x onerror=alert(1)> clean'
+            },
+            // A state the app does not know is never rendered.
+            { name: 'odd', label: 'Odd', state: 'exploded', elapsedMs: 1 }
         ]
     }
 ];
@@ -86,29 +88,36 @@ async function boot(page: Page, mode: 'web' | 'mobile') {
 }
 
 for (const mode of ['web', 'mobile'] as const)
-    test(`${mode}: tool cards expand inline with fixed labels and outcomes only`, async ({
+    test(`${mode}: tool cards expand inline with every call, its input and its result`, async ({
         page
     }) => {
         const { errors, turn } = await boot(page, mode);
         await expect(page.getByRole('region', { name: 'Conversation' })).toBeVisible();
-        const header = page.getByRole('button', { name: /^Used 2 tools: Calendar, Memory, / });
+        const header = page.getByRole('button', {
+            name: /^Used 3 tools: Calendar, Memory, Shell, /
+        });
         await expect(header).toBeVisible();
         await expect(header).toHaveAttribute('aria-expanded', 'false');
-        await expect(page.getByText('Done · Found results')).toBeHidden();
+        await expect(page.getByText('Found results')).toBeHidden();
         await header.focus();
         await page.keyboard.press('Enter');
         await expect(header).toHaveAttribute('aria-expanded', 'true');
-        await expect(page.getByText('Done · Found results')).toBeVisible();
+        await expect(page.getByText('Found results')).toBeVisible();
         await expect(page.getByText('420 ms')).toBeVisible();
         await expect(page.getByText('Failed', { exact: true })).toBeVisible();
         await expect(page.getByText('1.5 s')).toBeVisible();
-        for (const leaked of ['rm -rf', 'secret output', 'shell'])
-            await expect(page.getByText(leaked)).toHaveCount(0);
+        await expect(page.getByText('Odd')).toHaveCount(0);
+        // A call opens to its input and result, and host text is never treated as markup.
+        const result = page.getByText('<img src=x onerror=alert(1)> clean');
+        await expect(result).toBeHidden();
+        await page.locator('.toolStep summary', { hasText: 'git status --short' }).click();
+        await expect(result).toBeVisible();
+        await expect(page.locator('.toolCards img')).toHaveCount(0);
 
         const field = page.getByLabel('Message Tars');
         await field.fill('What is on my calendar?');
         await field.press('Enter');
-        const running = page.getByRole('button', { name: /^Checking calendar…, / });
+        const running = page.getByRole('button', { name: /^Using Calendar…, / });
         await expect(running).toBeVisible();
         await expect(running).toHaveAttribute('aria-expanded', 'true');
         await expect(page.locator('.chatLive .toolCard')).toContainText('Running');
@@ -132,7 +141,7 @@ for (const mode of ['web', 'mobile'] as const)
         const settled = page.getByRole('button', { name: /^Used 1 tool: Calendar, 900 ms$/ });
         await expect(settled).toHaveAttribute('aria-expanded', 'false');
         await settled.click();
-        await expect(page.getByText('Done · Nothing found')).toBeVisible();
+        await expect(page.getByText('Nothing found')).toBeVisible();
         expect(errors).toEqual([]);
     });
 

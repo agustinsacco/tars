@@ -101,6 +101,8 @@ async function boot(page: Page, mode: 'mobile' | 'web' | 'pair' = 'web') {
         if (mode === 'mobile' ? !!auth : auth !== `Bearer ${session.token}`)
             errors.push(`Wrong auth: ${path}`);
         if (path === 'realtime/status') return json({ available: false });
+        // A read. This host has no live updates.
+        if (path === 'events') return route.fulfill({ status: 404, json: {} });
         if (path === 'studio/status') return route.fulfill({ status: 404, json: {} });
         if (path === 'voice/transcribe') {
             const bytes = request.postDataBuffer()!;

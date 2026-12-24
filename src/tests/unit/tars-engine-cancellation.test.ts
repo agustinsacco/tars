@@ -9,9 +9,9 @@ import {
     isToolCallAuthorized,
     RunCancelledError,
     TarsEngine
-} from '../../supervisor/tars-engine.js';
+} from '../../harness/tars-engine.js';
 import { type Config as TarsConfig } from '../../config/config.js';
-import { type ModelSource } from '../../supervisor/model-manager.js';
+import { type ModelSource } from '../../harness/model-manager.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
 
 const stubModel: Model<Api> = {
@@ -67,7 +67,8 @@ interface StubAgent {
 
 function createEngine(
     behavior: PromptBehavior,
-    modelSource: Partial<ModelSource> = {}
+    modelSource: Partial<ModelSource> = {},
+    limits: { maxRPM?: number; maxTPM?: number } = { maxRPM: 100, maxTPM: 900000 }
 ): { engine: TarsEngine; options: AgentOptions[]; homeDir: string } {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-engine-cancel-'));
     temporaryDirectories.push(homeDir);
@@ -79,8 +80,7 @@ function createEngine(
         contextWindowTokens: 128000,
         preflightCompressionThreshold: 0.75,
         compressionThreshold: 0.6,
-        maxRPM: 100,
-        maxTPM: 900000
+        ...limits
     } as TarsConfig;
     fs.writeFileSync(config.systemPromptPath, 'BASE PROMPT');
     const options: AgentOptions[] = [];
@@ -146,8 +146,8 @@ afterEach(() => {
 describe('isToolCallAuthorized', () => {
     it('allows everything without an allowlist and checks routed extension calls by final name', () => {
         expect(isToolCallAuthorized(undefined, 'bash', {})).toBe(true);
-        expect(isToolCallAuthorized(['fetch_page'], 'fetch_page', {})).toBe(true);
-        expect(isToolCallAuthorized(['fetch_page'], 'bash', {})).toBe(false);
+        expect(isToolCallAuthorized(['web_fetch'], 'web_fetch', {})).toBe(true);
+        expect(isToolCallAuthorized(['web_fetch'], 'bash', {})).toBe(false);
         expect(
             isToolCallAuthorized(['invoke_extension_tool'], 'invoke_extension_tool', {
                 name: 'shopify_delete_order'
@@ -185,11 +185,11 @@ describe('TarsEngine cancellation', () => {
         });
         const { engine, homeDir } = createEngine(async (agent) => {
             agent.state.messages.push(
-                assistant([{ type: 'toolCall', id: 'c1', name: 'fetch_page', arguments: {} }]),
+                assistant([{ type: 'toolCall', id: 'c1', name: 'web_fetch', arguments: {} }]),
                 {
                     role: 'toolResult',
                     toolCallId: 'c1',
-                    toolName: 'fetch_page',
+                    toolName: 'web_fetch',
                     content: [{ type: 'text', text: 'page' }],
                     isError: false,
                     timestamp: 1
@@ -284,11 +284,11 @@ describe('TarsEngine cancellation', () => {
         });
         const failAfterTool = createEngine(async (agent) => {
             agent.state.messages.push(
-                assistant([{ type: 'toolCall', id: 'c1', name: 'fetch_page', arguments: {} }]),
+                assistant([{ type: 'toolCall', id: 'c1', name: 'web_fetch', arguments: {} }]),
                 {
                     role: 'toolResult',
                     toolCallId: 'c1',
-                    toolName: 'fetch_page',
+                    toolName: 'web_fetch',
                     content: [{ type: 'text', text: 'page' }],
                     isError: false,
                     timestamp: 1
@@ -343,13 +343,13 @@ describe('TarsEngine tool authorization and provider requests', () => {
         const controller = new AbortController();
         const { engine, options } = createEngine(async () => undefined);
         Reflect.set(engine, 'allTools', [
-            { name: 'fetch_page', description: '', parameters: {} },
+            { name: 'web_fetch', description: '', parameters: {} },
             { name: 'invoke_extension_tool', description: '', parameters: {} },
             { name: 'bash', description: '', parameters: {} }
         ]);
         await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, {
             ephemeral: true,
-            allowedToolNames: ['fetch_page', 'invoke_extension_tool'],
+            allowedToolNames: ['web_fetch', 'invoke_extension_tool'],
             signal: controller.signal
         });
         const agentOptions = options[0];
@@ -359,67 +359,19 @@ describe('TarsEngine tool authorization and provider requests', () => {
 
         // ACT / ASSERT
         expect(agentOptions.initialState?.tools?.map((tool) => tool.name)).toEqual([
-            'fetch_page',
+            'web_fetch',
             'invoke_extension_tool'
         ]);
-        await expect(call('fetch_page')).resolves.toBeUndefined();
+        await expect(call('web_fetch')).resolves.toBeUndefined();
         await expect(call('bash')).resolves.toMatchObject({ block: true });
         await expect(
             call('invoke_extension_tool', { name: 'shopify_delete_order' })
         ).resolves.toMatchObject({ block: true });
         controller.abort();
-        await expect(call('fetch_page')).resolves.toMatchObject({
+        await expect(call('web_fetch')).resolves.toMatchObject({
             block: true,
             terminate: true
         });
-    });
-
-    it('keeps the voice suggestion out of saved history and the system role', async () => {
-        const stream = vi.fn(async () => ({}) as never);
-        const { engine, options } = createEngine(async () => undefined, { stream });
-        await engine.run('hello', vi.fn(), SESSION_ID, undefined, undefined, {
-            ephemeral: true,
-            voiceSuggestion: 'Speak briefly'
-        });
-        const message = { role: 'user' as const, content: 'hello', timestamp: 1 };
-        const context = { systemPrompt: 'system', messages: [message] };
-        await options[0].streamFn!(stubModel, context, {});
-        expect(stream).toHaveBeenCalledWith(
-            stubModel,
-            {
-                systemPrompt: 'system',
-                messages: [
-                    {
-                        ...message,
-                        content: JSON.stringify({
-                            userTranscript: 'hello',
-                            conversationalModelSuggestion: 'Speak briefly'
-                        })
-                    }
-                ]
-            },
-            {}
-        );
-        expect(context.messages[0].content).toBe('hello');
-        const blocks = [{ type: 'text' as const, text: 'hello' }];
-        await options[0].streamFn!(
-            stubModel,
-            { ...context, messages: [{ ...message, content: blocks }] },
-            {}
-        );
-        expect(stream).toHaveBeenLastCalledWith(
-            stubModel,
-            expect.objectContaining({
-                messages: [
-                    {
-                        ...message,
-                        content: [{ type: 'text', text: expect.stringContaining('Speak briefly') }]
-                    }
-                ]
-            }),
-            {}
-        );
-        expect(blocks[0].text).toBe('hello');
     });
 
     it('applies the local rate limit to every provider request with the request signal', async () => {
@@ -446,28 +398,73 @@ describe('TarsEngine tool authorization and provider requests', () => {
         expect(stream).toHaveBeenCalledTimes(2);
     });
 
-    it('omits recalled workspace context and uses run-scoped tools and instruction', async () => {
+    it('sets no request limit on a local model unless the owner chose one', async () => {
+        const { engine, options } = createEngine(async () => undefined, {
+            stream: vi.fn(async () => ({}) as never)
+        });
+        const acquire = vi.fn(async () => undefined);
+        Reflect.set(engine, 'rateLimiter', { acquire });
+        Reflect.set(engine, 'localRateLimiter', { acquire: async () => undefined });
+        await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, { ephemeral: true });
+        const send = async (baseUrl: string) => {
+            acquire.mockClear();
+            await options[0].streamFn!({ ...stubModel, baseUrl }, { messages: [] }, {});
+            return acquire.mock.calls.length;
+        };
+        for (const host of [
+            '127.0.0.1:8086',
+            'localhost',
+            '192.168.1.9',
+            '100.99.1.2',
+            '[::1]:80',
+            '[::ffff:127.0.0.1]'
+        ])
+            expect(await send(`http://${host}/v1`), host).toBe(0);
+        for (const host of [
+            'api.example.com',
+            '8.8.8.8',
+            '100.128.0.1',
+            '10.example.com',
+            '127.0.0.1.example.com'
+        ])
+            expect(await send(`https://${host}/v1`), host).toBe(1);
+
+        const waits = (limits: { maxRPM?: number; maxTPM?: number }, tokens: number) => {
+            const local = Reflect.get(
+                createEngine(async () => undefined, {}, limits).engine,
+                'localRateLimiter'
+            );
+            for (let i = 0; i < 50; i++) local.recordRequest(tokens);
+            return local.checkWaitTime(tokens) > 0;
+        };
+        expect(waits({}, 1_000_000)).toBe(false);
+        expect(waits({ maxRPM: 30 }, 1)).toBe(true);
+        // One limit does not bring back a default for the other.
+        expect(waits({ maxTPM: 1_000 }, 1)).toBe(false);
+        expect(waits({ maxTPM: 1_000 }, 100)).toBe(true);
+    });
+
+    it('omits recalled workspace context and every tool from an isolated run', async () => {
         // ARRANGE
         const { engine, options, homeDir } = createEngine(async () => undefined);
         const store = new WorkspaceStore(homeDir);
         await store.ensure();
         await store.applyOperations('memory', [{ action: 'add', text: 'Secret recall fact.' }]);
         Reflect.set(engine, 'allTools', [{ name: 'bash', description: '', parameters: {} }]);
-        const calendar = { name: 'calendar_read', description: '', parameters: {} };
 
         // ACT
         await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, {
             ephemeral: true,
             recallWorkspace: false,
             extraSystemInstruction: 'Be brief.',
-            tools: [calendar] as never
+            allowedToolNames: []
         });
         await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, { ephemeral: true });
 
         // ASSERT
         const privatePrompt = options[0].initialState?.systemPrompt ?? '';
         expect(privatePrompt).toBe('BASE PROMPT\n\nBe brief.');
-        expect(options[0].initialState?.tools?.map((tool) => tool.name)).toEqual(['calendar_read']);
+        expect(options[0].initialState?.tools?.map((tool) => tool.name)).toEqual([]);
         expect(options[1].initialState?.systemPrompt).toContain('Secret recall fact.');
         expect(options[1].initialState?.tools?.map((tool) => tool.name)).toEqual(['bash']);
     });

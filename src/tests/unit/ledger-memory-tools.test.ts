@@ -10,8 +10,12 @@ import { configure } from '../../companion/preferences.js';
 import { MemoryBridge, cutoverLegacyMemory } from '../../memory/ledger-bridge.js';
 import { closeMemoryLedgers } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
-import { selectMemoryTools } from '../../tools/ledger-memory-tools.js';
-import { MemoryTool } from '../../tools/memory-tool.js';
+import {
+    memoryRequest,
+    selectMemoryTools,
+    withMemoryRequest
+} from '../../harness/tools/ledger-memory-tools.js';
+import { MemoryTool } from '../../harness/tools/memory-tool.js';
 
 const directories: string[] = [];
 
@@ -118,6 +122,31 @@ describe('selectMemoryTools in ledger mode', () => {
         expect(candidates.every((candidate) => candidate.extractor === 'memory')).toBe(true);
     });
 
+    it('saves and forgets at once only when the owner’s own message asks', async () => {
+        const home = await createHome({ cutover: true });
+        const bridge = MemoryBridge.open(home);
+        const { memoryTool } = selectMemoryTools(bridge, []);
+        if (!memoryTool || !bridge.ledger) throw new Error('expected ledger mode');
+        const values = () => bridge.ledger!.list().map(({ value }) => value);
+        const run = (message: string, operations: unknown[]) =>
+            withMemoryRequest(memoryRequest(message), () =>
+                memoryTool.execute('call', { target: 'user', operations } as never)
+            );
+        await run('Remember that I like tea', [{ action: 'add', text: 'Owner likes tea' }]);
+        expect(values()).toContain('Owner likes tea');
+        expect(bridge.ledger.listCandidates()).toEqual([]);
+
+        await run('I like coffee now', [{ action: 'add', text: 'Owner likes coffee' }]);
+        expect(values()).not.toContain('Owner likes coffee');
+        expect(bridge.ledger.listCandidates()).toHaveLength(1);
+
+        const remove = [{ action: 'remove', oldText: 'Owner likes tea' }];
+        await run('Remember that I like tea', remove);
+        expect(values()).toContain('Owner likes tea');
+        await run('Please forget that I like tea', remove);
+        expect(values()).not.toContain('Owner likes tea');
+    });
+
     it('refuses model forgets and suggests nothing from an invalid batch', async () => {
         const home = await createHome({ cutover: true });
         const bridge = MemoryBridge.open(home);
@@ -133,7 +162,7 @@ describe('selectMemoryTools in ledger mode', () => {
         });
 
         expect(result).toMatchObject({ isError: true });
-        expect(textOf(result)).toContain('Only the owner can forget');
+        expect(textOf(result)).toContain('Nothing was changed');
         expect(bridge.ledger.listCandidates()).toEqual([]);
         expect(bridge.ledger.list().some((m) => m.value.includes('Zephyrcraft'))).toBe(true);
     });
@@ -205,5 +234,25 @@ describe('selectMemoryTools in blocked mode', () => {
 
         expect(selected.memoryTool).toBeNull();
         expect(selected.mcpTools.map((tool) => tool.name)).toEqual(['web_search']);
+    });
+});
+
+describe('memoryRequest', () => {
+    it.each([
+        ['Remember that I park on level 2', true, false],
+        ['Recordá que mi vuelo sale el lunes', true, false],
+        ['Don’t forget my shoe size is 43', true, false],
+        ['Book it, and save this for later', true, false],
+        ['Forget my old address', false, true],
+        ['Please forget that', false, true],
+        ['Borrá ese recuerdo', false, true],
+        ['Delete that from your memory', false, true],
+        ['Do you remember my shoe size?', false, false],
+        ['What did you forget?', false, false],
+        ['¿Te acuerdas de mi talla?', false, false],
+        ['I always forget where I park', false, false],
+        ['What is on my calendar?', false, false]
+    ])('%s', (text, save, forget) => {
+        expect(memoryRequest(text)).toEqual({ save, forget });
     });
 });

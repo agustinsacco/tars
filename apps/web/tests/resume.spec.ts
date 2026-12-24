@@ -21,7 +21,9 @@ async function launch(page: Page, mobile = false) {
     }, mobile);
     await page.route('**/v2/**', (r) => {
         const path = new URL(r.request().url()).pathname.slice(4);
-        if (r.request().method() !== 'GET') writes.push(r.request().postDataJSON());
+        // Live updates are a read, although they are sent as a POST.
+        if (r.request().method() !== 'GET' && path !== 'events')
+            writes.push(r.request().postDataJSON());
         const fixtures: Record<string, unknown> = {
             hello: { version: 2, host: 'Sample', fingerprint: 'ABCD' },
             settings: { name: 'Tars', zone: 'UTC' },

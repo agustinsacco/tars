@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayServer, type GatewayServerOptions } from '../../gateway/gateway-server.js';
 import { resolveStaticTarget, resolveWebRoot } from '../../gateway/gateway-static.js';
 import { GatewayError, type GatewayHandle, type GatewayRun } from '../../gateway/gateway-types.js';
+import { ApprovalError } from '../../harness/approvals.js';
+import { TurnLog, type TurnSnapshot } from '../../harness/turn-log.js';
 import {
     approvePairing,
     createPairingInvite,
@@ -277,7 +279,13 @@ describe('GatewayServer', () => {
         expect(provenance).toEqual({ route: 'gemma_escalation', elapsedMs: expect.any(Number) });
         const history = (await send(port, '/v2/history', { token })).json();
         expect(history.messages).toEqual([
-            { id: `${id}.user`, role: 'user', text: 'Question', at: expect.any(String) },
+            {
+                id: `${id}.user`,
+                role: 'user',
+                text: 'Question',
+                origin: 'voice',
+                at: expect.any(String)
+            },
             {
                 id: `${id}.assistant`,
                 role: 'assistant',
@@ -558,6 +566,165 @@ describe('GatewayServer', () => {
         });
     });
 
+    it('streams every shared turn to every device, and never a private one', async () => {
+        const turnLog = new TurnLog();
+        const settle: Array<(reply: string) => void> = [];
+        const run = vi.fn<GatewayRun>(() => new Promise((resolve) => settle.push(resolve)));
+        const { port, home } = await startGateway({ run, turnLog });
+        const phone = await pair(port, home, 'Phone');
+        const laptop = await pair(port, home, 'Laptop');
+        const events = async (body: unknown, token = laptop.token) =>
+            (await send(port, '/v2/events', { method: 'POST', token, body })).json() as {
+                epoch: string;
+                seq: number;
+                reset: boolean;
+                turns: TurnSnapshot[];
+            };
+        const start = await events({ after: 0 });
+        expect(start).toEqual({ epoch: turnLog.epoch, seq: 0, reset: true, turns: [] });
+
+        const waiting = events({ after: 0, epoch: start.epoch, wait: true });
+        await send(port, '/v2/turns', {
+            method: 'POST',
+            token: phone.token,
+            body: { id: 'turn-shared', text: 'What is new?' }
+        });
+        const [turn] = (await waiting).turns;
+        expect(turn).toMatchObject({ id: 'turn-shared', origin: 'app', from: 'Phone' });
+        await vi.waitFor(() => expect(settle).toHaveLength(1));
+        const live = run.mock.calls[0][5]!;
+        live.update({ activity: 'Thinking…' });
+        live.step!({ id: 'c1', name: 'web_search', label: 'Web search', state: 'running' });
+        const { seq, turns } = await events({ after: turn.seq, epoch: start.epoch });
+        expect(turns).toMatchObject([
+            { state: 'running', activity: 'Thinking…', steps: [{ label: 'Web search' }] }
+        ]);
+        settle[0]('Nothing.');
+        await waitForTurn(port, laptop.token, 'turn-shared', 'done');
+        const done = await events({ after: seq, epoch: start.epoch });
+        expect(done.turns).toMatchObject([{ state: 'done', reply: 'Nothing.' }]);
+        expect(await events({ after: done.seq, epoch: start.epoch })).toMatchObject({
+            reset: false,
+            turns: []
+        });
+        // A number from before a restart is not trusted.
+        expect(await events({ after: 900, epoch: 'e5f0d4a0-0000-4000-8000-000000000000' })).toEqual(
+            expect.objectContaining({ reset: true })
+        );
+
+        await send(port, '/v2/turns', {
+            method: 'POST',
+            token: phone.token,
+            body: { id: 'turn-secret', text: 'secret', private: true }
+        });
+        await vi.waitFor(() => expect(settle).toHaveLength(2));
+        run.mock.calls[1][5]!.update({ delta: 'hidden' });
+        settle[1]('hidden');
+        await waitForTurn(port, phone.token, 'turn-secret', 'done');
+        for (const { token } of [phone, laptop])
+            expect(JSON.stringify(await events({ after: 0 }, token))).not.toMatch(/secret|hidden/);
+        expect(
+            (await send(port, '/v2/events', { method: 'POST', body: { after: 0 } })).status
+        ).toBe(401);
+    });
+
+    it('ends a held event request when the device is revoked and bounds how many it may hold', async () => {
+        const turnLog = new TurnLog();
+        const { port, home } = await startGateway({ turnLog });
+        const { token, deviceId } = await pair(port, home);
+        const wait = () =>
+            send(port, '/v2/events', {
+                method: 'POST',
+                token,
+                body: { after: 0, epoch: turnLog.epoch, wait: true }
+            });
+        const held = Array.from({ length: 6 }, wait);
+        await vi.waitFor(async () => expect((await wait()).status).toBe(429));
+        revokeGatewayDevice(home, deviceId);
+        for (const reply of held) expect((await reply).status).toBe(401);
+    });
+
+    it('puts turns from Discord in the app’s history, and lets the app stop them', async () => {
+        const turnLog = new TurnLog();
+        const { port, home, run } = await startGateway({ turnLog });
+        const { token } = await pair(port, home);
+        const cancel = vi.fn(() => handle.finish('cancelled', ''));
+        const handle = turnLog.open({
+            id: 'discord_1',
+            origin: 'discord',
+            text: 'From Discord',
+            files: [{ name: 'a.png', mime: 'image/png' }],
+            cancel
+        });
+        handle.start();
+        handle.step({
+            id: 'c0',
+            name: 'bash',
+            label: 'Shell',
+            detail: 'sleep 9',
+            state: 'running'
+        });
+        const answered = turnLog.open({ id: 'discord_2', origin: 'discord', text: 'Second' });
+        answered.start();
+        answered.step({ id: 'c1', name: 'bash', label: 'Shell', detail: 'date', state: 'done' });
+        answered.finish('done', 'It is noon.');
+        const relayed = turnLog.open({
+            id: 'relay_turn_1',
+            origin: 'relay',
+            from: 'Agent on bee1',
+            text: 'Status?'
+        });
+        relayed.finish('failed', 'TARS could not complete this turn.');
+        const stopped = await send(port, '/v2/turns/discord_1/cancel', { method: 'POST', token });
+        expect(cancel).toHaveBeenCalledOnce();
+        expect(stopped.json()).toMatchObject({ state: 'cancelled' });
+        const { messages } = (await send(port, '/v2/history', { token })).json() as {
+            messages: Record<string, unknown>[];
+        };
+        expect(messages).toMatchObject([
+            {
+                role: 'user',
+                text: 'From Discord',
+                origin: 'discord',
+                files: [{ name: 'a.png' }],
+                outcome: 'cancelled',
+                tools: [{ label: 'Shell', detail: 'sleep 9', state: 'cancelled' }]
+            },
+            { role: 'user', text: 'Second', origin: 'discord' },
+            {
+                role: 'assistant',
+                text: 'It is noon.',
+                tools: [{ label: 'Shell', detail: 'date', state: 'done' }]
+            },
+            { role: 'user', text: 'Status?', from: 'Agent on bee1', outcome: 'failed' }
+        ]);
+        expect(messages[1]).not.toHaveProperty('tools');
+        expect(run).not.toHaveBeenCalled();
+        const { devices } = (await send(port, '/v2/devices', { token })).json() as {
+            devices: unknown[];
+        };
+        expect(devices).toHaveLength(1);
+    });
+
+    it('passes an approval to the harness once and reports one that is gone', async () => {
+        const onApproval = vi.fn((_id: string, _decision: 'approve' | 'decline') => undefined);
+        const { port, home } = await startGateway({ onApproval, turnLog: new TurnLog() });
+        const { token } = await pair(port, home);
+        const id = '3f0c9f43-9a55-4c1e-8c1f-0123456789ab';
+        const decide = (body: unknown, target = id, auth: string | undefined = token) =>
+            send(port, `/v2/approvals/${target}`, { method: 'POST', token: auth, body });
+        expect((await decide({ decision: 'approve' }, id, '')).status).toBe(401);
+        expect((await decide({ decision: 'yes' })).status).toBe(400);
+        expect(onApproval).not.toHaveBeenCalled();
+        const ok = await decide({ decision: 'approve' });
+        expect(ok.json()).toEqual({ ok: true });
+        expect(onApproval).toHaveBeenCalledExactlyOnceWith(id, 'approve');
+        onApproval.mockImplementationOnce(() => {
+            throw new ApprovalError('missing', 'That confirmation expired.');
+        });
+        expect((await decide({ decision: 'approve' })).status).toBe(410);
+    });
+
     it('isolates private turns from history and other devices', async () => {
         const { port, home, run } = await startGateway();
         const phone = await pair(port, home, 'Phone');
@@ -575,7 +742,12 @@ describe('GatewayServer', () => {
             true,
             undefined,
             undefined,
-            { attachments: [], update: expect.any(Function) }
+            {
+                turnId: 'turn-private-1',
+                from: 'Phone',
+                attachments: [],
+                update: expect.any(Function)
+            }
         );
         expect((await send(port, '/v2/turns/turn-private-1', { token: laptop.token })).status).toBe(
             404
@@ -632,9 +804,10 @@ describe('GatewayServer', () => {
         expect(
             (await send(port, '/v2/turns/turn-revoked', { token: phone.token })).json()
         ).toMatchObject({ partial: 'in progress', activity: 'Reading' });
+        // Every surface of the owner follows the same turn.
         expect(
             (await send(port, '/v2/turns/turn-revoked', { token: laptop.token })).json()
-        ).toEqual({ id: 'turn-revoked', state: 'running', text: '' });
+        ).toMatchObject({ partial: 'in progress', activity: 'Reading' });
         await send(port, `/v2/devices/${phone.deviceId}`, {
             method: 'DELETE',
             token: laptop.token

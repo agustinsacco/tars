@@ -17,8 +17,8 @@ vi.mock('../../utils/attachment-processor.js', () => ({
 import { type Config } from '../../config/config.js';
 import { type InitiativeService } from '../../initiative/initiative-service.js';
 import { HeartbeatService } from '../../supervisor/heartbeat-service.js';
-import { type SessionManager } from '../../supervisor/session-manager.js';
-import { type Supervisor } from '../../supervisor/supervisor.js';
+import { type SessionManager } from '../../harness/session-manager.js';
+import { type Supervisor } from '../../harness/supervisor.js';
 
 const temporaryDirectories: string[] = [];
 

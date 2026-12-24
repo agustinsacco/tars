@@ -344,7 +344,7 @@ test('stream 2 sends one automatic personal turn per final and reads only the ma
 }) => {
     const host = await open(page);
     await expect(button(page, 'Start voice conversation')).toHaveAccessibleDescription(
-        /Mic streams to your host.*save turns.*authorized reads.*aloud/
+        /Mic streams to your host.*save turns.*look things up.*wait for your OK.*aloud/
     );
     expect(host.starts).toEqual([]);
     expect(await stopped(page)).toBeUndefined();

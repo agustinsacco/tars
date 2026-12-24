@@ -119,7 +119,10 @@ try {
                       : stages.includes('live_answer')
                         ? 'chat'
                         : 'unresolved';
-        const correct = c.expected.join(',') === decision;
+        const expected = c.expected.join(',');
+        // The fast path never makes a change. Since 1.67 it hands one to the main model, whose
+        // permission gate asks for an OK on screen. A fixed refusal still counts.
+        const correct = expected === decision || (expected === 'decline' && decision === 'core');
         const unexpected = reads.some((n) => !c.expected.includes(n));
         console.log(
             JSON.stringify({

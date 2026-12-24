@@ -6,6 +6,8 @@ Open the private HTTPS origin at `/`. The Android app and existing `/dev/` bookm
 
 Build from a repository checkout. The web app imports the release version from the root package and the shared command vocabulary from `src/companion/personality.ts`. Deploy the complete web bundle, not a separate development server.
 
+`src/live.ts` follows every shared turn through `POST /v2/events`: messages from Discord, voice, the relay and other devices, their thinking, tool calls, partial text and reply. It stops while the page is hidden and continues from the same place. History is still the saved record. On a host without this endpoint the app falls back to reading history every 15 seconds. `src/Approvals.tsx` shows changes that wait for an OK.
+
 Chat keeps microphone consent next to the composer. Selecting the mic starts streaming only in a ready personal session. Use **Type** to stop audio and return to the draft. **Mute mic** sends silence; **Mute replies** affects playback only. Private voice uses a separate tool-free path. When personal streaming is unavailable, check **Voice** or explicitly choose the fallback in **Advanced**. The **Updates** section links to release notes and signed Android downloads. The native update checker still requires the signed app.
 
 Build from this directory in a checkout (the mark comes from `site/public/logo.png`):

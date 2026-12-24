@@ -8,6 +8,18 @@ import { type ThinkingLevel } from '../config/schema.js';
 import logger from '../utils/logger.js';
 
 /** Which part of the runtime a model serves. */
+/** SDK types for the setup and sign-in commands. Nothing outside src/harness imports the SDK. */
+export type {
+    Api,
+    AuthEvent,
+    AuthInteraction,
+    AuthPrompt,
+    AuthType,
+    Model,
+    Provider
+} from '@earendil-works/pi-ai';
+export type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+
 export type ModelRole = 'chat' | 'background' | 'summarizer';
 
 export interface ModelReference {

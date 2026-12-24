@@ -16,7 +16,12 @@ tars logs
 tars quota
 tars extensions audit
 tars doctor
+tars doctor --capabilities
 ```
+
+`tars doctor --capabilities` lists the tools, extensions and skills that Discord, the app, voice, the
+relay and scheduled tasks share, and what each may do. It starts the extensions but runs no tool. Use it
+when a tool or skill seems to be missing, and after an upgrade.
 
 `status` reports the PM2 process and active session. Use logs for heartbeat, cron, extension, and
 task diagnostics.

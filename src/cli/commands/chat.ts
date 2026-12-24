@@ -28,7 +28,7 @@ export async function chat(options: { discord?: boolean } = {}): Promise<void> {
         });
         const skipDiscord = options.discord === false;
 
-        const { config, tarsEngine, sessionManager, supervisor, channelManager, workers } =
+        const { config, tarsEngine, sessionManager, harness, mirror, channelManager, workers } =
             await bootstrap({
                 skipDashboard: true,
                 skipDiscord
@@ -39,6 +39,8 @@ export async function chat(options: { discord?: boolean } = {}): Promise<void> {
             if (shutdownPromise) return shutdownPromise;
             shutdownPromise = (async (): Promise<void> => {
                 removeShutdownListeners();
+                mirror?.stop();
+                harness.stop();
                 try {
                     await workers.stop();
                     await channelManager.stop();
@@ -65,14 +67,7 @@ export async function chat(options: { discord?: boolean } = {}): Promise<void> {
         channelManager.registerChannel(tuiChannel);
 
         // Wire message routing with TUI streaming support
-        wireMessageRouting(
-            channelManager,
-            supervisor,
-            sessionManager,
-            tarsEngine,
-            config,
-            tuiChannel
-        );
+        wireMessageRouting(channelManager, harness, sessionManager, tarsEngine, config, tuiChannel);
 
         // The foreground client owns channels only. Heartbeat and Cron remain
         // single-owner services in the PM2 daemon.

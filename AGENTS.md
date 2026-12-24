@@ -14,7 +14,7 @@ Tars is an autonomous AI assistant built with a **Supervisor-Orchestrator** mode
     - `~/.tars/skills/`: Holds the built-in and user-created dynamic skills.
     - `~/.tars/extensions/`: Holds installed Model Context Protocol (MCP) extensions.
     - `~/.tars/data/`: Persistent session history, local SQLite databases, and telemetry logs.
-- **Core Logic**: `src/supervisor/` handles session management, token/context window tracking, and the heartbeat loop.
+- **Core Logic**: `src/harness/` is the only code that uses the Pi SDK. It owns tools, permissions, sessions, approvals and the live turn log. Surfaces (`src/channels/`, `src/companion/`, `src/gateway/`, `src/relay/`) call `Harness.submit()` and never choose tools or prompts. `src/supervisor/` handles startup, cron, pulse and the heartbeat loop. ESLint enforces the boundary.
 - **Communication**: Primary channel via Discord (`discord.js`). See `src/channels/`.
 - **Data Layout**: Validated non-secret runtime configuration is stored in `~/.tars/config.json`;
   provider and channel credentials are stored in the owner-readable `~/.tars/.env` file.

@@ -1,5 +1,6 @@
 import { useCallback, useRef } from 'react';
 import { useConnection } from './api';
+import { Approvals } from './Approvals';
 import type { Conversation } from './conversation';
 import './preview.css';
 import { RealtimeTalk, useRealtimeTalk, type RealtimeCore } from './RealtimeLab';
@@ -197,7 +198,8 @@ export function Talk({
         window.addEventListener('pointercancel', release);
     }
     if (stage) return <VoiceScreen chat={chat} sound={sound} />;
-    if (!privateMode && realtime.show && !id) return <RealtimeTalk talk={realtime} />;
+    if (!privateMode && realtime.show && !id)
+        return <RealtimeTalk talk={realtime} live={chat.live} />;
     return (
         <>
             {showChat ? (
@@ -253,6 +255,7 @@ export function Talk({
                         </button>
                     )}
 
+                    {!privateMode && <Approvals turns={chat.live.turns} />}
                     <Problem error={chat.error} />
                     {id && (
                         <>
@@ -290,8 +293,8 @@ export function Talk({
                                 <>
                                     <Icon name="wave" />{' '}
                                     <span>
-                                        Mic streams to your host. Pauses save turns and allow
-                                        authorized reads. Replies play aloud.
+                                        Mic streams to your host. Pauses save turns and can look
+                                        things up. Changes wait for your OK. Replies play aloud.
                                     </span>
                                 </>
                             ) : (

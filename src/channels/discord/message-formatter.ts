@@ -214,75 +214,39 @@ export class MessageFormatter {
 
     /**
      * Strip markdown tables - they don't render well on mobile Discord
-     * This is a fallback; the LLM should be instructed not to generate tables
+     * This is a fallback; the LLM should be instructed not to generate tables.
+     * Only a header with a separator line under it is a table. Any other line with a pipe, such as a
+     * shell command, stays as it is.
      */
     private static stripTables(text: string): string {
-        // Detect table patterns and convert to simple list
         const lines = text.split('\n');
         const result: string[] = [];
-        let inTable = false;
-        let tableRows: string[][] = [];
+        const cells = (line: string) =>
+            line
+                .split('|')
+                .map((cell) => cell.trim())
+                .filter(Boolean);
+        const isSeparator = (line: string | undefined) =>
+            line !== undefined && line.includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(line);
+        let fenced = false;
 
-        for (const line of lines) {
-            // Check if this is a table separator line (|---|---|)
-            if (line.match(/^\|?\s*[-:]+[-:\s|]*\|?\s*$/)) {
-                inTable = true;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            if (line.trimStart().startsWith('```')) fenced = !fenced;
+            if (fenced || !line.includes('|') || !isSeparator(lines[i + 1])) {
+                // Discord has no horizontal rule.
+                if (fenced || !/^\s*-{3,}\s*$/.test(line)) result.push(line);
                 continue;
             }
-
-            // Check if this is a table row
-            if (line.includes('|') && (line.startsWith('|') || line.match(/\w+\s*\|/))) {
-                inTable = true;
-                const cells = line
-                    .split('|')
-                    .map((c) => c.trim())
-                    .filter((c) => c.length > 0);
-                if (cells.length > 0) {
-                    tableRows.push(cells);
-                }
-                continue;
+            const width = cells(line).length;
+            i++;
+            if (!lines[i + 1]?.includes('|')) {
+                const [first = '', ...rest] = cells(line);
+                result.push([`**${first}**`, ...rest].join(' · '));
             }
-
-            // End of table - convert to list
-            if (inTable && tableRows.length > 0) {
-                // First row is usually header
-                const header = tableRows[0];
-                const dataRows = tableRows.slice(1);
-
-                for (const row of dataRows) {
-                    const parts: string[] = [];
-                    for (let i = 0; i < row.length && i < header.length; i++) {
-                        if (i === 0) {
-                            parts.push(`**${row[i]}**`);
-                        } else {
-                            parts.push(row[i]);
-                        }
-                    }
-                    result.push(`• ${parts.join(' · ')}`);
-                }
-
-                tableRows = [];
-                inTable = false;
-            }
-
-            result.push(line);
-        }
-
-        // Handle any remaining table at end of text
-        if (tableRows.length > 0) {
-            const header = tableRows[0];
-            const dataRows = tableRows.slice(1);
-
-            for (const row of dataRows) {
-                const parts: string[] = [];
-                for (let i = 0; i < row.length && i < header.length; i++) {
-                    if (i === 0) {
-                        parts.push(`**${row[i]}**`);
-                    } else {
-                        parts.push(row[i]);
-                    }
-                }
-                result.push(`• ${parts.join(' · ')}`);
+            while (lines[i + 1]?.includes('|')) {
+                const [first = '', ...rest] = cells(lines[++i]).slice(0, width);
+                result.push(`• ${[`**${first}**`, ...rest].join(' · ')}`);
             }
         }
 

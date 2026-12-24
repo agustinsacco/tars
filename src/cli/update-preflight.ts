@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 import { z } from 'zod';
 
-import { findMcpPolicyViolations } from '../supervisor/mcp-bridge.js';
+import { findMcpPolicyViolations } from '../harness/mcp-bridge.js';
 
 export const UPDATE_PREFLIGHT_CONTRACT_VERSION = 1;
 

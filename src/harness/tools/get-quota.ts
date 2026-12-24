@@ -1,5 +1,5 @@
 import { type AgentTool } from '@earendil-works/pi-agent-core';
-import { type SessionManager, type SessionData } from '../supervisor/session-manager.js';
+import { type SessionManager, type SessionData } from '../session-manager.js';
 import { Type, type Static } from 'typebox';
 
 const GetQuotaParamsSchema = Type.Object({

@@ -31,6 +31,47 @@ export default tseslint.config(
         }
     },
     {
+        // One place knows the agent SDK, so an upgrade or a new surface can't change what TARS does.
+        files: ['src/**/*.ts'],
+        ignores: ['src/harness/**', 'src/tests/**'],
+        rules: {
+            'no-restricted-imports': [
+                'error',
+                {
+                    patterns: [
+                        {
+                            regex: '^@earendil-works/pi-(?!tui$)',
+                            message:
+                                'Only src/harness may use the agent SDK. Go through the harness.'
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    {
+        // A surface asks for a turn. It never reaches the engine or decides which tools it gets.
+        files: ['src/channels/**/*.ts', 'src/companion/**/*.ts', 'src/gateway/**/*.ts'],
+        rules: {
+            'no-restricted-imports': [
+                'error',
+                {
+                    patterns: [
+                        {
+                            regex: '^@earendil-works/pi-(?!tui$)',
+                            message:
+                                'Only src/harness may use the agent SDK. Go through the harness.'
+                        },
+                        {
+                            regex: '/harness/(tars-engine|supervisor|mcp-bridge)\\.js$',
+                            message: 'Use Harness.submit(). Surfaces do not run the engine.'
+                        }
+                    ]
+                }
+            ]
+        }
+    },
+    {
         files: ['**/*.test.ts'],
         rules: {
             '@typescript-eslint/no-explicit-any': 'off',

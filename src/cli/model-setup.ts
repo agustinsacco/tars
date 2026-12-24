@@ -5,11 +5,10 @@ import fsSync from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
-import { type Api, type Model, type Provider } from '@earendil-works/pi-ai';
-import { type ModelRuntime } from '@earendil-works/pi-coding-agent';
+import type { Api, Model, ModelRuntime, Provider } from '../harness/model-manager.js';
 
 import { RuntimeConfigSchema, THINKING_LEVELS, type ThinkingLevel } from '../config/schema.js';
-import { createModelRuntime, getAuthStoragePath } from '../supervisor/model-manager.js';
+import { createModelRuntime, getAuthStoragePath } from '../harness/model-manager.js';
 import { type SecretsManager } from '../utils/secrets-manager.js';
 import { writePrivateJson } from './config-file.js';
 import { createLoginInteraction, type ProviderAuthStatus } from './commands/auth.js';

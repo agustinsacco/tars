@@ -7,7 +7,7 @@ import chalk from 'chalk';
 import inquirer from 'inquirer';
 import { z } from 'zod';
 
-import { findMcpPolicyViolations, type McpPolicyViolation } from '../../supervisor/mcp-bridge.js';
+import { findMcpPolicyViolations, type McpPolicyViolation } from '../../harness/mcp-bridge.js';
 import { getTarsHome } from '../../utils/paths.js';
 import { withTarsHomeMutationLease } from '../../utils/tars-home-lease.js';
 

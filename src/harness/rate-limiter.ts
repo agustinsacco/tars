@@ -1,6 +1,29 @@
+import { BlockList, isIP } from 'node:net';
+
 interface RequestRecord {
     timestamp: number;
     tokens: number;
+}
+
+const privateNetwork = new BlockList();
+for (const [address, prefix] of [
+    ['10.0.0.0', 8],
+    ['100.64.0.0', 10], // Tailscale
+    ['127.0.0.0', 8],
+    ['172.16.0.0', 12],
+    ['192.168.0.0', 16]
+] as const)
+    privateNetwork.addSubnet(address, prefix);
+privateNetwork.addAddress('::1', 'ipv6');
+privateNetwork.addSubnet('fc00::', 7, 'ipv6');
+
+/** A model on this machine or private network has no request quota to protect. */
+export function isLocalEndpoint(baseUrl: string | undefined): boolean {
+    const host = URL.parse(baseUrl ?? '')?.hostname.replace(/^\[|\]$/gu, '');
+    if (!host) return false;
+    const family = isIP(host);
+    if (family) return privateNetwork.check(host, family === 6 ? 'ipv6' : 'ipv4');
+    return host === 'localhost' || host.endsWith('.local');
 }
 
 function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {

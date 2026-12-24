@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     GatewayStore,
+    HOST_DEVICE_ID,
     INVITE_TTL_MS,
     MAX_PENDING_PAIRINGS,
     PAIRING_TTL_MS,
@@ -160,7 +161,7 @@ describe('GatewayStore', () => {
         expect(revokeGatewayDevice(home, claim.deviceId)).toBe(false);
         expect(store.dataVersion()).not.toBe(before);
         expect(store.authenticate(claim.token)).toBeNull();
-        expect(store.revokedDeviceIds()).toEqual([claim.deviceId]);
+        expect(store.revokedDeviceIds()).toEqual([HOST_DEVICE_ID, claim.deviceId]);
     });
 
     it('migrates v2 history and persists only file names and types on new user messages', () => {
@@ -246,7 +247,7 @@ describe('GatewayStore', () => {
         original.close();
         // A database written by the previous release has no tool table.
         const db = new DatabaseSync(gatewayDatabasePath(home));
-        db.exec('DROP TABLE turn_tools');
+        db.exec('DROP TABLE turn_tools; DROP TABLE turn_cards');
         db.close();
         const store = openStore(home);
         const card = { name: 'calendar', state: 'done', elapsedMs: 12 } as const;
@@ -267,7 +268,7 @@ describe('GatewayStore', () => {
         // Invalid cards never block the state change.
         expect(
             store.updateTurn('bad-tools', 'done', 'ok', [
-                { name: 'shell' as 'calendar', state: 'done', elapsedMs: 1 }
+                { name: '', label: 'Shell', state: 'done', elapsedMs: 1 }
             ])
         ).toBe(true);
         expect(store.turnTools('before-tools')).toEqual([{ ...card, label: 'Calendar' }]);
@@ -278,7 +279,9 @@ describe('GatewayStore', () => {
         store.close();
         const raw = new DatabaseSync(gatewayDatabasePath(home));
         expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
-        raw.prepare("UPDATE turn_tools SET tools='not json' WHERE turn_id='failed-tools'").run();
+        raw.prepare("UPDATE turn_cards SET cards='not json' WHERE turn_id='failed-tools'").run();
+        // A turn from TARS 1.66 has only the older row.
+        raw.prepare("DELETE FROM turn_cards WHERE turn_id='before-tools'").run();
         raw.close();
         const reopened = openStore(home);
         expect(reopened.turnTools('failed-tools')).toBeUndefined();

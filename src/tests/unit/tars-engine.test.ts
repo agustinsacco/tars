@@ -5,9 +5,9 @@ import {
     repairToolCallPairing,
     resolveSessionHistoryPath,
     TarsEngine
-} from '../../supervisor/tars-engine.js';
+} from '../../harness/tars-engine.js';
 import { type Config as TarsConfig } from '../../config/config.js';
-import { type ModelSource } from '../../supervisor/model-manager.js';
+import { type ModelSource } from '../../harness/model-manager.js';
 import fs from 'fs';
 import path from 'path';
 import { loadSkills, formatSkillsForPrompt } from '@earendil-works/pi-coding-agent';
@@ -358,7 +358,7 @@ describe('TarsEngine', () => {
                 '00000000-0000-4000-8000-000000000001',
                 undefined,
                 undefined,
-                { allowNotifications: false, ephemeral: true }
+                { ephemeral: true }
             );
 
             // ASSERT
@@ -507,7 +507,7 @@ describe('TarsEngine', () => {
                 configurable: true,
                 value: { readFile: vi.fn().mockResolvedValue(original) }
             });
-            const archive = await import('../../supervisor/session-compaction.js');
+            const archive = await import('../../harness/session-compaction.js');
             const snapshot = vi
                 .spyOn(archive, 'archiveCompactionHistory')
                 .mockResolvedValue(undefined);

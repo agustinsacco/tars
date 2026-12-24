@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CoreStage } from '../../gateway/diagnostics.js';
@@ -337,7 +338,7 @@ describe('GatewayTurns', () => {
         expect(submit(5).created).toBe(true);
     });
 
-    it('exposes live text only to the sender and never persists progress or attachment bytes', async () => {
+    it('shows live text to every device and never persists progress or attachment bytes', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone, laptop, home } = setup(run);
         const id = 'turn-live';
@@ -354,7 +355,7 @@ describe('GatewayTurns', () => {
             partial: 'assistant snippet',
             activity: 'Reading file'
         });
-        expect(turns.view(laptop, id)).toEqual({ id, state: 'running', text: '' });
+        expect(turns.view(laptop, id)).toEqual(turns.view(phone, id));
         calls[0].resolve('answer');
         await until(() => turns.view(phone, id).state === 'done');
         live.update({ delta: 'late' });
@@ -600,7 +601,7 @@ describe('GatewayTurns', () => {
         calls[0].resolve('stale');
     });
 
-    it('shows tool cards to the sender while running and stores settled cards with the turn', async () => {
+    it('shows tool cards to every device while running and stores settled cards with the turn', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone, laptop, home } = setup(run);
         const id = 'turn-tools';
@@ -625,7 +626,7 @@ describe('GatewayTurns', () => {
             { name: 'calendar', label: 'Calendar', state: 'done', elapsedMs: expect.any(Number) },
             { name: 'mail', label: 'Mail headers', state: 'running', elapsedMs: expect.any(Number) }
         ]);
-        expect(turns.view(laptop, id).tools).toBeUndefined();
+        expect(turns.view(laptop, id).tools).toHaveLength(3);
         calls[0].resolve('You have one event.');
         await until(() => turns.view(phone, id).state === 'done');
         const settled = [
@@ -636,7 +637,7 @@ describe('GatewayTurns', () => {
         expect(turns.view(laptop, id).tools).toEqual(settled);
         expect(store.listHistory(5).map((message) => message.tools)).toEqual([undefined, settled]);
         const disk = gatewayBytes(home);
-        for (const leaked of ['read_secret_file', 'raw provider error', 'Mail headers'])
+        for (const leaked of ['read_secret_file', 'raw provider error'])
             expect(disk).not.toContain(leaked);
     });
 
@@ -776,6 +777,57 @@ describe('GatewayTurns', () => {
             calls[i].resolve('Synthetic result');
             await until(() => turns.view(device, id).state === 'done');
         }
+    });
+    it('stores the mail card the way 1.66 reads it, so a rollback still withholds subjects', async () => {
+        const { run, calls } = controllableRun();
+        const { home, turns, phone } = setup(run);
+        for (const [index, name] of ['mail', 'read_inbox_headers'].entries()) {
+            const id = `mail-rollback-${index}`;
+            turns.submit(phone, { id, text: 'Check my inbox' });
+            await until(() => calls.length === index + 1);
+            const { live } = calls[index];
+            if (name === 'mail') live!.tool!('mail')('done', 'Found results');
+            else live!.step!({ id: 'c1', name, label: 'Mail headers', state: 'done' });
+            calls[index].resolve('Synthetic reply');
+            await until(() => turns.view(phone, id).state === 'done');
+            const db = new DatabaseSync(gatewayDatabasePath(home), { readOnly: true });
+            const row = db.prepare('SELECT tools FROM turn_tools WHERE turn_id=?').get(id);
+            db.close();
+            const [card] = JSON.parse(String(row?.tools));
+            expect(card.name).toBe('mail');
+            expect(Object.keys(card).sort()).toEqual(
+                name === 'mail'
+                    ? ['elapsedMs', 'name', 'state', 'summary']
+                    : ['elapsedMs', 'name', 'state']
+            );
+            expect(turns.view(phone, id).tools?.[0].label).toBe('Mail headers');
+        }
+    });
+    it('keeps the mail card readable by 1.66 when other tools ran in the same turn', async () => {
+        const { run, calls } = controllableRun();
+        const { home, turns, phone } = setup(run);
+        const names = ['read_mail_headers', 'bash', ...Array(20).fill('qt_get_positions')];
+        turns.submit(phone, { id: 'mixed-tools', text: 'Check my inbox, then the disk' });
+        await until(() => calls.length === 1);
+        for (const [index, name] of names.entries())
+            calls[0].live!.step!({
+                id: `c${index}`,
+                name,
+                label: 'Tool',
+                state: 'done',
+                summary: 'Found results',
+                detail: 'df -h'
+            });
+        calls[0].resolve('Synthetic reply');
+        await until(() => turns.view(phone, 'mixed-tools').state === 'done');
+        const db = new DatabaseSync(gatewayDatabasePath(home), { readOnly: true });
+        const row = db.prepare("SELECT tools FROM turn_tools WHERE turn_id='mixed-tools'").get();
+        db.close();
+        // 1.66 accepts only these keys, and at most 12 cards.
+        expect(JSON.parse(String(row?.tools))).toEqual([
+            { name: 'mail', state: 'done', elapsedMs: expect.any(Number) }
+        ]);
+        expect(turns.view(phone, 'mixed-tools').tools).toHaveLength(names.length);
     });
     it('admits live voice only for shared plain transcripts and keeps legacy digests', async () => {
         const { run, calls } = controllableRun();

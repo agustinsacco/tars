@@ -163,6 +163,32 @@
     width: 16px;
     height: 16px;
 }
+.chatSurface {
+    flex: none;
+    padding: 1px 7px;
+    border: 1px solid #47474d;
+    border-radius: 20px;
+    font: 10px/1.6 var(--code);
+    color: #c4c4ca;
+}
+.chatEntry.chatRelayed {
+    background: #131315;
+    border-color: #3a3a3f;
+}
+.chatRelayed header b,
+.chatRelayed .chatText {
+    color: #e4e4e7;
+}
+.chatEnded {
+    margin-top: -8px;
+}
+.chatEnded p {
+    margin: 0;
+}
+.chatEntry .chatStop {
+    min-height: 34px;
+    padding-block: 4px;
+}
 .chatCopy {
     position: relative;
 }

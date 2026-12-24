@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { WorkspaceStore, WORKSPACE_BUDGETS } from '../../memory/workspace-store.js';
-import { MemoryTool } from '../../tools/memory-tool.js';
+import { MemoryTool } from '../../harness/tools/memory-tool.js';
 
 const temporaryDirectories: string[] = [];
 

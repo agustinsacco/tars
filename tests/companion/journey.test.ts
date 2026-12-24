@@ -5,7 +5,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { exerciseDuplex, simulatedVoice } from './duplex.js';
-import type { LiveTurn } from '../../src/gateway/gateway-types.js';
+import type { Harness } from '../../src/harness/harness.js';
+import type { EngineRunOptions } from '../../src/harness/tars-engine.js';
+import type { TarsEvent } from '../../src/types/index.js';
 import { chromium, expect, type Browser, type Page } from 'playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -16,6 +18,8 @@ const slowQuestion = 'Plan a longer hike.';
 const fileQuestion = 'What is on this packing list?';
 const privateNote = 'Remember that I prefer the ridge trail.';
 const reminder = 'Remind me in 10 minutes to pack the map.';
+const discordQuestion = 'Is the trail open today?';
+const spokenRequest = 'Add a task to book the campsite.';
 
 async function capture(page: Page, name: string) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
@@ -80,9 +84,9 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
     // Reopening an admitted turn must resume polling by ID, never repeat the POST.
     await send(phone, slowQuestion);
     await expect.poll(() => calls.length).toBe(2);
-    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Plan route' })).toBeVisible();
     await phone.reload();
-    await expect(phone.getByRole('status').filter({ hasText: 'Planning route' })).toBeVisible();
+    await expect(phone.getByRole('status').filter({ hasText: 'Plan route' })).toBeVisible();
     await button(phone, 'Cancel work').click();
     await expect(phone.getByText('Turn cancelled.')).toBeVisible();
     expect(submissions).toEqual([question, slowQuestion]);
@@ -98,13 +102,14 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
         phone.waitForResponse(`${origin}/v2/turns`),
         send(phone, reminder)
     ]);
-    await expect(phone.getByText(/^Reminder set for .*pack the map\.$/)).toBeVisible();
+    await expect(phone.getByText('I will remind you to pack the map.')).toBeVisible();
     await expect(phone.getByText(privateNote)).toHaveCount(0);
     await capture(phone, 'phone-conversation');
     expect(calls).toMatchObject([
         { text: question, isPrivate: false },
         { text: slowQuestion, isPrivate: false },
-        { text: privateNote, isPrivate: true }
+        { text: privateNote, isPrivate: true },
+        { text: reminder, isPrivate: false }
     ]);
 
     // Retry the exact admission against the real gateway. The second device must see one task.
@@ -122,6 +127,45 @@ async function exerciseTurns(phone: Page, origin: string, calls: CompanionCall[]
         status: 200,
         receipt: { id: (await receipt.json()).id, state: 'done' }
     });
+}
+
+/** A turn sent from Discord and a change asked for by voice, watched on two devices at once. */
+async function followEverywhere(pages: Page[], harness: Harness, release: () => void) {
+    const running = harness.submit({
+        id: 'discord_900',
+        text: discordQuestion,
+        origin: 'discord',
+        authority: 'owner'
+    });
+    for (const page of pages) {
+        const live = page.locator('.chatLive');
+        await expect(page.locator('.chatMine').filter({ hasText: discordQuestion })).toContainText(
+            'Discord'
+        );
+        await expect(live).toContainText('trail-status --today');
+        await expect(live).toContainText('Running');
+    }
+    release();
+    expect(await running).toBe('The trail is open.');
+    for (const page of pages) {
+        await expect(page.getByText('The trail is open.')).toBeVisible();
+        await expect(page.locator('.chatLive')).toHaveCount(0);
+        await expect(page.getByRole('button', { name: /^Used 1 tool: Shell, / })).toBeVisible();
+    }
+
+    await harness.submit({
+        id: 'voice_900',
+        text: spokenRequest,
+        origin: 'voice',
+        authority: 'spoken'
+    });
+    const cards = pages.map((page) => page.getByRole('region', { name: 'Needs your OK' }));
+    for (const card of cards) await expect(card).toContainText('Book the campsite');
+    await cards[1].getByRole('button', { name: 'Approve' }).click();
+    for (const [index, page] of pages.entries()) {
+        await expect(cards[index]).toHaveCount(0);
+        await expect(page.getByText('Done. Campsite task added.')).toHaveCount(1);
+    }
 }
 
 async function reviewOnDesktop(desktop: Page) {
@@ -182,7 +226,11 @@ test('two paired browsers share durable companion state but not private turns', 
     const { GatewayServer, listGatewayDevices, resolveWebRoot } =
         await import('../../src/gateway/index.js');
     const { companionRoutes, companionTurn } = await import('../../src/companion/host.js');
-    const { putAttentionItem } = await import('../../src/attention/attention-service.js');
+    const { Harness } = await import('../../src/harness/harness.js');
+    const { Supervisor } = await import('../../src/harness/supervisor.js');
+    const { RunCancelledError } = await import('../../src/harness/tars-engine.js');
+    const { handleAttention, putAttentionItem } =
+        await import('../../src/attention/attention-service.js');
     const { closeMemoryLedgers } = await import('../../src/memory/ledger.js');
     const webRoot = resolveWebRoot();
     expect(webRoot, 'Run npm run build:web before the journey').not.toBeNull();
@@ -198,44 +246,103 @@ test('two paired browsers share durable companion state but not private turns', 
     const fileReady = new Promise<void>((resolve) => {
         finishFile = resolve;
     });
-    const supervisor = {
-        async runCompanion(
-            text: string,
-            signal: AbortSignal,
-            isPrivate: boolean,
-            _instruction?: string,
-            _tools?: unknown,
-            _hint?: string,
-            live?: LiveTurn
-        ) {
-            calls.push({ text, signal, isPrivate });
-            if (text === fileQuestion) {
-                expect(live?.attachments[0]).toMatchObject({
-                    name: 'supplies.txt',
-                    mime: 'text/plain'
-                });
-                expect(Buffer.from(live!.attachments[0].data, 'base64').toString()).toContain(
-                    'Compass'
-                );
-                live!.update({ activity: 'Writing', delta: 'Checking supplies' });
-                await fileReady;
-                return '**Packed:** compass and water.';
-            }
-            if (text === slowQuestion) {
-                live?.update({ activity: 'Planning route' });
-                return new Promise<string>((_, reject) => {
-                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-                });
-            }
-            return isPrivate ? 'Private reply.' : answer;
+    let openTrail!: () => void;
+    const trailReady = new Promise<void>((resolve) => {
+        openTrail = resolve;
+    });
+    // Only the model is simulated. Order, permissions, approvals and sync are the real ones.
+    async function run(
+        text: string,
+        emit: (event: TarsEvent) => unknown,
+        _session: string,
+        _attachments: unknown,
+        _status: unknown,
+        { signal, recallWorkspace, files, gate }: EngineRunOptions
+    ) {
+        const isPrivate = recallWorkspace === false;
+        const say = async (content: string) => {
+            await emit({ type: 'text', role: 'assistant', content });
+            await emit({ type: 'done' });
+            return content;
+        };
+        if (text === discordQuestion) {
+            const call = { callId: 'trail', toolName: 'bash' };
+            await emit({ type: 'thought', content: 'Hidden reasoning' });
+            await emit({
+                type: 'tool_call',
+                ...call,
+                toolArgs: { command: 'trail-status --today' }
+            });
+            await trailReady;
+            await emit({ type: 'tool_response', ...call, content: 'open' });
+            return say('The trail is open.');
         }
+        if (text === spokenRequest) {
+            const args = { action: 'create', title: 'Book the campsite' };
+            const refused = await gate!({ id: 'task', name: 'manage_tasks', args });
+            expect(refused).toContain('Not done yet');
+            return say('It is waiting for your OK.');
+        }
+        calls.push({ text, signal: signal!, isPrivate });
+        if (text === reminder) {
+            const start = new Date(Date.now() + 600_000).toISOString();
+            await handleAttention(home, 'POST', '/v2/calendar', {
+                title: 'pack the map',
+                prompt: 'pack the map',
+                schedule: start,
+                kind: 'reminder',
+                mode: 'notify'
+            });
+            return say('I will remind you to pack the map.');
+        }
+        if (text === fileQuestion) {
+            expect(files?.[0]).toMatchObject({ name: 'supplies.txt', mime: 'text/plain' });
+            expect(Buffer.from(files![0].data, 'base64').toString()).toContain('Compass');
+            await emit({ type: 'text', role: 'assistant', content: 'Checking supplies ' });
+            await fileReady;
+            return say('**Packed:** compass and water.');
+        }
+        if (text === slowQuestion) {
+            await emit({
+                type: 'tool_call',
+                callId: 'route',
+                toolName: 'plan_route',
+                toolArgs: {}
+            });
+            return new Promise<string>((_, reject) => {
+                signal!.addEventListener('abort', () => reject(new RunCancelledError()), {
+                    once: true
+                });
+            });
+        }
+        return say(isPrivate ? 'Private reply.' : answer);
+    }
+    const engine = {
+        run,
+        turnContext: () => '',
+        compressSession: async () => false,
+        refreshSystemInstruction: () => undefined,
+        executeApproved: async () => ({ text: 'Campsite task added.', failed: false }),
+        appendExchange: async () => undefined
     };
-    const options = { home, supervisor, model: 'Local', listWorkers: async () => [] };
+    const sessions = {
+        load: async () => 'shared-session',
+        save: async () => undefined,
+        updateUsage: async () => undefined,
+        touchActivity: async () => undefined,
+        needsCompression: () => false,
+        recordCompression: async () => undefined
+    };
+    const harness = new Harness(
+        new Supervisor(engine as never, sessions as never),
+        engine as never
+    );
+    const options = { home, harness, model: 'Local', listWorkers: async () => [] };
     const { Diagnostics } = await import('../../src/gateway/diagnostics.js');
     const { RealtimeSessions } = await import('../../src/realtime/session.js');
     const diagnostics = new Diagnostics(home);
     const realtime = new RealtimeSessions(home, () => () => {});
-    const engine = await simulatedVoice(home);
+    const voice = await simulatedVoice(home);
     const gateway = new GatewayServer({
         home,
         diagnostics,
@@ -243,6 +350,8 @@ test('two paired browsers share durable companion state but not private turns', 
         hostName: 'Basecamp',
         port: 0,
         run: companionTurn(options),
+        turnLog: harness.log,
+        onApproval: (id, decision) => harness.decide(id, decision, 'app'),
         stream: realtime,
         handle: companionRoutes(options, { realtime, diagnostics })
     });
@@ -263,7 +372,7 @@ test('two paired browsers share durable companion state but not private turns', 
             page.on('pageerror', (error) => errors.push(error.message));
         }
         await pair(phone, origin, home, 'Trail phone');
-        await exerciseDuplex(phone, engine);
+        await exerciseDuplex(phone, voice);
         expect(calls).toHaveLength(0);
         await exerciseTurns(phone, origin, calls);
         await composer(phone).evaluate((field) => {
@@ -289,6 +398,7 @@ test('two paired browsers share durable companion state but not private turns', 
         await expect(phone.locator('strong').filter({ hasText: 'Packed:' })).toBeVisible();
         await capture(phone, 'phone-attachment');
         await pair(desktop, origin, home, 'Basecamp computer');
+        await followEverywhere([phone, desktop], harness, openTrail);
         await reviewOnDesktop(desktop);
         await manageMemory(desktop);
 
@@ -297,7 +407,7 @@ test('two paired browsers share durable companion state but not private turns', 
         await button(desktop, 'Revoke device').click();
         await expect(desktop.getByText('Basecamp computer')).toBeVisible();
         expect(listGatewayDevices(home)).toMatchObject([{ name: 'Basecamp computer' }]);
-        await Promise.all([phone.waitForResponse((res) => res.status() === 401), phone.reload()]);
+        // The phone is waiting for updates, so it locks at once, without a reload.
         await expect(phone.getByLabel('Pairing code')).toBeVisible();
         expect(await phone.evaluate(() => sessionStorage.getItem('tars.session') === null)).toBe(
             true
@@ -305,10 +415,12 @@ test('two paired browsers share durable companion state but not private turns', 
         expect(errors).toEqual([]);
     } finally {
         finishFile();
+        openTrail();
         await browser?.close();
         realtime.stop();
         await gateway.stop();
-        await engine.close();
+        await voice.close();
+        harness.stop();
         diagnostics.close();
         closeMemoryLedgers();
     }

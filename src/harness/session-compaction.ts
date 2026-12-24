@@ -1,3 +1,4 @@
+import { isTurnContext } from './turn-context.js';
 import { randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -104,7 +105,8 @@ function transcriptRow(message: Message, limit: number): string {
             Array.isArray(message.content)
                 ? message.content
                       .map((part) => {
-                          if (part.type === 'text') return excerpt(part.text, limit);
+                          if (part.type === 'text')
+                              return isTurnContext(part.text) ? '' : excerpt(part.text, limit);
                           if (part.type === 'image') return OMITTED_IMAGE;
                           if (part.type === 'toolCall') {
                               return `Tool call (${part.name}, ${part.id}): ${excerpt(JSON.stringify(part.arguments), limit)}`;

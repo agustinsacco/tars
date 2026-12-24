@@ -119,61 +119,6 @@ export class TaskFileStore {
         });
     }
 
-    /** Coalesce near-simultaneous speech retries under the same lock as calendar edits. */
-    public async addSpokenReminder(task: Task, signal: AbortSignal): Promise<Task> {
-        return this.mutate(async (tasks) => {
-            signal.throwIfAborted();
-            const existing = tasks.find(
-                (t) =>
-                    t.id === task.id ||
-                    (t.enabled &&
-                        t.kind === 'reminder' &&
-                        t.mode === 'notify' &&
-                        t.title === task.title &&
-                        Math.abs(Date.parse(t.nextRun) - Date.parse(task.nextRun)) < 30000 &&
-                        Math.abs(Date.parse(t.createdAt) - Date.parse(task.createdAt)) < 30000)
-            );
-            if (existing) return existing;
-            await this.saveTasks(TasksSchema.parse([...tasks, task]));
-            return task;
-        });
-    }
-
-    /** Resolve speech against the same snapshot we update. Never resume legacy jobs or scripts. */
-    public async setNamedReminderEnabled(
-        title: string,
-        enabled: boolean,
-        signal: AbortSignal,
-        next: (task: Readonly<Task>) => string | undefined
-    ): Promise<'changed' | 'unchanged' | 'missing' | 'ambiguous' | 'expired'> {
-        return this.mutate(async (tasks) => {
-            signal.throwIfAborted();
-            const matches = tasks.filter(
-                (t) =>
-                    t.source === 'user' &&
-                    t.kind === 'reminder' &&
-                    t.mode === 'notify' &&
-                    !t.monitorScript &&
-                    t.title.trim().toLowerCase() === title.trim().toLowerCase()
-            );
-            if (!matches.length) return 'missing' as const;
-            if (matches.length !== 1) return 'ambiguous' as const;
-            const task = matches[0];
-            if (task.enabled === enabled) return 'unchanged' as const;
-            if (enabled) {
-                const when = next(task);
-                if (!when) return 'expired' as const;
-                task.nextRun = when;
-            }
-            task.enabled = enabled;
-            task.updatedAt = new Date(
-                Math.max(Date.now(), Date.parse(task.updatedAt) + 1)
-            ).toISOString();
-            await this.saveTasks(TasksSchema.parse(tasks));
-            return 'changed' as const;
-        });
-    }
-
     public async deleteTask(id: string): Promise<boolean> {
         return this.mutate(async (tasks) => {
             const remaining = tasks.filter((task) => task.id !== id);

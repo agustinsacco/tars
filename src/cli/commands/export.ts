@@ -33,7 +33,7 @@ const credentialFileNames = new Set([
     'models.json',
     'secrets.json'
 ]);
-const credentialNamePattern = /(^|[._-])(credential|password|secret|token)([._-]|$)/i;
+const credentialNamePattern = /(^|[._-])(credential|creds|password|secret|token)([._-]|$)/i;
 const credentialExtensionPattern = /\.(key|p12|pfx|pem)$/i;
 
 export interface ExportOptions {

@@ -1,12 +1,14 @@
 import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation } from '@tanstack/react-query';
 import logo from './mark.webp';
-import { useConnection, type Message } from './api';
+import { resource, useConnection, type Message } from './api';
+import { SettledApprovals } from './Approvals';
 import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
 import { CopyButton, Markdown } from './Markdown';
 import { ReplyDetails, type WithProvenance } from './ReplyDetails';
 import { ToolActivity } from './ToolActivity';
+import { isOpen, type Approval, type LiveTurn } from './turnFeed';
 import { IconButton, Loading, Problem } from './ui';
 
 interface TimelineProps {
@@ -23,19 +25,42 @@ interface Page {
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
+/** Shown only for turns that were not typed in the app. */
+const SURFACES: Record<string, string> = {
+    discord: 'Discord',
+    voice: 'Voice',
+    relay: 'Relay',
+    terminal: 'Terminal',
+    schedule: 'Schedule',
+    pulse: 'Pulse'
+};
+const ENDINGS = {
+    failed: 'TARS could not complete this turn.',
+    cancelled: 'Stopped before a reply.'
+};
+
 const Entry = memo(function Entry({
     message,
     name,
     quote,
-    privateMode
-}: Pick<TimelineProps, 'name' | 'quote' | 'privateMode'> & { message: Message & WithProvenance }) {
+    privateMode,
+    approvals
+}: Pick<TimelineProps, 'name' | 'quote' | 'privateMode'> & {
+    message: Message & WithProvenance;
+    approvals?: Approval[];
+}) {
     const mine = message.role === 'user';
+    const relayed = mine && message.origin === 'relay';
+    const surface = message.origin && SURFACES[message.origin];
     const at = new Date(message.at);
     return (
-        <article className={`chatEntry ${mine ? 'chatMine' : ''}`}>
+        <article className={`chatEntry ${mine ? 'chatMine' : ''} ${relayed ? 'chatRelayed' : ''}`}>
             <header className="flex">
                 {!mine && <img alt="" src={logo} />}
-                <b className="truncate">{mine ? 'You' : name}</b>
+                <b className="truncate">
+                    {relayed ? message.from || 'Another agent' : mine ? 'You' : name}
+                </b>
+                {surface && <span className="chatSurface">{surface}</span>}
                 <time dateTime={message.at} title={at.toLocaleString()}>
                     {clock.format(at)}
                 </time>
@@ -60,6 +85,7 @@ const Entry = memo(function Entry({
             {message.role === 'assistant' && !privateMode && !message.files?.length && (
                 <ReplyDetails provenance={message.provenance} />
             )}
+            {!mine && <SettledApprovals approvals={approvals} />}
             {!!message.files?.length && (
                 <div className="chatFiles flex wrap">
                     {message.files.map((file, index) => (
@@ -73,6 +99,68 @@ const Entry = memo(function Entry({
         </article>
     );
 });
+
+/** What the assistant is doing for one turn, whichever surface sent it. */
+function Working({ turn, name, mine }: { turn: LiveTurn; name: string; mine: boolean }) {
+    const { api, online } = useConnection();
+    const cancel = useMutation({
+        mutationFn: () => api.request(`${resource('turns', turn.id)}/cancel`, 'POST', {})
+    });
+    const { state, activity, thinking, partial, steps } = turn;
+    const surface = SURFACES[turn.origin];
+    const doing = state === 'queued' ? 'Waiting its turn…' : activity || 'Working…';
+    // The tool list already names the call that is running.
+    const using = steps.some((step) => step.state === 'running');
+    // The composer already shows progress for a message sent from here.
+    if (mine && !thinking && !partial && !steps.length) return null;
+    return (
+        <article className="chatEntry chatLive" aria-busy="true">
+            <header className="flex">
+                <img alt="" src={logo} />
+                <b className="truncate">{name}</b>
+                <span className="dot" />
+                {!mine && surface && <span className="chatSurface">{surface}</span>}
+                <span className="grow" />
+                {!mine && (
+                    <button
+                        type="button"
+                        className="chip chatStop"
+                        disabled={!online || cancel.isPending || cancel.isSuccess}
+                        onClick={() => cancel.mutate()}
+                    >
+                        {cancel.isPending || cancel.isSuccess ? 'Stopping…' : 'Stop'}
+                    </button>
+                )}
+            </header>
+            <ToolActivity tools={steps} />
+            {partial ? (
+                <Markdown text={partial} />
+            ) : (
+                (!mine || thinking) &&
+                !using && (
+                    <div className="chatActivity" role={mine ? undefined : 'status'}>
+                        {doing}
+                    </div>
+                )
+            )}
+            <Problem error={cancel.error} />
+        </article>
+    );
+}
+
+/** The app's own turn, from its status, when the live view doesn't have it. */
+function ownTurn(chat: Conversation): LiveTurn | undefined {
+    const turn = chat.status.data;
+    if (!chat.id || turn?.id !== chat.id || turn.state !== 'running') return;
+    if (chat.live.turns.some(({ id }) => id === turn.id)) return;
+    return {
+        ...turn,
+        seq: 0,
+        origin: 'app',
+        at: '',
+        steps: (turn.tools ?? []).map((tool, index) => ({ ...tool, id: String(index) }))
+    };
+}
 
 function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query: string }) {
     const { api, online } = useConnection();
@@ -107,9 +195,17 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
     const canPage =
         !privateMode &&
         (pages.data ? pages.hasNextPage : !query && first && chat.history.data?.more !== false);
-    const running = !query && chat.id && chat.status.data?.id === chat.id ? chat.status.data : null;
-    const live = running?.state === 'running' ? running.partial : undefined;
-    const tools = running?.state === 'running' ? running.tools : undefined;
+    const own = ownTurn(chat);
+    const turns = privateMode ? [] : chat.live.turns;
+    // History can report the end of a turn just before the live view does.
+    const ended = ({ id }: LiveTurn) =>
+        messages.has(`${id}.assistant`) || !!messages.get(`${id}.user`)?.outcome;
+    const working = query
+        ? []
+        : [...turns, ...(own ? [own] : [])].filter((turn) => isOpen(turn) && !ended(turn));
+    const approvals = new Map(
+        turns.flatMap(({ id, approvals: list }) => (list ? [[`${id}.assistant`, list]] : []))
+    );
     const list = useRef<HTMLDivElement>(null);
     const content = useRef<HTMLDivElement>(null);
     const pinned = useRef(true);
@@ -154,7 +250,7 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
     }, [chat.id]);
     useLayoutEffect(() => {
         if (pinned.current && !anchor.current) latest();
-    }, [messages.size, live, tools?.length]);
+    }, [messages.size, chat.live.turns, chat.status.data]);
 
     let day = '';
     const today = calendar.format(new Date());
@@ -200,6 +296,7 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                     )}
                     {!query &&
                         !messages.size &&
+                        !working.length &&
                         !chat.id &&
                         (privateMode || chat.history.isSuccess) && (
                             <div className="chatEmpty">
@@ -230,21 +327,20 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                                     name={name}
                                     quote={quote}
                                     privateMode={privateMode}
+                                    approvals={approvals.get(message.id)}
                                 />
+                                {message.outcome && (
+                                    <article className="chatEntry chatEnded">
+                                        <ToolActivity tools={message.tools} />
+                                        <p className="sub">{ENDINGS[message.outcome]}</p>
+                                    </article>
+                                )}
                             </Fragment>
                         );
                     })}
-                    {(live || !!tools?.length) && (
-                        <article className="chatEntry chatLive" aria-busy="true">
-                            <header className="flex">
-                                <img alt="" src={logo} />
-                                <b>{name}</b>
-                                <span className="dot" />
-                            </header>
-                            <ToolActivity tools={tools} />
-                            {live && <Markdown text={live} />}
-                        </article>
-                    )}
+                    {working.map((turn) => (
+                        <Working key={turn.id} turn={turn} name={name} mine={turn.id === chat.id} />
+                    ))}
                 </div>
             </div>
             {away && (

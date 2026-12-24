@@ -48,19 +48,29 @@ export interface Attachment {
     mime: string;
     data: string;
 }
-/** Host-sanitized tool card: fixed name, label and outcome summary only. */
+/** One tool call. The host redacts and shortens the text, and leaves out personal results. */
 export interface ToolCard {
-    name: 'memory' | 'calendar' | 'mail' | 'workers' | 'skills';
+    name: string;
     label: string;
     state: 'running' | 'done' | 'failed' | 'cancelled';
     /** Final duration, or the time so far when the turn was read while running. */
     elapsedMs: number;
     summary?: string;
+    /** What it was called with, such as a command or a file. */
+    detail?: string;
+    /** The first line of the result. */
+    preview?: string;
 }
 export interface Message {
     files?: Pick<Attachment, 'name' | 'mime'>[];
-    /** Tool cards of the turn, on shared assistant messages only. */
+    /** Tool cards of the turn, on its last shared message only. */
     tools?: ToolCard[];
+    /** Surface that sent the turn, when it was not typed in the app. */
+    origin?: string;
+    /** Name of another agent that sent it. */
+    from?: string;
+    /** On the user message of a turn that ended without a reply. */
+    outcome?: 'failed' | 'cancelled';
     id: string;
     role: 'user' | 'assistant';
     text: string;
@@ -236,7 +246,8 @@ export class Client {
             if (path === 'realtime/intelligence' && timeout.aborted)
                 throw new ApiError('Live intelligence timed out.', 504);
             if (speechRead && timeout.aborted) throw new ApiError('Speech timed out.', 504);
-            if (path !== 'diagnostics') this.offline();
+            // Held turn updates are dropped whenever a phone sleeps or changes networks.
+            if (path !== 'diagnostics' && path !== 'events') this.offline();
             throw new ApiError('Could not reach the host. Check your private connection.', 0);
         }
         if (!response.ok) {

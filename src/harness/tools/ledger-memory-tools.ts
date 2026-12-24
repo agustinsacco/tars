@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { type AgentTool } from '@earendil-works/pi-agent-core';
 import { Type, type Static } from 'typebox';
 
@@ -9,16 +11,16 @@ import {
     type MemorySummary,
     type ProposeInput,
     type ProposeResult
-} from '../memory/ledger.js';
-import { ownerMemoryReader, type MemoryBridge } from '../memory/ledger-bridge.js';
+} from '../../memory/ledger.js';
+import { ownerMemoryReader, type MemoryBridge } from '../../memory/ledger-bridge.js';
 import { MemoryParamsSchema, MemoryTool, type MemoryParams } from './memory-tool.js';
 
 /**
  * Memory tools for the active writer chosen by `MemoryBridge`.
  *
- * In ledger mode every model-initiated write is a reviewable proposal (`ledger.propose`), never a
- * confirmed memory: the model cannot remember, correct or forget on the owner's behalf. Direct
- * owner edits go through the authenticated `/v2/memory` API or deterministic owner commands.
+ * In ledger mode a write saves directly only when the owner's own message asks for it, for example
+ * "remember that…" or "forget…". The host reads that from the message, never from the model. Every
+ * other write is a reviewable proposal (`ledger.propose`).
  * The bundled `tars-memory` MCP tools keep their names and schemas but are served by the ledger,
  * so there is one durable store. An explicitly disabled extension stays absent.
  */
@@ -88,14 +90,40 @@ function fenceLegacyMcpTool(tool: AgentTool, fence: () => string | null): AgentT
 
 // ── Ledger-backed tools ──────────────────────────────
 
+/** What the owner's own message asks memory to do. */
+export interface MemoryRequest {
+    readonly save: boolean;
+    readonly forget: boolean;
+}
+const ASKS_TO_SAVE =
+    /\b(?:remember|memori[sz]e|don['’]?t (?:let me )?forget|do not forget|never forget|save (?:this|that|it|my)|keep in mind|note (?:that|this|down)|make a note|recuerda|record[aá]|recu[eé]rdalo|acu[eé]rdate|acordate|guarda|guard[aá]|anota|anot[aá]|no (?:te |lo )?olvides|ten[eé]? en cuenta)(?!\p{L})/iu;
+const ASKS_TO_FORGET =
+    /(?:^|[.,;!?]\s*|\b(?:please|por favor|tars|and|y)[, ]+)(?:forget|stop remembering|don['’]?t remember|olvida|olvid[aá]te|olvidate|deja de recordar)(?!\p{L})|\b(?:delete|remove|erase|borra|borr[aá]|elimina|elimin[aá])(?!\p{L}).{0,60}\b(?:memory|memories|memoria|recuerdos?)\b/iu;
+const RECALL_QUESTION =
+    /^\W*(?:what|who|when|where|how|do|did|does|can you|could you|qu[eé]|c[oó]mo|te acuerdas|recuerdas)\b.*\?\s*$/iu;
+
+export function memoryRequest(message: string): MemoryRequest {
+    const text = message.trim();
+    // “Do you remember my shoe size?” is a question, not an instruction to save.
+    if (RECALL_QUESTION.test(text)) return { save: false, forget: false };
+    return { save: ASKS_TO_SAVE.test(text), forget: ASKS_TO_FORGET.test(text) };
+}
+
+const current = new AsyncLocalStorage<MemoryRequest | undefined>();
+/** Runs a turn with what the owner asked for. Without a request, writes stay suggestions. */
+export function withMemoryRequest<T>(request: MemoryRequest | undefined, work: () => T): T {
+    return current.run(request, work);
+}
+
 /** Proposals are attributed to the owner's session; evidence marks the assistant as the origin. */
 const ASSISTANT_ACTOR: MemoryActor = { principal: 'owner', label: 'assistant' };
+const OWNER_ACTOR: MemoryActor = { principal: 'owner', label: 'conversation' };
 const OWNER_ONLY_FORGET =
-    'Only the owner can forget memories (Memory screen or a direct request). Nothing was changed.';
+    'Nothing was changed. The owner must ask to forget it in their own message, or use the Memory screen.';
 const LIST_LIMIT = 50;
 const LIST_CHARS = 6_000;
 
-type ProposalStatus = ProposeResult['status'];
+type ProposalStatus = ProposeResult['status'] | 'saved' | 'forgotten';
 type ProposalPlan = Omit<ProposeInput, 'reason' | 'extractor' | 'evidence'>;
 
 function assistantEvidence(toolName: string, toolCallId: string): EvidenceInput {
@@ -113,6 +141,22 @@ function propose(
     toolCallId: string,
     reason: string
 ): ProposalStatus {
+    if (current.getStore()?.save) {
+        const evidence: EvidenceInput[] = [
+            { ...assistantEvidence(toolName, toolCallId), origin: 'conversation' }
+        ];
+        const { memoryId, baseRevision, ...memory } = plan;
+        if (memoryId === undefined || baseRevision === undefined)
+            return ledger.remember(OWNER_ACTOR, { ...memory, evidence }).created
+                ? 'saved'
+                : 'redundant';
+        ledger.correct(OWNER_ACTOR, memoryId, {
+            value: plan.value,
+            expectedRevision: baseRevision,
+            evidence
+        });
+        return 'saved';
+    }
     return ledger.propose(ASSISTANT_ACTOR, {
         ...plan,
         reason,
@@ -121,7 +165,15 @@ function propose(
     } as ProposeInput).status;
 }
 
+function forget(ledger: MemoryLedger, memory: MemorySummary): ProposalStatus {
+    if (!current.getStore()?.forget) throw new Error(OWNER_ONLY_FORGET);
+    ledger.forget(OWNER_ACTOR, memory.id, memory.revision);
+    return 'forgotten';
+}
+
 const STATUS_TEXT: Record<ProposalStatus, string> = {
+    saved: 'saved, because the owner asked for it',
+    forgotten: 'forgotten',
     pending: 'suggested for the owner to review (not saved until they accept)',
     duplicate: 'already waiting for the owner to review',
     redundant: 'already remembered',
@@ -161,8 +213,13 @@ function planMemoryOperation(
     ledger: MemoryLedger,
     target: MemoryParams['target'],
     operation: MemoryParams['operations'][number]
-): ProposalPlan {
-    if (operation.action === 'remove') throw new Error(OWNER_ONLY_FORGET);
+): ProposalPlan | { forget: MemorySummary } {
+    if (operation.action === 'remove') {
+        const needle = operation.oldText?.trim();
+        if (!needle) throw new Error('remove requires "oldText".');
+        if (!current.getStore()?.forget) throw new Error(OWNER_ONLY_FORGET);
+        return { forget: findUniqueByText(ledger, needle) };
+    }
     const value = operation.text?.trim();
     if (!value) throw new Error(`${operation.action} requires "text".`);
     if (operation.action === 'add')
@@ -189,9 +246,10 @@ export class LedgerMemoryTool implements AgentTool<typeof MemoryParamsSchema> {
     public readonly name = 'memory';
     public readonly label = 'Memory';
     public readonly description =
-        'Suggest durable memory: who the owner is and the standing state of your operations. ' +
-        'Every add or replace becomes a suggestion the owner reviews; nothing is saved until they ' +
-        'accept it, and only the owner can forget. Reusable procedures belong in skills; one-off ' +
+        'Durable memory: who the owner is and the standing state of your operations. When the ' +
+        'owner’s message asks you to remember or forget something, it is done at once. Any other ' +
+        'add or replace becomes a suggestion the owner reviews. The result says which one ' +
+        'happened. Reusable procedures belong in skills; one-off ' +
         'task narratives belong nowhere. Keep entries short; one lesson is ONE entry.';
     public readonly parameters = MemoryParamsSchema;
 
@@ -204,13 +262,15 @@ export class LedgerMemoryTool implements AgentTool<typeof MemoryParamsSchema> {
                 planMemoryOperation(this.ledger, params.target, operation)
             );
             const statuses = plans.map((plan) =>
-                propose(
-                    this.ledger,
-                    plan,
-                    'memory',
-                    toolCallId,
-                    `Assistant suggested a ${params.target === 'user' ? 'owner' : 'operations'} memory`
-                )
+                'forget' in plan
+                    ? forget(this.ledger, plan.forget)
+                    : propose(
+                          this.ledger,
+                          plan,
+                          'memory',
+                          toolCallId,
+                          `Assistant suggested a ${params.target === 'user' ? 'owner' : 'operations'} memory`
+                      )
             );
             return {
                 content: [
@@ -236,20 +296,21 @@ export class LedgerMemoryTool implements AgentTool<typeof MemoryParamsSchema> {
 
 const ManageFactsParams = Type.Object({
     action: Type.Union([Type.Literal('store'), Type.Literal('delete'), Type.Literal('list')], {
-        description: 'store suggests a fact for owner review, list shows remembered facts.'
+        description:
+            'store saves a fact the owner asked you to remember, otherwise suggests it. delete needs the owner to ask. list shows remembered facts.'
     }),
     key: Type.Optional(
         Type.String({
-            description: 'snake_case identifier such as "timezone". Required for store.'
+            description: 'snake_case identifier such as "timezone". Required for store and delete.'
         })
     ),
     value: Type.Optional(Type.String({ description: 'The value of the fact. Required for store.' }))
 });
 const ManageNotesParams = Type.Object({
     action: Type.Union([Type.Literal('add'), Type.Literal('search')], {
-        description: 'add suggests a dated note for owner review; search recalls remembered items.'
+        description: 'add keeps a dated note; search recalls remembered items.'
     }),
-    queryOrContent: Type.String({ description: 'The note to suggest, or the search query.' })
+    queryOrContent: Type.String({ description: 'The note, or the search query.' })
 });
 
 function normalizeFactKey(key: string): string {
@@ -287,12 +348,24 @@ export function createLedgerManageFactsTool(
         name: 'manage_facts',
         label: 'manage_facts',
         description:
-            'Owner facts from the memory ledger. list shows remembered facts and preferences; store ' +
-            'suggests a fact for the owner to review (not saved until accepted). Only the owner can delete.',
+            'Owner facts from the memory ledger. list shows remembered facts and preferences. store ' +
+            'saves a fact the owner asked you to remember in this message; otherwise it becomes a ' +
+            'suggestion to review. delete works only when the owner asked to forget it.',
         parameters: ManageFactsParams,
         execute: async (toolCallId, params: Static<typeof ManageFactsParams>) => {
             try {
-                if (params.action === 'delete') throw new Error(OWNER_ONLY_FORGET);
+                if (params.action === 'delete') {
+                    const name = params.key?.trim();
+                    if (!name) throw new Error('delete requires "key".');
+                    const memory =
+                        findOwnerFact(ledger, name, normalizeFactKey(name) || name) ??
+                        findUniqueByText(ledger, name);
+                    const status = forget(ledger, memory);
+                    return {
+                        content: [text(`Fact "${name}": ${STATUS_TEXT[status]}.`)],
+                        details: { status }
+                    };
+                }
                 if (params.action === 'list') {
                     const facts = personalMemories(ledger).filter(
                         (memory) => memory.kind !== 'episode'
@@ -356,8 +429,8 @@ export function createLedgerManageNotesTool(
         name: 'manage_notes',
         label: 'manage_notes',
         description:
-            'Search remembered facts and notes in the memory ledger, or suggest a dated note for ' +
-            'the owner to review (not saved until accepted).',
+            'Search remembered facts and notes in the memory ledger, or add a dated note. A note the ' +
+            'owner asked for in this message is saved; otherwise it is a suggestion to review.',
         parameters: ManageNotesParams,
         execute: async (toolCallId, params: Static<typeof ManageNotesParams>) => {
             try {

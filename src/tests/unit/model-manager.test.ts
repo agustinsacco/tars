@@ -8,7 +8,7 @@ import {
     ModelManager,
     parseModelReference,
     type ModelManagerConfig
-} from '../../supervisor/model-manager.js';
+} from '../../harness/model-manager.js';
 
 const anthropicModel = getBuiltinModels('anthropic')[0];
 const codexModel = getBuiltinModels('openai-codex')[0];
