@@ -74,7 +74,7 @@ For a terminal-only session, stop the daemon and run
 - **Phone and web.** Shared conversation, calendar, inbox, memory and settings. Tap to speak with
   the [local voice service](services/voice/README.md). Typing works without it.
 - **Discord.** Owner-locked direct and guild messages, streaming replies, constrained attachments,
-  and `/stats`, `/quota`, and `/reset` message commands.
+  and `/stop`, `/stats`, `/quota`, and `/reset` message commands.
 - **Terminal.** A stateful chat TUI with token streaming that shares the same workspace and memory.
 - **Voice relay.** A loopback JSON-lines channel so a realtime voice gateway can send turns to the
   same assistant. This legacy channel is independent of the companion's audio service.
@@ -114,7 +114,8 @@ For a terminal-only session, stop the daemon and run
 
 ### Operations
 
-- `tars doctor` runs read-only health and security diagnostics. `tars repair plan` lists registered
+- `tars doctor` runs read-only health and security diagnostics. `tars doctor --capabilities` lists
+  what each surface can do and reports a missing tool. `tars repair plan` lists registered
   safe repairs.
 - `tars update` stages and preflights a release before installing it, then rolls back on failure.
 - `tars export` and `tars import` produce secret-free, transactional backups.
@@ -122,20 +123,23 @@ For a terminal-only session, stop the daemon and run
 
 ## How it works
 
-One PM2-managed supervisor serializes everything through a single active agent, so scheduled work,
-background wakes, and your messages never trample each other.
+Every surface goes through one harness, so Tars has the same tools, memory and personality on your
+phone, on Discord and in the terminal. A turn that starts on one shows up live on the others. Your
+messages run one at a time, and scheduled work runs in its own lane and lets you go first.
 
 ```text
-Phone / browser / Discord / terminal / voice relay
+Phone / browser / Discord / terminal / relay
               │
               ▼
-Channel manager ──► Supervisor ──► Tars engine (pi SDK) ──► model provider
-                        │                  │
-                        │                  └── MCP extensions, skills, memory
-                        ├── active session
-                        ├── cron service (explicit tasks)
-                        ├── pulse service (HEARTBEAT.md wakes)
-                        └── maintenance heartbeat
+           Harness ──► Tars engine (pi SDK) ──► model provider
+              │                  │
+              │                  └── MCP extensions, skills, memory
+              ├── permissions and approvals
+              ├── turn log (live sync between surfaces)
+              ├── active session
+              ├── cron service (explicit tasks)
+              ├── pulse service (HEARTBEAT.md wakes)
+              └── maintenance heartbeat
 ```
 
 Everything it owns lives in one place:

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
     ApiError,
@@ -10,7 +10,9 @@ import {
     type Message,
     type Turn
 } from './api';
+import { useLiveTurns } from './live';
 import type { WithProvenance } from './ReplyDetails';
+import { withLiveTurns } from './turnFeed';
 import { readWorkspace, type Workspace } from './workspace';
 import { Voice, type AudioPrefs, type Stage } from './voice';
 
@@ -61,11 +63,17 @@ export function useConversation(
             )
     );
     voice.prefs = prefs;
-    const history = useSnapshot('history', 15000, !privateMode);
-    const saved = history.data?.messages || [];
-    const messages = privateMode
-        ? ephemeral
-        : [...saved, ...recent.filter((m) => !saved.some((s) => s.id === m.id))];
+    const live = useLiveTurns(!privateMode);
+    // Live updates refresh history when a turn ends. Polling covers a host or network without them.
+    const history = useSnapshot('history', live.connected ? 60000 : 15000, !privateMode);
+    const saved = history.data?.messages;
+    const messages = useMemo(
+        () =>
+            privateMode
+                ? ephemeral
+                : withLiveTurns(saved ?? [], history.isPending ? [] : live.turns, recent),
+        [privateMode, ephemeral, saved, history.isPending, live.turns, recent]
+    );
     const status = useQuery({
         queryKey: ['turns', id],
         enabled: !!id && online && !sending,
@@ -271,6 +279,7 @@ export function useConversation(
         setAttachments,
         error,
         messages,
+        live,
         stage,
         voice,
         history,

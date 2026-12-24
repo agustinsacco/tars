@@ -5,8 +5,11 @@ import { SUPERVISOR_BUSY_MESSAGE } from '../harness/execution-busy-error.js';
 import type { RelayMessage, RelayTurnMetadata } from './protocol.js';
 import type { RelayStore } from './relay-store.js';
 
-export interface RelaySupervisor extends EventEmitter {
+export interface RelaySupervisor {
+    /** True while an owner turn runs. */
     isBusy(): boolean;
+    on(event: 'idle', listener: () => void): unknown;
+    off(event: 'idle', listener: () => void): unknown;
 }
 export interface RelayNotifier {
     notifyTo(channelId: string, content: string): Promise<void>;
@@ -217,7 +220,7 @@ export class RelayDispatcher {
         const channelMessage: ChannelMessage = {
             content: `${relayHeader(message)}\n\n${escapeRelayText(text)}`,
             senderId: `lane:${origin.host}/${origin.laneRef}`,
-            senderName: `Agent on ${origin.host} for owner`,
+            senderName: `Agent on ${origin.host}`,
             channelId: RELAY_CHANNEL_ID,
             metadata: { relay },
             reply: async (content) => {

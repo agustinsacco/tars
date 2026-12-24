@@ -3,6 +3,8 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
+import { resolveMemoryMode } from '../memory/ledger-bridge.js';
+import { MemoryKind, openMemoryLedger } from '../memory/ledger.js';
 import { TaskFileStore } from '../supervisor/task-file-store.js';
 import type { Task } from '../types/index.js';
 import {
@@ -62,10 +64,7 @@ function calendarTask(task: Task) {
         zone,
         lastRun,
         failedCount,
-        enabled: enabled && !task.monitorScript,
-        ...(task.monitorScript
-            ? { blockedReason: 'Legacy monitor script is paused; replace or delete this task.' }
-            : {})
+        enabled
     };
 }
 
@@ -82,7 +81,7 @@ export function setAttentionQuietHours(home: string, settings: AttentionQuietHou
     withAttentionStore(home, (store) => store.setState('quietHours', parsed));
 }
 
-/** Records a host-produced item. An inbox approval is a review receipt, never an effect dispatch. */
+/** Records a host-produced item. Approving it is a receipt, except that Dream items are saved. */
 export function putAttentionItem(home: string, item: AttentionItem): void {
     const parsed = AttentionItemInput.parse(item);
     withAttentionStore(home, (store) => store.transaction(() => store.addNotice(parsed)));
@@ -94,12 +93,39 @@ function decodeId(segment: string): string {
     return id;
 }
 
+const DreamTitle = /^Dream (fact|decision|lesson|skill|commitment): (.+)$/su;
+
+/** Dream asks before it saves. The owner's approval is what makes it a memory. */
+function saveDreamMemory(home: string, id: string, now: Date): void {
+    const item = withAttentionStore(home, (store) => store.listInbox(now)).find(
+        (candidate) => candidate.id === id
+    );
+    const title = item?.actions.includes('approve') && DreamTitle.exec(item.title);
+    // Not open any more: the store gives the owner the reason.
+    if (!item || !title || resolveMemoryMode(home).kind !== 'ledger') return;
+    const [, kind, name] = title;
+    const [detail] = item.detail.split('\n\nEvidence: ');
+    openMemoryLedger(home).remember(
+        { principal: 'owner', label: 'inbox' },
+        {
+            // The ledger has no kind for a skill or a commitment.
+            kind:
+                kind === 'skill'
+                    ? 'lesson'
+                    : kind === 'commitment'
+                      ? 'fact'
+                      : MemoryKind.parse(kind),
+            value: `${name}: ${detail}`,
+            evidence: [{ origin: 'conversation', locator: id, observedAt: item.at }]
+        }
+    );
+}
+
 export async function handleAttention(
     home: string,
     method: string,
     pathname: string,
-    body: unknown,
-    speech?: { turnId: string; signal: AbortSignal }
+    body: unknown
 ): Promise<unknown> {
     const now = new Date();
     const tasks = new TaskFileStore(path.join(home, 'data', 'tasks.json'));
@@ -113,9 +139,10 @@ export async function handleAttention(
     const inboxItem = /^\/v2\/inbox\/([^/]+)$/.exec(pathname);
     if (inboxItem && method === 'POST') {
         const { action } = InboxActionInput.parse(body);
-        return withAttentionStore(home, (store) =>
-            store.actOnInbox(decodeId(inboxItem[1]), action, now)
-        );
+        const id = decodeId(inboxItem[1]);
+        // Save first: an approval that could not be kept must stay open.
+        if (action === 'approve' && id.startsWith('dream:')) saveDreamMemory(home, id, now);
+        return withAttentionStore(home, (store) => store.actOnInbox(id, action, now));
     }
 
     if (pathname === '/v2/calendar') {
@@ -136,7 +163,7 @@ export async function handleAttention(
                 throw new Error('Choose a future reminder time');
             const task: Task = {
                 ...input,
-                id: speech ? 'turn-' + speech.turnId : randomUUID(),
+                id: randomUUID(),
                 kind: input.kind ?? 'reminder',
                 zone,
                 source: 'user',
@@ -146,7 +173,6 @@ export async function handleAttention(
                 createdAt: now.toISOString(),
                 updatedAt: now.toISOString()
             };
-            if (speech) return calendarTask(await tasks.addSpokenReminder(task, speech.signal));
             await tasks.addTask(task);
             return calendarTask(task);
         }
@@ -157,19 +183,6 @@ export async function handleAttention(
         if (method === 'PATCH') {
             const updates = CalendarPatch.parse(body);
             const task = await tasks.updateTask(id, (current) => {
-                if (current.monitorScript && updates.enabled === true)
-                    throw new Error('Legacy monitor scripts cannot be enabled');
-                if (
-                    current.kind === undefined &&
-                    !updates.kind &&
-                    (updates.prompt !== undefined ||
-                        updates.schedule !== undefined ||
-                        updates.enabled === true)
-                ) {
-                    throw new Error(
-                        'Choose a reminder or tool-free agent when changing execution of a legacy task'
-                    );
-                }
                 if (
                     !Object.keys(updates).some(
                         (key) => Reflect.get(updates, key) !== Reflect.get(current, key)

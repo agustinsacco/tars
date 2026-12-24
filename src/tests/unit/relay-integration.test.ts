@@ -29,9 +29,8 @@ import {
 } from '../../relay/relay-channel.js';
 import { wireMessageRouting } from '../../supervisor/bootstrap.js';
 import type { SessionManager } from '../../harness/session-manager.js';
-import type { Supervisor } from '../../harness/supervisor.js';
+import type { Harness, TurnHooks, TurnRequest } from '../../harness/harness.js';
 import type { TarsEngine } from '../../harness/tars-engine.js';
-import type { TarsOutputHandler } from '../../types/index.js';
 import { SUPERVISOR_BUSY_MESSAGE } from '../../harness/execution-busy-error.js';
 
 const SESSION_ID = '9b2f7a10-0000-4000-8000-0000000000aa';
@@ -54,30 +53,24 @@ function tempHome(config?: unknown): { home: string; configFilePath: string } {
     return { home, configFilePath };
 }
 
-/** Stub supervisor: no engine, no model; run() emits scripted text events like Supervisor.run. */
-class ScriptedSupervisor extends EventEmitter {
-    readonly prompts: string[] = [];
-    readonly statusHandlers: unknown[] = [];
+/** Stands in for the supervisor and the harness: no engine, no model, one scripted reply. */
+class ScriptedHarness extends EventEmitter {
+    readonly turns: TurnRequest[] = [];
+    readonly log = { has: () => false };
     private busy = false;
     isBusy(): boolean {
         return this.busy;
     }
-    async run(
-        content: string,
-        onEvent: TarsOutputHandler,
-        _sessionId?: string,
-        _attachments?: unknown,
-        onStatus?: unknown
-    ): Promise<void> {
+    async submit(turn: TurnRequest, { onEvent }: TurnHooks = {}): Promise<string> {
         if (this.busy) throw new Error(SUPERVISOR_BUSY_MESSAGE);
         this.busy = true;
-        this.prompts.push(content);
-        this.statusHandlers.push(onStatus);
+        this.turns.push(turn);
         try {
             await new Promise((resolve) => setImmediate(resolve));
-            await onEvent({ type: 'text', content: 'Scripted ' });
-            await onEvent({ type: 'text', content: 'reply.' });
-            await onEvent({ type: 'done' });
+            await onEvent?.({ type: 'text', content: 'Scripted ' });
+            await onEvent?.({ type: 'text', content: 'reply.' });
+            await onEvent?.({ type: 'done' });
+            return 'Scripted reply.';
         } finally {
             this.busy = false;
             this.emit('idle');
@@ -101,14 +94,14 @@ function fakeDiscord(): CommunicationChannel & { notify: ReturnType<typeof vi.fn
 
 async function startStack(config?: unknown) {
     const { home, configFilePath } = tempHome(config);
-    const supervisor = new ScriptedSupervisor();
+    const supervisor = new ScriptedHarness();
     const channelManager = new ChannelManager({ skipDiscord: true });
     const discord = fakeDiscord();
     channelManager.registerChannel(discord);
     const sessionManager = { getStats: () => null };
     wireMessageRouting(
         channelManager,
-        supervisor as unknown as Supervisor,
+        supervisor as unknown as Harness,
         sessionManager as unknown as SessionManager,
         {} as TarsEngine,
         {
@@ -179,12 +172,17 @@ describe('lane relay end to end', () => {
             'completed'
         ]);
         expect(items[2].text).toBe('Scripted reply.');
-        expect(supervisor.prompts).toHaveLength(1);
-        expect(supervisor.prompts[0]).toMatch(
+        expect(supervisor.turns).toHaveLength(1);
+        expect(supervisor.turns[0].text).toMatch(
             new RegExp(`^\\[Relayed message: .* host=tony .* msg=${messageId} kind=task\\.`)
         );
-        expect(supervisor.prompts[0].endsWith('\n\n/reset and summarise my inbox')).toBe(true);
-        expect(supervisor.statusHandlers).toEqual([undefined]);
+        expect(supervisor.turns[0].text.endsWith('\n\n/reset and summarise my inbox')).toBe(true);
+        expect(supervisor.turns[0]).toMatchObject({
+            origin: 'relay',
+            authority: 'owner',
+            from: 'Agent on tony',
+            shown: '/reset and summarise my inbox'
+        });
         const mirrors = discord.notify.mock.calls.map((call) => String(call[0]));
         expect(mirrors).toHaveLength(2);
         expect(mirrors[0]).toContain('**Relay** from an agent on tony (lane 5e6f7a8b)');
@@ -242,7 +240,7 @@ describe('lane relay end to end', () => {
         const channel = new RelayChannel({
             home,
             settings: loadLaneRelaySettings(path.join(home, 'config.json')),
-            supervisor: new ScriptedSupervisor(),
+            supervisor: new ScriptedHarness(),
             notifier: { notifyTo: vi.fn() },
             ownerActivity: { lastOwnerMessageAt: undefined },
             tarsVersion: '9.9.9',
@@ -315,7 +313,7 @@ describe('RelayChannel as a channel', () => {
                 ownerQuietMs: 0,
                 exposeConversation: true
             },
-            supervisor: new ScriptedSupervisor(),
+            supervisor: new ScriptedHarness(),
             notifier: { notifyTo: vi.fn() },
             ownerActivity: { lastOwnerMessageAt: undefined },
             tarsVersion: '9.9.9'
@@ -342,7 +340,7 @@ describe('createLaneRelayChannel without Discord', () => {
             configFilePath,
             sessionFilePath: path.join(home, 'data', 'session.json'),
             sessionManager: { getStats: () => null },
-            supervisor: new ScriptedSupervisor(),
+            supervisor: new ScriptedHarness(),
             channelManager: new ChannelManager({ skipDiscord: true }),
             tarsVersion: '9.9.9',
             warn

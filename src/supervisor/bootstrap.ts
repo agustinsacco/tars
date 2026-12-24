@@ -16,6 +16,7 @@ import { BrainAuditor } from '../utils/brain-audit.js';
 import { initializeMemoryFiles } from '../utils/memory-initializer.js';
 import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { writePrivateFileAtomic } from '../utils/private-file.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
 import { MemoryBridge } from '../memory/ledger-bridge.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
@@ -25,9 +26,25 @@ import { CronService } from './cron-service.js';
 import { DashboardService } from './dashboard-service.js';
 import { HeartbeatService } from './heartbeat-service.js';
 import { PulseService } from './pulse-service.js';
+import { DiscordChannel } from '../channels/discord/discord-channel.js';
+import { DiscordTurnMirror } from '../channels/discord/turn-mirror.js';
+import { ApprovalError } from '../harness/approvals.js';
+import { Harness } from '../harness/harness.js';
+import type { Origin } from '../harness/policy.js';
+import { companionSettingsTool } from '../harness/tools/companion-settings.js';
+import { ownerReads } from '../harness/tools/owner-reads.js';
+import { savedAddressIn } from '../companion/live-facts.js';
+import {
+    conversationStyle,
+    hasProfile,
+    personality,
+    profile,
+    updateProfile
+} from '../companion/preferences.js';
+import { getAttentionQuietHours, setAttentionQuietHours } from '../attention/attention-service.js';
 import { SessionManager } from '../harness/session-manager.js';
 import { Supervisor } from '../harness/supervisor.js';
-import { TarsEngine } from '../harness/tars-engine.js';
+import { RunCancelledError, TarsEngine } from '../harness/tars-engine.js';
 import type { ToolStatus } from '../harness/tars-engine.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -109,22 +126,6 @@ function createBuildEnvironment(): NodeJS.ProcessEnv {
     return Object.fromEntries(
         Object.entries(process.env).filter(([key]) => !DLPService.isSensitiveKey(key))
     );
-}
-
-function writePrivateFileAtomic(filePath: string, content: string): void {
-    const temporaryPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-        fs.mkdirSync(path.dirname(filePath), { recursive: true });
-        fs.writeFileSync(temporaryPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-        fs.renameSync(temporaryPath, filePath);
-    } catch (error: unknown) {
-        try {
-            fs.unlinkSync(temporaryPath);
-        } catch {
-            // Best-effort cleanup; the original destination remains untouched.
-        }
-        throw error;
-    }
 }
 
 function pathEntryExists(filePath: string): boolean {
@@ -216,6 +217,10 @@ export interface BootstrapResult {
     tarsEngine: TarsEngine;
     sessionManager: SessionManager;
     supervisor: Supervisor;
+    /** What every surface uses to run a turn, follow it, cancel it or approve a change. */
+    harness: Harness;
+    /** Keeps Discord in step with the other surfaces. Absent without a Discord channel. */
+    mirror?: DiscordTurnMirror;
     channelManager: ChannelManager;
     heartbeat: HeartbeatService;
     pulse: PulseService;
@@ -786,6 +791,8 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     const tarsEngine = new TarsEngine(config);
     const sessionManager = new SessionManager(config.sessionFilePath);
     const supervisor = new Supervisor(tarsEngine, sessionManager);
+    const harness = new Harness(supervisor, tarsEngine);
+    equipEngine(tarsEngine, config);
 
     // 4. Initialize Multi-Channel Interface
     const channelManager = new ChannelManager({ skipDiscord: options.skipDiscord });
@@ -795,7 +802,12 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
             configFilePath: config.configFilePath,
             sessionFilePath: config.sessionFilePath,
             sessionManager,
-            supervisor,
+            // Scheduled work has its own lane, so it never holds up a relayed request.
+            supervisor: {
+                isBusy: () => supervisor.isOwnerBusy(),
+                on: (event, listener) => supervisor.on(event, listener),
+                off: (event, listener) => supervisor.off(event, listener)
+            },
             channelManager,
             tarsVersion: String(pkg.version),
             warn: (message) => logger.warn(message),
@@ -808,6 +820,7 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
         logger.warn(message)
     );
     tarsEngine.setWorkerClient(workers.client, workers.lifecycle);
+    const mirror = createDiscordMirror(harness, channelManager, config);
 
     // 5. Inject Interface into Engine
     tarsEngine.setChannelManager(channelManager);
@@ -827,6 +840,8 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
         tarsEngine,
         sessionManager,
         supervisor,
+        harness,
+        mirror,
         channelManager,
         heartbeat,
         pulse,
@@ -837,17 +852,73 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     };
 }
 
+/** Personality and host tools. The same for every surface, and for `tars doctor --capabilities`. */
+export function equipEngine(tarsEngine: TarsEngine, config: Config): void {
+    tarsEngine.setStyle(() =>
+        hasProfile(config.homeDir) ? conversationStyle(profile(config.homeDir)) : ''
+    );
+    tarsEngine.addHostTools([
+        ...ownerReads(config.homeDir),
+        settingsTool(config) as unknown as ReturnType<typeof ownerReads>[number]
+    ]);
+}
+
+function settingsTool(config: Config) {
+    const home = config.homeDir;
+    const read = () => ({
+        personality: personality(profile(home)),
+        quiet: getAttentionQuietHours(home).enabled
+    });
+    return companionSettingsTool({
+        read,
+        write: ({ personality: traits, quiet }) => {
+            if (traits) updateProfile(home, { personality: traits }, config.piModel);
+            if (quiet !== undefined) {
+                updateProfile(home, { quiet }, config.piModel);
+                setAttentionQuietHours(home, { ...getAttentionQuietHours(home), enabled: quiet });
+            }
+            return read();
+        }
+    });
+}
+
+function createDiscordMirror(
+    harness: Harness,
+    channelManager: ChannelManager,
+    config: Config
+): DiscordTurnMirror | undefined {
+    const discord = channelManager.getChannel('discord');
+    if (!(discord instanceof DiscordChannel)) return undefined;
+    discord.onApproval((id, decision) => {
+        try {
+            harness.decide(id, decision, 'discord');
+            return decision === 'approve' ? 'Approved. I’ll run it now.' : 'Declined.';
+        } catch (error) {
+            if (error instanceof ApprovalError) return error.message;
+            throw error;
+        }
+    });
+    const mirror = new DiscordTurnMirror(harness.log, discord.ownerThread(), {
+        activity: () => config.isStatusUpdatesEnabled(),
+        withhold: (reply) => savedAddressIn(config.homeDir, reply),
+        stateFile: path.join(config.homeDir, 'data', 'discord-mirror.json'),
+        warn: (message) => logger.warn(message)
+    });
+    mirror.start();
+    return mirror;
+}
+
 /**
  * Wire the shared message routing logic onto a channel manager.
- * Handles slash commands (/reset, /clear, /quota, /stats, /help) and
- * forwards all other messages to the supervisor for AI processing.
+ * Handles slash commands (/reset, /clear, /stop, /quota, /stats, /help) and
+ * forwards all other messages to the harness.
  *
  * The optional `tuiChannel` parameter enables real-time token streaming
  * when the active channel is a TUI (instead of Discord-style buffering).
  */
 export function wireMessageRouting(
     channelManager: ChannelManager,
-    supervisor: Supervisor,
+    harness: Harness,
     sessionManager: SessionManager,
     tarsEngine: TarsEngine,
     config: Config,
@@ -859,8 +930,9 @@ export function wireMessageRouting(
         // live status message and never carries the context footer.
         const isLaneRelay = Boolean(message.metadata?.relay);
 
-        const isolated = isLaneRelay || message.metadata?.guild === true;
-        if (!isolated && rawPrompt.startsWith('/')) {
+        // Other people can read a server channel, so a mention there gets no owner context or tools.
+        const isGuest = message.metadata?.guild === true;
+        if (!isLaneRelay && !isGuest && rawPrompt.startsWith('/')) {
             const parts = rawPrompt.split(' ');
             const command = parts[0].toLowerCase();
 
@@ -893,6 +965,14 @@ export function wireMessageRouting(
                 return;
             }
 
+            if (command === '/stop') {
+                const active = harness.log.running();
+                for (const { id } of active) harness.log.cancel(id);
+                await message.reply(active.length ? '⏹️ Stopping.' : 'Nothing is running.');
+                message.stopTyping();
+                return;
+            }
+
             if (command === '/quota' || command === '/stats') {
                 const stats = sessionManager.getStats();
                 if (!stats) {
@@ -918,6 +998,7 @@ export function wireMessageRouting(
                 const helpText = [
                     `🤖 **Tars Deterministic Commands**`,
                     `• \`/reset\` or \`/clear\` - Reset active session and start a new clean conversation.`,
+                    `• \`/stop\` - Stop the current request, wherever it started.`,
                     `• \`/quota\` or \`/stats\` - View token consumption, active context size, and session statistics.`,
                     `• \`/help\` - Show this help menu.`
                 ].join('\n');
@@ -968,8 +1049,16 @@ export function wireMessageRouting(
             responseBuffer = '';
         };
 
-        // Clear any previous status message for a fresh start
-        if (!isLaneRelay) channelManager.clearStatus();
+        const origin: Origin = isLaneRelay
+            ? 'relay'
+            : isTui
+              ? 'terminal'
+              : isVoiceRelay
+                ? 'voice'
+                : 'discord';
+        // Discord activity comes from the turn mirror, the same for turns from any surface.
+        const drawsStatus = origin === 'terminal' || origin === 'voice';
+        if (drawsStatus) channelManager.clearStatus();
         liveStatus.initialized = false;
 
         // Feature flag: status updates are per-backend
@@ -982,73 +1071,89 @@ export function wireMessageRouting(
 
         try {
             message.startTyping();
-            await supervisor.run(
-                message.content,
-                async (event) => {
-                    if (event.type === 'text' && event.content && event.role !== 'user') {
-                        if (isTui) {
-                            // TUI: stream tokens directly to terminal
-                            // Clear status lines before first streamed text
-                            if (!responseBuffer) {
-                                channelManager.clearStatus();
-                                liveStatus.initialized = false;
-                            }
-                            tuiChannel!.streamText(event.content);
-                            responseBuffer += event.content; // Track for length, not for flushing
-                        } else {
-                            // Discord: buffer text for batch reply
-                            responseBuffer += event.content;
-                        }
-                    } else if (event.type === 'tool_call') {
-                        // Local models emit reasoning before a tool call. By clearing the buffer, we suppress it.
-                        if (isTui && responseBuffer) {
-                            // If we streamed partial text, add a newline before status
-                            tuiChannel!.streamText('\n');
-                        }
-                        responseBuffer = '';
-                    } else if (event.type === 'error') {
-                        if (isTui) {
-                            channelManager.clearStatus();
-                            liveStatus.initialized = false;
-                        }
-                        await flush();
-                        await message.reply(`❌ **Error:** ${event.error}`);
-                        message.reportError?.(event.error ?? 'Unknown error');
-                    } else if (event.type === 'done') {
-                        if (isTui) {
-                            // TUI: text was already streamed, just print footer
-                            channelManager.clearStatus();
-                            liveStatus.initialized = false;
-
-                            const stats = sessionManager.getStats();
-                            if (stats && stats.lastInputTokens > 0) {
-                                const { TuiRenderer } =
-                                    await import('../channels/tui/tui-renderer.js');
-                                const footer = TuiRenderer.renderFooter(
-                                    stats.lastInputTokens,
-                                    config.contextWindowTokens,
-                                    config.compressionThreshold
-                                );
-                                tuiChannel!.streamText('\n\n' + footer + '\n');
+            const platformId = message.id?.replace(/[^A-Za-z0-9_-]/g, '');
+            const id = `${origin}_${platformId || randomUUID()}`;
+            if (harness.log.has(id)) return;
+            await harness.submit(
+                {
+                    id,
+                    text: message.content,
+                    origin,
+                    authority: isGuest ? 'guest' : 'owner',
+                    ...(isLaneRelay && {
+                        from: message.senderName,
+                        // The first paragraph is the relay's own header.
+                        shown: message.content.slice(message.content.indexOf('\n\n') + 2)
+                    }),
+                    attachments: message.attachments,
+                    instruction: isGuest
+                        ? 'This is a shared request. No owner context, tools or external effects are available.'
+                        : undefined
+                },
+                {
+                    onEvent: async (event) => {
+                        if (event.type === 'text' && event.content && event.role !== 'user') {
+                            if (isTui) {
+                                // TUI: stream tokens directly to terminal
+                                // Clear status lines before first streamed text
+                                if (!responseBuffer) {
+                                    channelManager.clearStatus();
+                                    liveStatus.initialized = false;
+                                }
+                                tuiChannel!.streamText(event.content);
+                                responseBuffer += event.content; // Track for length, not for flushing
                             } else {
-                                tuiChannel!.streamText('\n\n');
+                                // Discord: buffer text for batch reply
+                                responseBuffer += event.content;
+                            }
+                        } else if (event.type === 'tool_call') {
+                            // Local models emit reasoning before a tool call. By clearing the buffer, we suppress it.
+                            if (isTui && responseBuffer) {
+                                // If we streamed partial text, add a newline before status
+                                tuiChannel!.streamText('\n');
                             }
                             responseBuffer = '';
-                        } else {
-                            await flush(true);
+                        } else if (event.type === 'done') {
+                            if (isTui) {
+                                // TUI: text was already streamed, just print footer
+                                channelManager.clearStatus();
+                                liveStatus.initialized = false;
+
+                                const stats = sessionManager.getStats();
+                                if (stats && stats.lastInputTokens > 0) {
+                                    const { TuiRenderer } =
+                                        await import('../channels/tui/tui-renderer.js');
+                                    const footer = TuiRenderer.renderFooter(
+                                        stats.lastInputTokens,
+                                        config.contextWindowTokens,
+                                        config.compressionThreshold
+                                    );
+                                    tuiChannel!.streamText('\n\n' + footer + '\n');
+                                } else {
+                                    tuiChannel!.streamText('\n\n');
+                                }
+                                responseBuffer = '';
+                            } else {
+                                await flush(true);
+                            }
                         }
-                    }
-                },
-                undefined,
-                message.attachments,
-                statusEnabled && !isolated ? updateStatus : undefined,
-                { isolated }
+                    },
+                    onStatus: statusEnabled && drawsStatus ? updateStatus : undefined
+                }
             );
         } catch (error: unknown) {
-            const errorMsg = error instanceof Error ? error.message : String(error);
-            logger.error(`Routing error: ${errorMsg}`);
-            await message.reply(`❌ **Supervisor Error:** ${errorMsg}`);
-            message.reportError?.(DLPService.scrub(errorMsg));
+            if (isTui) {
+                channelManager.clearStatus();
+                liveStatus.initialized = false;
+            }
+            // Keep what the owner already saw being written.
+            await flush();
+            const errorMsg = DLPService.scrub(
+                error instanceof Error ? error.message : String(error)
+            );
+            if (error instanceof RunCancelledError) await message.reply('⏹️ Stopped.');
+            else await message.reply(`❌ **Error:** ${errorMsg}`);
+            message.reportError?.(errorMsg);
         } finally {
             message.stopTyping();
         }

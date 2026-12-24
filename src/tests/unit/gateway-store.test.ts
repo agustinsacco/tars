@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     GatewayStore,
+    HOST_DEVICE_ID,
     INVITE_TTL_MS,
     MAX_PENDING_PAIRINGS,
     PAIRING_TTL_MS,
@@ -160,7 +161,7 @@ describe('GatewayStore', () => {
         expect(revokeGatewayDevice(home, claim.deviceId)).toBe(false);
         expect(store.dataVersion()).not.toBe(before);
         expect(store.authenticate(claim.token)).toBeNull();
-        expect(store.revokedDeviceIds()).toEqual([claim.deviceId]);
+        expect(store.revokedDeviceIds()).toEqual([HOST_DEVICE_ID, claim.deviceId]);
     });
 
     it('migrates v2 history and persists only file names and types on new user messages', () => {
@@ -267,7 +268,7 @@ describe('GatewayStore', () => {
         // Invalid cards never block the state change.
         expect(
             store.updateTurn('bad-tools', 'done', 'ok', [
-                { name: 'shell' as 'calendar', state: 'done', elapsedMs: 1 }
+                { name: '', label: 'Shell', state: 'done', elapsedMs: 1 }
             ])
         ).toBe(true);
         expect(store.turnTools('before-tools')).toEqual([{ ...card, label: 'Calendar' }]);

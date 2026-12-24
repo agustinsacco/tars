@@ -24,17 +24,30 @@ describe('parseTaskOutcome', () => {
         });
     });
 
-    it('treats legacy unstructured output as actionable instead of a silent success', () => {
-        // ARRANGE
-        const response = 'The tool failed authorization.';
+    it.each([
+        ['prose around the result', (json: string) => `All checked.\n\n${json}\nThat is all.`],
+        ['a code fence', (json: string) => `\`\`\`json\n${json}\n\`\`\``],
+        ['another object first', (json: string) => `Balances: {"cash": 1}\n${json}`]
+    ])('finds the outcome inside %s', (_case, wrap) => {
+        const outcome = {
+            status: 'ok',
+            changed: true,
+            requiresAttention: false,
+            summary: 'Report saved.'
+        };
+        expect(parseTaskOutcome(wrap(JSON.stringify(outcome)))).toEqual(outcome);
+    });
 
-        // ACT
-        const outcome = parseTaskOutcome(response);
+    it('keeps a plain answer and asks the owner to look at it', () => {
+        expect(parseTaskOutcome('The tool failed authorization.')).toEqual({
+            status: 'warning',
+            changed: true,
+            requiresAttention: true,
+            summary: 'The tool failed authorization.'
+        });
+    });
 
-        // ASSERT
-        // An unverifiable result must also trigger on-failure delivery. Never forward raw output.
-        expect(outcome.status).toBe('error');
-        expect(outcome.summary).not.toContain(response);
-        expect(outcome.requiresAttention).toBe(true);
+    it('reports an empty answer as a failure', () => {
+        expect(parseTaskOutcome('  ')).toMatchObject({ status: 'error', requiresAttention: true });
     });
 });

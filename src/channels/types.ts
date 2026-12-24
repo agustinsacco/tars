@@ -4,6 +4,8 @@ import type { AttachmentContext } from '../types/index.js';
  * Common message structure across all channels
  */
 export interface ChannelMessage {
+    /** ID on the platform, when it has one. */
+    id?: string;
     content: string;
     senderId: string;
     senderName: string;

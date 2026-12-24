@@ -72,7 +72,7 @@ on a shared computer or when another service on that host is untrusted. Closing 
 
 ## Continue a conversation
 
-Voice and text use one TARS Core session. Ask “What meetings do I have tomorrow?” or “Which background workers are running?” to request a verified read. The voice screen shows activity while Core works. Only the final answer is spoken. **Settings → Activity** shows tool counts, time to first text and reported cache reuse for your last personal Core response. Private turns and uploaded files cannot call tools.
+The app, voice and Discord are one conversation with the same tools. A turn you start on one appears on the others while it runs, with its thinking, tool calls and reply, and you can stop it from any of them. By voice, a change waits: a card shows exactly what will run, and you approve or decline it here or on Discord. Only the final answer is spoken. **Settings → Activity** shows tool counts, time to first text and reported cache reuse for your last personal Core response. Private turns cannot call tools. A turn with attached files can, so attach only material you trust.
 
 Open **Chat** to see the same owner timeline on your paired devices. Search for a phrase,
 load older messages or start voice with the microphone. Tars can summarize older model context without resetting

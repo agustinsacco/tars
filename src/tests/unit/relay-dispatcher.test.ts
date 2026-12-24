@@ -228,7 +228,7 @@ describe('RelayDispatcher', () => {
         expect(first.content.match(/\[Relayed/g)).toHaveLength(1);
         expect(first).toMatchObject({
             senderId: `lane:bee1/${origin.laneRef}`,
-            senderName: 'Agent on bee1 for owner',
+            senderName: 'Agent on bee1',
             channelId: 'lane-relay',
             metadata: {
                 relay: {

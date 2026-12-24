@@ -144,7 +144,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
                             type: 'string',
                             enum: ['reminder', 'agent'],
                             description:
-                                'Use reminder to deliver the prompt directly without a model, or agent for a tool-free scheduled analysis. Omission keeps the existing agent-task behavior.'
+                                'reminder delivers the prompt text itself at that time, with no model. agent, the default, runs the prompt with your tools and skills; you cannot message the owner from it, so its result is reported according to mode.'
                         },
                         enabledOnly: {
                             type: 'boolean',
@@ -209,9 +209,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
             case 'list': {
                 const tasks = await store.loadTasks();
-                const filtered = enabledOnly
-                    ? tasks.filter((t) => t.enabled && !t.monitorScript)
-                    : tasks;
+                const filtered = enabledOnly ? tasks.filter((t) => t.enabled) : tasks;
 
                 if (filtered.length === 0) {
                     return { content: [{ type: 'text', text: 'No tasks found.' }] };
@@ -219,7 +217,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
                 const text = filtered
                     .map((t) => {
-                        const status = t.monitorScript ? 'PAUSED' : t.enabled ? 'ON' : 'OFF';
+                        const status = t.enabled ? 'ON' : 'OFF';
                         let info = `- [${status}] **${t.title}** (\`${t.id}\`)\n  Schedule: \`${t.schedule}\`\n  Next run: ${t.nextRun}\n  Delivery: ${t.mode}`;
                         if (t.failedCount > 0) {
                             info += `\n  ⚠️ Failures: ${t.failedCount}`;
@@ -228,8 +226,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                             info += `\n  Last run: ${t.lastRun}`;
                         }
                         if (t.monitorScript)
-                            info +=
-                                '\n  Legacy monitor script paused; replace or delete this task.';
+                            info += '\n  Runs only when its check script finds a change.';
                         return info;
                     })
                     .join('\n\n');
@@ -254,7 +251,16 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
                 if (!id || enabled === undefined) {
                     throw new Error('Task ID and enabled boolean are required for toggle action.');
                 }
-                const task = await store.updateTask(id, { enabled });
+                const existing = (await store.loadTasks()).find((task) => task.id === id);
+                // Continue from the next time, not from a run missed while the task was off.
+                const isOverdue = existing && Date.parse(existing.nextRun) <= Date.now();
+                const task = await store.updateTask(id, {
+                    enabled,
+                    ...(enabled &&
+                        isOverdue && {
+                            nextRun: nextRunFor(existing.schedule, existing.kind, existing.zone)
+                        })
+                });
                 return {
                     content: [
                         {

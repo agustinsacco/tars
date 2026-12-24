@@ -13,6 +13,23 @@ and other guild members may see guild replies. Prefer DMs for personal context. 
 can also enable the [lane relay](/cli/lane-relay) by default; review that setting first. Bot
 ownership is not a companion pairing or terminal approval.
 
+## One conversation with the app
+
+Your DM and the [companion app](/getting-started/companion) are the same conversation, live in both
+directions:
+
+- A message you send on Discord appears in the app while Tars works on it, and the other way round.
+  App and voice messages are quoted in your DM with their reply. Private turns are not.
+- Each turn has one activity message. It lists every tool call and is edited in place, so nothing
+  scrolls away. Very long turns say how many calls are only in the app.
+- A change asked for by voice shows **Approve** and **Decline**. The first answer wins on any surface.
+  A change too long for one Discord message must be approved in the app.
+- Answers about your mail, calendar, health or money are copied like any other reply. Use a private
+  turn in the app to keep one off Discord.
+- A reply that contains your saved home address stays in the app.
+
+A mention in a server gets an answer without your memory, history or tools, because others can read it.
+
 ## Bot setup
 
 1. Create an application and bot in the Discord Developer Portal.
@@ -42,6 +59,7 @@ wins even when `DISCORD_TOKEN` is present.
 Send these as messages to the bot:
 
 - `/help` — show supported message commands;
+- `/stop` — stop the current request, wherever it started;
 - `/stats` — show active-session usage;
 - `/quota` — show provider rate-limit information;
 - `/reset` or `/clear` — immediately delete the active conversation and start a new session.

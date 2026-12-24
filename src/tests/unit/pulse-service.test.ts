@@ -59,6 +59,7 @@ beforeEach(async () => {
         }
     } as Config;
     executeWorkerEvent.mockResolvedValue('[SILENT]');
+    executeTask.mockResolvedValue('[SILENT]');
 });
 
 afterEach(async () => {
@@ -70,7 +71,7 @@ describe('PulseService', () => {
         await writeHeartbeat('## Review\n- The supplier watch is awaiting credentials.');
         config.primaryChannel = 'discord';
         Object.assign(config, { channels: { discord: { enabled: true } } });
-        executeWorkerEvent
+        executeTask
             .mockResolvedValueOnce(notify('Supplier watch is blocked.'))
             .mockResolvedValueOnce('[SILENT]')
             .mockResolvedValue(notify('Supplier watch is blocked.'));
@@ -82,13 +83,19 @@ describe('PulseService', () => {
         expect(withAttentionStore(home, (store) => store.listInbox(since(2)))).toMatchObject([
             { title: 'Pulse', detail: 'Supplier watch is blocked.', state: 'delivered' }
         ]);
-        expect(executeTask).not.toHaveBeenCalled();
+        // Tools for the check itself; the host alone decides what reaches the owner.
+        expect(executeWorkerEvent).not.toHaveBeenCalled();
+        expect(executeTask).toHaveBeenCalledWith(expect.any(String), {
+            origin: 'pulse',
+            preemptible: true,
+            timeoutMs: 15 * 60_000
+        });
         expect(savedState()).toMatchObject({ tickCount: 3, currentDelayMs: 240_000 });
     });
 
     it('records local notices even with no Discord, while meaningful numbers are preserved', async () => {
         await writeHeartbeat('- Review appointment changes.');
-        executeWorkerEvent
+        executeTask
             .mockResolvedValueOnce(notify('Appointment moved to 10:00.'))
             .mockResolvedValueOnce(notify('Appointment moved to 11:00.'));
         const service = newService();
@@ -107,7 +114,7 @@ describe('PulseService', () => {
         Object.assign(config.pulse, { activeHoursStart: 0, activeHoursEnd: 0, maxWakesPerDay: 1 });
         isBusy.mockReturnValueOnce(true);
         expect(await service.runOnce(clock)).toBe('skipped-busy');
-        executeWorkerEvent.mockRejectedValueOnce(new ExecutionBusyError());
+        executeTask.mockRejectedValueOnce(new ExecutionBusyError());
         expect(await service.runOnce(clock)).toBe('skipped-busy');
         expect(await service.runOnce(clock)).toBe('ran-silent');
         expect(await service.runOnce(clock)).toBe('skipped-budget');
@@ -116,14 +123,14 @@ describe('PulseService', () => {
 
     it('parks after malformed replies and stores exactly one durable review notice', async () => {
         await writeHeartbeat('- Review.');
-        executeWorkerEvent.mockResolvedValue('not a structured decision');
+        executeTask.mockResolvedValue('not a structured decision');
         const service = newService();
         for (let i = 0; i < 5; i++) expect(await service.runOnce(since(i))).toBe('error');
         expect(await newService().runOnce(since(6))).toBe('skipped-parked');
         expect(withAttentionStore(home, (store) => store.listInbox(since(6)))).toMatchObject([
             { title: 'Pulse paused', detail: expect.stringContaining('5 consecutive wake errors') }
         ]);
-        executeWorkerEvent.mockResolvedValue('[SILENT]');
+        executeTask.mockResolvedValue('[SILENT]');
         expect(await service.runOnce(since(24 * 60))).toBe('ran-silent');
     });
 
@@ -132,7 +139,7 @@ describe('PulseService', () => {
         await fs.mkdir(path.join(home, 'data'), { recursive: true });
         await fs.writeFile(path.join(home, 'data', 'pulse.json'), 'invalid');
         expect(await newService().runOnce(clock)).toBe('error');
-        expect(executeWorkerEvent).not.toHaveBeenCalled();
+        expect(executeTask).not.toHaveBeenCalled();
     });
 });
 

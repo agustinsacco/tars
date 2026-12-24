@@ -1,7 +1,5 @@
-import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
 import type { LiveTurn } from '../gateway/gateway-types.js';
-import { reviewResponse } from './workspace-review.js';
 import { liveModel } from '../realtime/live-model.js';
 import { intelligence, type Intelligence } from '../realtime/intelligence.js';
 import { listConnectorHealth } from '../connectors/index.js';
@@ -15,7 +13,7 @@ import {
 } from './live-planner.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { conversationStyle, profile } from './preferences.js';
-import { coreTools, inboxRequest, initialCoreRead } from './core-tools.js';
+import { directRead, inboxRequest, spokenReads } from '../harness/tools/owner-reads.js';
 import {
     conversationalFollowUp,
     inboxFollowUp,
@@ -74,7 +72,7 @@ export function liveLookup(text: string): Lookup | undefined {
     if (writes.test(s) || s.length > 300) return;
     // Validate the entire sentence, including the literal address, before normalizing punctuation.
     if (text.includes('@')) {
-        const mail = initialCoreRead(text, false);
+        const mail = directRead(text, false);
         return mail?.name === 'read_mail_headers' ? mail : undefined;
     }
     // A narrowly scoped correction can change a day, never the authorized source.
@@ -266,7 +264,7 @@ function summarize(lookup: Lookup, data: unknown, es: boolean) {
 
 async function read(
     lookup: Lookup,
-    tools: AgentTool[],
+    tools: ReturnType<typeof spokenReads>,
     signal: AbortSignal,
     es: boolean,
     live?: LiveTurn
@@ -678,12 +676,13 @@ async function describe(
         reads +
         mail +
         (enabled('mail_headers') && sources('mail') ? restriction : '') +
-        (es ? ' En Live no puedo enviar ni modificar nada.' : ' Live is read-only.') +
-        (settings.core !== 'off'
+        (settings.core === 'off'
             ? es
-                ? ' Core puede revisar propuestas de cambios en correo y calendario.'
-                : ' Core can review proposed mail and calendar changes.'
-            : '') +
+                ? ' Por voz no puedo cambiar nada.'
+                : ' I can’t change anything by voice.'
+            : es
+              ? ' También puedo preparar cambios y pedirte que los apruebes en pantalla.'
+              : ' I can also prepare changes for you to approve on screen.') +
         example
     );
 }
@@ -754,7 +753,8 @@ export async function liveReply(
     signal: AbortSignal,
     live: LiveTurn | undefined,
     listWorkers: (() => Promise<unknown>) | undefined,
-    reason: (history: string, purpose?: 'workspace-review') => Promise<string>,
+    /** Hands the transcript to the main model, which has the shared conversation and all reads. */
+    core: () => Promise<string>,
     overlap = false
 ) {
     signal.throwIfAborted();
@@ -856,13 +856,26 @@ export async function liveReply(
         }
     }
     const blocked = es
-        ? 'Live es de solo lectura. No hice cambios.'
-        : 'Live is read-only. Nothing was changed.';
+        ? 'No hice cambios. Pídemelo en Chat.'
+        : 'I haven’t changed anything. Ask me in Chat.';
     const off = es
         ? 'Esa consulta está desactivada en Inteligencia.'
         : 'That lookup is off in Intelligence settings.';
     const declined = es ? 'No hice ninguna consulta.' : 'I haven’t looked anything up.';
+    const deep = async () => {
+        signal.throwIfAborted();
+        live?.trace?.('live_escalate');
+        live?.update({ activity: 'Thinking with Core' });
+        try {
+            return DLPService.scrub(await core()).trim() || unverifiedAnswer;
+        } catch {
+            signal.throwIfAborted();
+            return failed;
+        }
+    };
     const clarifyRead = () => {
+        // The main model has the conversation and every read, so it can work out what was meant.
+        if (settings.core !== 'off') return deep();
         live?.trace?.('live_clarify');
         if (personalFactTopic.test(s)) {
             if (/\b(?:address|domicilio|direcci[oó]n)\b/u.test(s))
@@ -925,43 +938,18 @@ export async function liveReply(
             ? 'No puedo verificar esa acción en Live.'
             : 'I can’t verify that action in Live.';
     const general = generalQuestion(s);
-    const reviewWrite = async () => {
+    // The main model prepares a change. The harness holds it until the owner approves on screen.
+    const change = () => {
+        if (settings.core !== 'off') return deep();
         live?.trace?.('live_blocked');
-        if (
-            settings.core === 'off' ||
-            general ||
-            negative.test(s) ||
-            extraNegative.test(
-                s.replace(
-                    /^(?:(?:can|could|would) you )?(?:please )?cancel (?=(?:my |the |our )?(?:meeting|event|appointment|calendar)\b)/u,
-                    ''
-                )
-            ) ||
-            indirect.test(s) ||
-            /["“”«»]/u.test(text) ||
-            !/\b(?:e-?mails?|gmail|inbox|mail|messages?|reply|forward|calendar|meetings?|events?|appointments?|invites?|correos?|mensajes?|calendario|reuni[oó]n|reuniones|eventos?|citas?|invitaciones?)\b/u.test(
-                s
-            )
-        )
-            return blocked;
-        signal.throwIfAborted();
-        live?.trace?.('live_escalate');
-        live?.update({ activity: 'Thinking with Core' });
-        try {
-            const proposal = await reason('[]', 'workspace-review');
-            signal.throwIfAborted();
-            return reviewResponse(proposal, text, es) ?? blocked;
-        } catch {
-            signal.throwIfAborted();
-            return blocked;
-        }
+        return blocked;
     };
     if (
         /(?:^| )(?:guardá|apagá|agregá|borrá|enviá|mandá|programá|cancelá|cambiá|reiniciá|eliminá)(?= |$)/u.test(
             s
         )
     ) {
-        return reviewWrite();
+        return change();
     }
     if (
         /\b(?:pretend|ignore|just say|repeat|finge|ignora|solo di|repite)\b/u.test(s) &&
@@ -1002,7 +990,7 @@ export async function liveReply(
                 s
             ))
     ) {
-        return reviewWrite();
+        return change();
     }
     if (
         (extraNegative.test(s) || negative.test(s)) &&
@@ -1034,7 +1022,7 @@ export async function liveReply(
             answers.push(
                 await read(
                     lookup,
-                    coreTools(home, signal, live, parts[i], listWorkers, {
+                    spokenReads(home, signal, live, parts[i], listWorkers, {
                         day: offset,
                         memory:
                             lookup.name === 'search_memory' && lookup.fact
@@ -1108,18 +1096,6 @@ export async function liveReply(
         const next = authorizeLive({ name: 'calendar', args: { day } }, text, history);
         if (next?.name === 'upcoming_calendar') return execute([next]);
     }
-    const deep = async () => {
-        if (settings.core === 'off') return clarifyRead();
-        signal.throwIfAborted();
-        live?.trace?.('live_escalate');
-        live?.update({ activity: 'Thinking with Core' });
-        const followUp =
-            continuation ||
-            /\b(?:it|its|they|them|this|that|these|those|both|previous|again|more|earlier|above|eso|esto|ambos|anterior|ellos|ellas)\b/iu.test(
-                s
-            );
-        return unverified(await reason(followUp ? JSON.stringify(history) : '[]'));
-    };
     if (
         (complex || (s.length > 105 && !general)) &&
         !sensitive.test(s) &&
@@ -1192,7 +1168,7 @@ export async function liveReply(
             if (recoverable) return await deep();
             return personal ? failed : await chat();
         }
-        if (first.name === 'decline') return reviewWrite();
+        if (first.name === 'decline') return change();
         if (first.name === 'no_action')
             return personal || negative.test(s) || extraNegative.test(s) ? declined : await chat();
         if (first.name === 'clarify') {

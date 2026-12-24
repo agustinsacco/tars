@@ -11,6 +11,7 @@ const discordMocks = vi.hoisted(() => {
         once: vi.fn(),
         login: vi.fn(),
         destroy: vi.fn(),
+        isReady: () => true,
         user: null as { id: string } | null,
         users: { fetch: vi.fn() },
         channels: {
@@ -39,6 +40,30 @@ vi.mock('discord.js', () => ({
         Channel: 1,
         Message: 2,
         User: 3
+    },
+    MessageFlags: { Ephemeral: 64 },
+    ButtonStyle: { Success: 3, Secondary: 2 },
+    ButtonBuilder: class {
+        readonly data: Record<string, unknown> = {};
+        setCustomId(id: string) {
+            this.data.id = id;
+            return this;
+        }
+        setLabel(label: string) {
+            this.data.label = label;
+            return this;
+        }
+        setStyle(style: number) {
+            this.data.style = style;
+            return this;
+        }
+    },
+    ActionRowBuilder: class {
+        readonly buttons: unknown[] = [];
+        addComponents(...parts: unknown[]) {
+            this.buttons.push(...parts.flat());
+            return this;
+        }
     }
 }));
 
@@ -284,30 +309,61 @@ describe('DiscordChannel trust boundary', () => {
         );
     });
 
-    it('does not replace the editable status target with an ordinary notification', async () => {
-        // ARRANGE
-        const send = vi
+    it('writes to the owner’s direct message, and reports a message that is gone', async () => {
+        const send = vi.fn().mockResolvedValue({ id: 'm1' });
+        const edit = vi
             .fn()
-            .mockResolvedValueOnce({ id: 'status-message', channelId: 'owner-dm-channel' })
-            .mockResolvedValueOnce({ id: 'durable-message', channelId: 'owner-dm-channel' });
-        const edit = vi.fn().mockResolvedValue(undefined);
-        const fetchMessage = vi.fn().mockResolvedValue({ edit });
-        discordMocks.client.users.fetch.mockResolvedValue({ send });
-        discordMocks.client.channels.fetch.mockResolvedValue({
-            isTextBased: () => true,
-            messages: { fetch: fetchMessage }
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(Object.assign(new Error('Unknown Message'), { code: 10008 }))
+            .mockRejectedValueOnce(new Error('Service unavailable'));
+        discordMocks.client.users.fetch.mockResolvedValue({
+            createDM: async () => ({ send, messages: { edit } })
         });
+        const thread = channel.ownerThread();
+        const buttons = [
+            { id: 'approval:x:approve', label: 'Approve', style: 'approve' as const },
+            { id: 'approval:x:decline', label: 'Decline', style: 'decline' as const }
+        ];
+        const key = `sk-proj-${'a'.repeat(36)}`;
+        expect(await thread.post(`Run this? ${key} @everyone`, buttons)).toBe('m1');
+        const [sent] = send.mock.calls[0];
+        expect(sent.content).not.toContain(key);
+        expect(sent.allowedMentions).toEqual({ parse: [] });
+        expect(sent.components[0].buttons).toMatchObject([
+            { data: { id: 'approval:x:approve', label: 'Approve', style: 3 } },
+            { data: { id: 'approval:x:decline', label: 'Decline', style: 2 } }
+        ]);
+        expect(await thread.edit('m1', 'Approved', [])).toBe(true);
+        expect(await thread.edit('m1', 'Approved', [])).toBe(false);
+        await expect(thread.edit('m1', 'Approved')).rejects.toThrow('Service unavailable');
+        expect(discordMocks.client.users.fetch).toHaveBeenCalledWith('owner-id');
+    });
 
-        // ACT
-        await channel.sendStatus('Working');
-        await channel.notify('Important tool notification');
-        const edited = await channel.editStatus('Still working');
-
-        // ASSERT
-        expect(edited).toBe(true);
-        expect(fetchMessage).toHaveBeenCalledWith('status-message');
-        expect(fetchMessage).not.toHaveBeenCalledWith('durable-message');
-        expect(edit).toHaveBeenCalledWith(expect.stringContaining('Still working'));
+    it('takes an approval only from the owner’s own tap', async () => {
+        const approve = vi.fn(() => 'Approved.');
+        channel.onApproval(approve);
+        const { handleInteraction } = channel as unknown as {
+            handleInteraction(interaction: unknown): Promise<void>;
+        };
+        const id = '3f0c9f43-9a55-4c1e-8c1f-0123456789ab';
+        const tap = async (customId: string, user = 'owner-id', button = true) => {
+            const reply = vi.fn().mockResolvedValue(undefined);
+            await handleInteraction.call(channel, {
+                isButton: () => button,
+                customId,
+                user: { id: user },
+                reply
+            });
+            return reply;
+        };
+        await tap(`approval:${id}:approve`, 'intruder-id');
+        await tap(`approval:${id}:run`);
+        await tap('approval:short:approve');
+        await tap(`approval:${id}:approve`, 'owner-id', false);
+        expect(approve).not.toHaveBeenCalled();
+        const reply = await tap(`approval:${id}:approve`);
+        expect(approve).toHaveBeenCalledExactlyOnceWith(id, 'approve');
+        expect(reply).toHaveBeenCalledWith({ content: 'Approved.', flags: 64 });
     });
 
     it('reports notification failure when no owner is configured', async () => {

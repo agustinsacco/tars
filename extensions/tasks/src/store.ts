@@ -219,10 +219,6 @@ export class TaskStore {
         return this.mutate((tasks) => {
             const index = tasks.findIndex((task) => task.id === id);
             if (index === -1) return null;
-            if (updates.enabled && tasks[index].monitorScript) {
-                throw new Error('Legacy monitor scripts are paused; replace or delete this task.');
-            }
-
             const updatedTask = TaskSchema.parse({
                 ...tasks[index],
                 ...updates,

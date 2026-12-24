@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/DocLayout.astro
 title: Scheduled Tasks
-description: Use Calendar for reminders and tool-free scheduled prompts.
+description: Use Calendar for reminders and scheduled agent work.
 section: Capabilities
 ---
 
@@ -12,8 +12,10 @@ future time and a short title. Check the saved time. For repeats, open **Calenda
 **reminder**, then select daily, weekdays, weekly or a custom cron schedule. Review the host zone,
 not just your phone clock. Open an entry to edit, pause or resume it.
 
-Reminders use `notify` and run without a language model. Calendar **agent** tasks instead run a
-tool-free prompt with a delivery policy. They cannot perform live checks or call external tools.
+Reminders use `notify` and run without a language model. Calendar **agent** tasks run a prompt with
+your tools, skills, extensions and memory, including the shell. They can't save memories or message
+you directly: the delivery policy decides what reaches you. A result without a clear outcome is
+delivered as a warning, not dropped.
 The Calendar view shows local next runs, not every future recurrence or external account event.
 
 ## Host task tools
@@ -35,14 +37,18 @@ The task store persists to `~/.tars/data/tasks.json` using cross-process locking
 
 ## Execution
 
-The cron service polls every 60 seconds. Reminders do not wait for a model slot. A busy supervisor can
-defer scheduled model work. A successful one-time task is disabled; a recurring task
-computes its next run.
+The cron service polls every 60 seconds. Reminders do not wait for a model slot. Agent tasks run in
+their own background lane and let you go first between model requests. A successful one-time task is
+disabled; a recurring task computes its next run. A recurring task that a restart interrupts keeps its
+schedule and is not replayed.
+
+A task can have a check script. It runs first, and the prompt runs only when the script's output
+changed since the last successful run.
 
 Task creation requires an explicit mode. Modes control result delivery:
 
 - `notify` records the result in Inbox;
-- `on-failure` sends only execution failures;
+- `on-failure` sends execution failures and results without a clear outcome;
 - `on-change` sends when the normalized result changes;
 - `action-required` sends warnings that require owner attention;
 - `digest` batches routine results for daily delivery;

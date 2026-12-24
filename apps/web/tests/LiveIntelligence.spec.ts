@@ -65,7 +65,7 @@ async function launch(page: Page) {
         const req = route.request();
         const path = new URL(req.url()).pathname.slice(4);
         if (path !== 'realtime/intelligence') {
-            expect(req.method()).toBe('GET');
+            if (path !== 'events') expect(req.method()).toBe('GET');
             return route.fulfill({ json: fixtures[path] ?? {} });
         }
         expect(req.headers().authorization).toBe('Bearer test');

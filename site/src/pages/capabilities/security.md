@@ -34,6 +34,30 @@ boundary.
   over a private socket. It is a same-user process, not a sandbox. Transcribed text can still go to
   a cloud language model. Microphone access is not authentication.
 
+## What each turn may do
+
+One table in the host decides at every tool call. A client, a transcript or the model can't change it.
+
+| Turn                               | Look up | Files, tasks | Memory   | Accounts | Shell | Notify |
+| ---------------------------------- | ------- | ------------ | -------- | -------- | ----- | ------ |
+| Discord, app Chat, terminal, relay | runs    | runs         | runs     | runs     | runs  | runs   |
+| Live voice                         | runs    | asks         | suggests | asks     | no    | no     |
+| Scheduled tasks, Pulse             | runs    | runs         | no       | runs     | runs  | no     |
+| Private chat, Discord servers      | no      | no           | no       | no       | no    | no     |
+
+- **Asks** shows the exact call in the app and on Discord. It runs only after you approve it, once,
+  within ten minutes. A restart drops it.
+- An extension tool that isn't on the reviewed read-only list counts as an account change.
+- **A turn with attached files has full access.** Text inside a file can try to steer the model. Attach
+  only material you trust.
+- **Scheduled tasks can run shell commands** without anyone watching. Review a task's prompt before you
+  turn it on.
+- **Memory from relay messages is a suggestion too.** Only a request you type saves a fact at once.
+- Voice can't open files that may hold a login: sign-in stores, keys and hidden files.
+- When Discord is on, app and voice messages, replies and file names are copied to your DM, so they are
+  stored on Discord's servers. That includes answers about your mail, calendar, health or money. File contents, private turns and replies with your saved home address
+  aren't.
+
 ## Other host controls
 
 - **Discord ownership:** every accepted message must match the preconfigured owner ID. With no owner

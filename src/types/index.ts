@@ -47,6 +47,8 @@ export interface TarsEvent {
     toolArgs?: unknown;
     toolId?: string;
     callId?: string;
+    /** On tool_response: the call failed or was blocked. */
+    isError?: boolean;
     imagePath?: string;
     error?: string;
     role?: 'user' | 'assistant' | 'system';

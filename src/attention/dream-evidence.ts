@@ -1,3 +1,4 @@
+import { isSpokenContent, withoutTurnContext } from '../harness/turn-context.js';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -87,10 +88,13 @@ export async function importLegacyDreamEvidence(home: string, now: Date): Promis
         }
         if (!Array.isArray(messages)) continue;
         const eligible: DreamEvidence[] = [];
+        let spoken = false;
         for (const message of messages) {
             const parsed = LegacyMessage.safeParse(message);
             if (!parsed.success) continue;
             const { role, timestamp, content, private: isPrivate, stopReason } = parsed.data;
+            if (role === 'user') spoken = isSpokenContent(content);
+            if (spoken) continue;
             const at = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
             if (at < cutoff || at > now.getTime() || !Number.isFinite(at) || isPrivate) continue;
             if (stopReason === 'aborted' || stopReason === 'error' || stopReason === 'length')
@@ -98,7 +102,7 @@ export async function importLegacyDreamEvidence(home: string, now: Date): Promis
             const text = (
                 typeof content === 'string'
                     ? content
-                    : content
+                    : (withoutTurnContext(content) as unknown[])
                           .flatMap((part: unknown) => {
                               const item = TextPart.safeParse(part);
                               return item.success ? [item.data.text] : [];

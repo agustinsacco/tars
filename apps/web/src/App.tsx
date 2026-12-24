@@ -88,6 +88,7 @@ export function App({ reconnect }: { reconnect: () => void }) {
         );
     }, [chat.draft, chat.id, showChat, deviceId, trusted, privateMode, prefs]);
     const timing = useSpeechTiming(chat.stage, privateMode, chat.id);
+    const working = chat.live.turns.find((turn) => turn.state === 'running');
     const activity = useSnapshot('activity', 3000, panel === 'activity' && !privateMode);
     const name = settings.data?.name || 'Tars',
         zone = settings.data?.zone || localZone;
@@ -364,7 +365,9 @@ export function App({ reconnect }: { reconnect: () => void }) {
                                 ? chat.status.data?.activity || chat.state
                                 : !privateMode && core.pending
                                   ? core.activity
-                                  : 'No active turn on this device.'}
+                                  : working
+                                    ? working.activity || 'Working…'
+                                    : 'No active turn.'}
                         </pre>
                         <div className="cell">
                             <Row
@@ -625,11 +628,11 @@ export function App({ reconnect }: { reconnect: () => void }) {
                     />
                 ))}
                 <div className="eyebrow label">Up next</div>
-                {chat.id && (
+                {(chat.id || working) && (
                     <Row
                         icon="pulse"
                         title="Conversation"
-                        detail={chat.state || ''}
+                        detail={(chat.id && chat.state) || working?.activity || 'Working…'}
                         signal
                         onClick={() => {
                             go('talk');

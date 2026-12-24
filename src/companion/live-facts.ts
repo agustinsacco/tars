@@ -1,3 +1,5 @@
+import { ownerMemoryReader, resolveMemoryMode } from '../memory/ledger-bridge.js';
+import { openMemoryLedger } from '../memory/ledger.js';
 import { z } from 'zod';
 
 // These are host-owned search terms, never a transcript fragment or a planner argument.
@@ -282,4 +284,27 @@ export function summarizeFact(fact: LiveFact, data: unknown, es: boolean) {
     if (fact === 'preferredName') return es ? `Prefieres ${value}.` : `You prefer ${value}.`;
     if (fact === 'name') return es ? `Te llamas ${value}.` : `Your name is ${value}.`;
     return es ? `Vives en ${value}.` : `You live in ${value}.`;
+}
+
+const words = (value: string) =>
+    value
+        .normalize('NFD')
+        .replace(/\p{M}/gu, '')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+
+/** True when a reply repeats the owner's saved home address, however it is phrased. */
+export function savedAddressIn(home: string, reply: string): boolean {
+    if (!withoutAddressReply({ role: 'assistant', text: reply })) return true;
+    if (resolveMemoryMode(home).kind !== 'ledger') return false;
+    const { items } = openMemoryLedger(home).recall(ownerMemoryReader(), 'home address street', {
+        budget: 'deep',
+        filter: personalFactFilter('address')
+    });
+    const text = ` ${words(reply)} `;
+    return items.some(({ value }) => {
+        const street = words((extractFact('address', value) ?? '').split(/[,\n]/u)[0]);
+        return street.length >= 6 && text.includes(` ${street} `);
+    });
 }

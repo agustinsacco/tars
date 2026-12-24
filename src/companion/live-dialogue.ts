@@ -1,6 +1,6 @@
 import type { RecentMessage } from '../gateway/gateway-types.js';
 import { DLPService } from '../utils/dlp-service.js';
-import { inboxRequest } from './core-tools.js';
+import { inboxRequest } from '../harness/tools/owner-reads.js';
 
 type Inbox = NonNullable<ReturnType<typeof inboxRequest>>;
 

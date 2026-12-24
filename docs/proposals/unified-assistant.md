@@ -1,6 +1,16 @@
 # One harness, many surfaces
 
-**Status:** Proposed. No code or production settings have changed. Baseline: TARS 1.66.0, Android build 27, Pi SDK 0.85.1. This work comes before [Live 2](live-2.md).
+**Status:** Steps 1 to 5 are built and ship together in one release. Step 6, the newer Pi SDK, is not started. The plan below was written against TARS 1.66.0, Android build 27 and Pi SDK 0.85.1. For how it works now, read the [architecture](../ARCHITECTURE.md). [Live 2](live-2.md) comes next.
+
+## What changed from the plan
+
+- **One release instead of five.** The owner asked for a single pull request.
+- **Turns with attached files run normally,** in the app and on Discord. The owner chose this over a confirmation. Text inside a file can try to steer the model, so attach only material you trust.
+- **App and voice turns are copied to Discord,** text and file names only. The owner approved this. Private turns, file contents and replies with the saved address are not copied. Answers about mail are, like any other reply.
+- **No new database version.** The gateway stays at schema v4 and adds one small table for the origin of a turn. A rollback to 1.66 needs no database restore.
+- **Updates use `POST /v2/events`,** not `GET`, because the Android bridge and the trusted-browser check already treat POST bodies safely. A request is held for up to 8 seconds.
+- **Memory saves at once only when the owner's own typed message asks.** The host reads that from the message, not from the model. Anything else is a suggestion in Inbox.
+- **Dream items and the 13 paused monitor tasks are untouched.** The owner decides on them.
 
 ## Decision
 
@@ -95,17 +105,19 @@ interface Harness {
 
 ### Permissions
 
-| Effect of the tool                    | Owner: Discord DM, app Chat, relay | Owner turn with a file attached | Voice             | Automation                  |
-| ------------------------------------- | ---------------------------------- | ------------------------------- | ----------------- | --------------------------- |
-| Read                                  | Run                                | Run                             | Run               | Run                         |
-| Write to files or tasks               | Run                                | Confirm                         | Confirm on screen | Run                         |
-| Write to memory                       | Run                                | Confirm                         | Confirm on screen | Deny                        |
-| Change a remote account, send or post | Run                                | Confirm                         | Confirm on screen | Run                         |
-| Shell                                 | Run                                | Confirm                         | Deny              | Run                         |
-| Message the owner                     | Run                                | Run                             | Deny              | Deny: the scheduler reports |
+As built. A turn with a file attached has the same authority as one without.
+
+| Effect of the tool                    | Owner: Discord DM, app Chat, relay | Voice             | Automation                  |
+| ------------------------------------- | ---------------------------------- | ----------------- | --------------------------- |
+| Read                                  | Run                                | Run               | Run                         |
+| Write to files or tasks               | Run                                | Confirm on screen | Run                         |
+| Write to memory                       | Run                                | Suggest in Inbox  | Deny                        |
+| Change a remote account, send or post | Run                                | Confirm on screen | Run                         |
+| Shell                                 | Run                                | Deny              | Run                         |
+| Message the owner                     | Run                                | Deny              | Deny: the scheduler reports |
 
 - The system prompt still tells TARS to stay inside the request and to ask before consequential actions.
-- None of the installed extensions declares which tools are read-only. Keep a reviewed table for them. An unknown tool counts as a remote write, so it asks for confirmation in voice and file turns.
+- None of the installed extensions declares which tools are read-only. Keep a reviewed table for them. An unknown tool counts as a remote write, so it asks for confirmation by voice.
 - **Shell is a real grant.** Most skills need it, and through it a task can reach any login on Stark. The gate can't separate "read" from "send" inside a shell command. For automation, the prompt is the only guard, as it was before December 19.
 - Isolating the relay did not protect Stark. A paired host can already run commands there. Relay turns stay visible in Discord.
 - An approval stores the exact tool call. It appears on every surface, the first answer wins, it expires after 10 minutes and it runs once. It does not hold the conversation open.
@@ -133,7 +145,7 @@ Scheduled runs with tools took up to 587 s before the overhaul. In one lane they
 
 A bot can't post as you, so app messages appear in Discord as quotes from TARS.
 
-## Implementation
+## Implementation as planned
 
 Each PR can ship alone. Write the failing test first in each one.
 
@@ -228,7 +240,7 @@ Do this after PR 5 is stable. Pi 1.11.0 has its own sessions, compaction, MCP lo
 
 ## Decisions
 
-These change earlier rules. The recommendation is the default in this plan.
+These were the recommendations. The owner approved shell for scheduled tasks and the relay, and the copy to Discord. The owner declined item 5: turns with files run normally.
 
 1. **App Chat gets everything a Discord DM gets,** including shell and file writes. Recommended: yes.
 2. **Voice reads freely, confirms writes and has no shell.** Recommended: yes.

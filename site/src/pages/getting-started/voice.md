@@ -99,7 +99,7 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 - **Classic voice:** open **Settings → Advanced → Classic fallback**. Tap the silver mark, allow microphone access and speak. A pause or **Finish speaking**
   submits the recording. Tars listens again after each spoken reply while the app is open.
   For a single turn, hold the mark until listening, then release to finish.
-  Classic voice sends a final transcript directly; a recognized reminder can schedule work.
+  Classic voice sends a final transcript directly. A change waits for your OK on screen.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
   before pressing Send. **Settings → Voice** has local mic and clip tests, not a host
   inference test.
@@ -120,7 +120,7 @@ Open **Settings → Voice → Voice infrastructure** to download and enable reco
 
 In personal settings, open **Intelligence** to compare Fast, Balanced and Thoughtful. Adjust the reply style, tool preferences and reasoning budget. Run a synthetic test before saving. Restore a previous version if needed. Speaking speed controls playback, not how long TARS waits for a pause. Ask “What tools can you use?” to check availability.
 
-Live saves finalized speech to the shared conversation and can run read-only tools automatically. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. Use text for changes. Stop audio ends listening and playback, not pending work.
+Live saves finalized speech to the shared conversation and can look things up by itself. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. If you ask for a change, a card shows exactly what will run. Approve or decline it in the app or on Discord. Stop audio ends listening and playback, not pending work.
 
 On a [supported host](https://github.com/agustinsacco/tars/tree/main/services/voice#live-voice), you can also install from the terminal:
 

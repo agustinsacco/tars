@@ -71,8 +71,8 @@ function createHarness(modelSource: ModelSource = stubModelSource): Harness {
                 errorMessage: undefined
             },
             subscribe: () => undefined,
-            prompt: async (text: string) => {
-                prompts.push(text);
+            prompt: async ([message]: { content: { text: string }[] }[]) => {
+                prompts.push(message.content[0].text);
             }
         } as unknown as Agent;
     };
@@ -83,7 +83,7 @@ function createHarness(modelSource: ModelSource = stubModelSource): Harness {
 
 async function runOnce(
     harness: Harness,
-    options: { ephemeral?: boolean; allowMemoryWrites?: boolean } = {}
+    options: { ephemeral?: boolean } = {}
 ): Promise<AgentOptions> {
     await harness.engine.run(
         'hello',
@@ -289,21 +289,15 @@ describe('TarsEngine workspace integration', () => {
         expect(harness.prompts).toHaveLength(0);
     });
 
-    it('exposes the memory tool to interactive runs but not background runs', async () => {
-        // ARRANGE
+    it('shows the same prompt and tools to interactive and scheduled runs', async () => {
         const harness = createHarness();
         await harness.store.ensure();
-
-        // ACT
         const interactive = await runOnce(harness);
-        const background = await runOnce(harness, { ephemeral: true });
-        const flush = await runOnce(harness, { ephemeral: true, allowMemoryWrites: true });
-
-        // ASSERT
+        const scheduled = await runOnce(harness, { ephemeral: true });
         const names = (options: AgentOptions): string[] =>
             (options.initialState?.tools ?? []).map((tool) => tool.name);
-        expect(names(interactive)).toContain('memory');
-        expect(names(background)).not.toContain('memory');
-        expect(names(flush)).toContain('memory');
+        expect(names(interactive)).toEqual(expect.arrayContaining(['memory', 'bash', 'read']));
+        expect(names(scheduled)).toEqual(names(interactive));
+        expect(scheduled.initialState?.systemPrompt).toBe(interactive.initialState?.systemPrompt);
     });
 });

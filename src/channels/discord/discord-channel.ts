@@ -1,5 +1,13 @@
-import { Client, GatewayIntentBits, Partials } from 'discord.js';
-import type { Message, User } from 'discord.js';
+import {
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    Client,
+    GatewayIntentBits,
+    MessageFlags,
+    Partials
+} from 'discord.js';
+import type { DMChannel, Interaction, Message, User } from 'discord.js';
 
 import { Config } from '../../config/config.js';
 import type { AttachmentContext } from '../../types/index.js';
@@ -8,10 +16,25 @@ import { DLPService } from '../../utils/dlp-service.js';
 import logger from '../../utils/logger.js';
 import type { ChannelMessage, CommunicationChannel } from '../types.js';
 import { MessageFormatter } from './message-formatter.js';
+import type { MirrorButton, OwnerThread } from './turn-mirror.js';
 
 function getSafeErrorMessage(error: unknown): string {
     const message = error instanceof Error ? error.message : String(error);
     return DLPService.scrub(message);
+}
+
+function rows(buttons: readonly MirrorButton[]): ActionRowBuilder<ButtonBuilder>[] {
+    if (!buttons.length) return [];
+    return [
+        new ActionRowBuilder<ButtonBuilder>().addComponents(
+            buttons.map(({ id, label, style }) =>
+                new ButtonBuilder()
+                    .setCustomId(id)
+                    .setLabel(label)
+                    .setStyle(style === 'approve' ? ButtonStyle.Success : ButtonStyle.Secondary)
+            )
+        )
+    ];
 }
 
 /**
@@ -26,13 +49,7 @@ export class DiscordChannel implements CommunicationChannel {
     private typingIntervals: Map<string, NodeJS.Timeout> = new Map();
     private processedMessages: Set<string> = new Set();
 
-    // Tracked status message for in-place editing during long-running tasks
-    private lastStatusMessage: { channelId: string; messageId: string } | null = null;
-    private statusEditCount: number = 0;
-    private statusEditResetAt: number = 0;
-    // Discord allows ~20 edits per message per 5-minute window
-    private static readonly MAX_EDITS_PER_WINDOW = 18;
-    private static readonly EDIT_WINDOW_MS = 5 * 60 * 1000;
+    private approvalHandler?: (id: string, decision: 'approve' | 'decline') => string;
 
     constructor() {
         this.config = Config.getInstance();
@@ -78,18 +95,93 @@ export class DiscordChannel implements CommunicationChannel {
 
     /** Send a durable proactive notification to the primary contact. */
     public async notify(content: string, attachments?: string[]): Promise<void> {
-        await this.sendNotification(content, attachments, false);
+        await this.sendNotification(content, attachments);
     }
 
-    /** Send and track a transient notification for in-place status editing. */
+    /** Tool activity is drawn by the turn mirror; other status text is a plain notification. */
     public async sendStatus(content: string): Promise<void> {
-        await this.sendNotification(content, undefined, true);
+        await this.sendNotification(content, undefined);
+    }
+
+    public async editStatus(): Promise<boolean> {
+        return false;
+    }
+
+    public clearStatus(): void {}
+
+    /** Answers a tap on Approve or Decline. Returns the text for the owner. */
+    public onApproval(handler: (id: string, decision: 'approve' | 'decline') => string): void {
+        this.approvalHandler = handler;
+    }
+
+    /** The owner's direct message, for the turn mirror. */
+    public ownerThread(): OwnerThread {
+        const send = async (content: string, buttons?: readonly MirrorButton[]) => {
+            const channel = await this.ownerDm();
+            const safe = DLPService.scrubTextOrJson(content);
+            const formatted = MessageFormatter.format(safe);
+            if (formatted.length > 8000) {
+                const filePath = this.processor.saveResponse(safe, 'md');
+                const sent = await channel.send({
+                    content: '📄 **Reply too long for Discord.** See the attached file:',
+                    files: [filePath]
+                });
+                return sent.id;
+            }
+            let first = '';
+            const chunks = MessageFormatter.split(formatted);
+            for (const [index, chunk] of chunks.entries()) {
+                const sent = await channel.send({
+                    content: chunk,
+                    allowedMentions: { parse: [] },
+                    ...(index === chunks.length - 1 && buttons && { components: rows(buttons) })
+                });
+                first ||= sent.id;
+            }
+            return first;
+        };
+        return {
+            post: send,
+            edit: async (messageId, content, buttons) => {
+                const channel = await this.ownerDm();
+                const formatted = MessageFormatter.format(DLPService.scrubTextOrJson(content));
+                try {
+                    await channel.messages.edit(messageId, {
+                        content:
+                            formatted.length > 1990 ? `${formatted.slice(0, 1980)}\n…` : formatted,
+                        ...(buttons && { components: rows(buttons) })
+                    });
+                    return true;
+                } catch (error) {
+                    // 10008: the owner deleted the message.
+                    if (Reflect.get(Object(error), 'code') === 10008) return false;
+                    throw error;
+                }
+            },
+            typing: async () => (await this.ownerDm()).sendTyping()
+        };
+    }
+
+    private async ownerDm(): Promise<DMChannel> {
+        const targetId = this.config.discordOwnerId || this.config.channels.discord?.ownerId;
+        if (!targetId) throw new Error('Discord owner ID is not configured.');
+        if (!this.client.isReady()) throw new Error('Discord is not connected.');
+        const owner = await this.client.users.fetch(targetId);
+        return owner.dmChannel ?? (await owner.createDM());
+    }
+
+    private async handleInteraction(interaction: Interaction): Promise<void> {
+        if (!interaction.isButton()) return;
+        const match = /^approval:([0-9a-f-]{36}):(approve|decline)$/.exec(interaction.customId);
+        if (!match || !this.isAuthorizedSender(interaction.user.id) || !this.approvalHandler)
+            return;
+        const answer = this.approvalHandler(match[1], match[2] as 'approve' | 'decline');
+        await interaction.reply({ content: answer, flags: MessageFlags.Ephemeral });
     }
 
     private async sendNotification(
         content: string,
-        attachments: string[] | undefined,
-        trackStatus: boolean
+        attachments: string[] | undefined
     ): Promise<void> {
         const safeContent = DLPService.scrubTextOrJson(content);
         if (!safeContent.trim()) throw new Error('Cannot deliver an empty Discord notification.');
@@ -103,22 +195,17 @@ export class DiscordChannel implements CommunicationChannel {
 
             if (formatted.length > 8000) {
                 const filePath = this.processor.saveResponse(safeContent, 'md');
-                const sent = await target.send({
+                await target.send({
                     content: `🔔 **Notification** (Response too long, see attached):`,
                     files: [filePath, ...files]
                 });
-                if (trackStatus) this.trackStatusMessage(sent);
             } else {
                 const chunks = MessageFormatter.split(formatted);
                 for (let i = 0; i < chunks.length; i++) {
-                    const sent = await target.send({
+                    await target.send({
                         content: chunks[i],
                         files: i === chunks.length - 1 ? files : []
                     });
-                    // Track the first chunk for editing
-                    if (trackStatus && i === 0) {
-                        this.trackStatusMessage(sent);
-                    }
                 }
             }
         } catch (error: unknown) {
@@ -126,100 +213,6 @@ export class DiscordChannel implements CommunicationChannel {
             logger.error(`Failed to send proactive notification via Discord: ${safeMessage}`);
             throw new Error(`Discord notification delivery failed: ${safeMessage}`);
         }
-    }
-
-    /**
-     * Track a sent message so it can be edited later (for status updates).
-     */
-    private trackStatusMessage(sent: Pick<Message, 'channelId' | 'id'>): void {
-        this.lastStatusMessage = {
-            channelId: sent.channelId,
-            messageId: sent.id
-        };
-        this.statusEditCount = 0;
-        this.statusEditResetAt = Date.now() + DiscordChannel.EDIT_WINDOW_MS;
-    }
-
-    /**
-     * Edit the last proactive status notification in-place.
-     * Falls back to sending a new message if rate-limited.
-     * Returns true if edit succeeded, false if fallback to new message was needed.
-     */
-    public async editStatus(content: string): Promise<boolean> {
-        if (!this.lastStatusMessage) {
-            logger.debug('[Discord] No tracked status message to edit.');
-            return false;
-        }
-
-        // Check if we've exceeded the edit rate limit window
-        const now = Date.now();
-        if (now > this.statusEditResetAt) {
-            this.statusEditCount = 0;
-            this.statusEditResetAt = now + DiscordChannel.EDIT_WINDOW_MS;
-        }
-
-        if (this.statusEditCount >= DiscordChannel.MAX_EDITS_PER_WINDOW) {
-            logger.warn(
-                `[Discord] Status edit rate limit hit (${this.statusEditCount} edits). Falling back to new message.`
-            );
-            await this.deleteLastStatusMessage();
-            this.clearStatus();
-            return false;
-        }
-
-        try {
-            const channel = await this.client.channels.fetch(this.lastStatusMessage.channelId);
-            if (!channel || !channel.isTextBased()) {
-                logger.warn('[Discord] Status channel no longer accessible.');
-                this.clearStatus();
-                return false;
-            }
-
-            const message = await channel.messages.fetch(this.lastStatusMessage.messageId);
-            const formatted = MessageFormatter.format(DLPService.scrubTextOrJson(content));
-
-            // If content grew too large for a single edit, truncate or send new
-            if (formatted.length > 1990) {
-                const truncated = formatted.substring(0, 1980) + '\n...';
-                await message.edit(truncated);
-            } else {
-                await message.edit(formatted);
-            }
-
-            this.statusEditCount++;
-            return true;
-        } catch (error: unknown) {
-            // Message may have been deleted or we lost access
-            logger.warn(`[Discord] Failed to edit status message: ${getSafeErrorMessage(error)}`);
-            await this.deleteLastStatusMessage();
-            this.clearStatus();
-            return false;
-        }
-    }
-
-    /**
-     * Delete the last tracked status message from Discord.
-     */
-    private async deleteLastStatusMessage(): Promise<void> {
-        if (!this.lastStatusMessage) return;
-        try {
-            const channel = await this.client.channels.fetch(this.lastStatusMessage.channelId);
-            if (channel && channel.isTextBased()) {
-                const msg = await channel.messages.fetch(this.lastStatusMessage.messageId);
-                await msg.delete().catch(() => {});
-            }
-        } catch (error: unknown) {
-            logger.warn(`[Discord] Failed to delete status message: ${getSafeErrorMessage(error)}`);
-        }
-    }
-
-    /**
-     * Clear the tracked status message (e.g. on new user prompt).
-     */
-    public clearStatus(): void {
-        this.lastStatusMessage = null;
-        this.statusEditCount = 0;
-        this.statusEditResetAt = 0;
     }
 
     /**
@@ -245,6 +238,11 @@ export class DiscordChannel implements CommunicationChannel {
         });
 
         this.client.on('messageCreate', this.handleIncomingMessage.bind(this));
+        this.client.on('interactionCreate', (interaction) => {
+            void this.handleInteraction(interaction).catch((error: unknown) =>
+                logger.warn(`[Discord] Button failed: ${getSafeErrorMessage(error)}`)
+            );
+        });
 
         // --- DM Rescue Fallback ---
         // discord.js v14 silently drops DMs if the user/channel has no prior cache history
@@ -331,6 +329,7 @@ export class DiscordChannel implements CommunicationChannel {
 
             // Map to common ChannelMessage
             const channelMessage: ChannelMessage = {
+                id: message.id,
                 content: userPrompt,
                 senderId: message.author.id,
                 metadata: { guild: Boolean(message.guildId) },

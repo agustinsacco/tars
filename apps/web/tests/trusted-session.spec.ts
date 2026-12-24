@@ -190,5 +190,5 @@ test('a failed restore stays locked without losing trust and retries only the re
     expect(paths).toEqual(['GET /v2/hello']);
     await page.getByRole('button', { name: 'Retry' }).click();
     await expect(page.getByLabel('Message Test assistant')).toBeVisible();
-    expect(paths.every((path) => path.startsWith('GET '))).toBe(true);
+    expect(paths.every((path) => path.startsWith('GET ') || path === 'POST /v2/events')).toBe(true);
 });

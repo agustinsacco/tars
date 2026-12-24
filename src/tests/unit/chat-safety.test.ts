@@ -79,6 +79,8 @@ describe('foreground chat safety', () => {
         const tarsEngine = {
             shutdown: vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
         };
+        const harness = { stop: vi.fn() };
+        const mirror = { stop: vi.fn() };
         const workers = {
             start: vi.fn().mockResolvedValue(undefined),
             stop: vi.fn().mockResolvedValue(undefined)
@@ -87,7 +89,8 @@ describe('foreground chat safety', () => {
             config: {},
             tarsEngine,
             sessionManager: {},
-            supervisor: {},
+            harness,
+            mirror,
             channelManager,
             workers
         });
@@ -111,6 +114,8 @@ describe('foreground chat safety', () => {
         if (typeof onExit !== 'function') throw new Error('Expected a TUI exit callback.');
         await onExit();
         expect(workers.stop).toHaveBeenCalledOnce();
+        expect(harness.stop).toHaveBeenCalledOnce();
+        expect(mirror.stop).toHaveBeenCalledOnce();
         expect(channelManager.stop).toHaveBeenCalledOnce();
         expect(tarsEngine.shutdown).toHaveBeenCalledOnce();
         expect(chatMocks.releaseLease).toHaveBeenCalledOnce();

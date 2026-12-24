@@ -1,6 +1,6 @@
+import { withoutTurnContext, type AgentMessage } from '../harness/turn-context.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { z } from 'zod';
 import { parseAgentHistory, resolveSessionHistoryPath } from '../harness/tars-engine.js';
 import { SessionIdSchema, type SessionManager } from '../harness/session-manager.js';
@@ -63,7 +63,8 @@ function toTurn(message: AgentMessage, index: number, tools: boolean): Conversat
     const at = isoOf(message.timestamp);
     const turn = (role: ConversationTurn['role'], text: string): ConversationTurn | null =>
         text.trim() ? { turn: index, role, text, ...(at ? { at } : {}) } : null;
-    if (message.role === 'user') return turn('user', DLPService.scrub(textOf(message.content)));
+    if (message.role === 'user')
+        return turn('user', DLPService.scrub(textOf(withoutTurnContext(message.content))));
     if (message.role === 'assistant') {
         const text = DLPService.scrub(textOf(message.content));
         if (!tools) return turn('assistant', text);

@@ -5,9 +5,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 
-import { coreTools, inboxRequest, initialCoreRead } from '../../companion/core-tools.js';
 import { ConnectorError } from '../../connectors/types.js';
 import type { LiveTurn } from '../../gateway/gateway-types.js';
+import {
+    directRead,
+    inboxRequest,
+    ownerReads,
+    spokenReads
+} from '../../harness/tools/owner-reads.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
 
 const mocks = vi.hoisted(() => ({
@@ -51,10 +56,10 @@ function setup(text?: string, listWorkers?: () => Promise<unknown>) {
         cards.push(card);
         return (...args: unknown[]) => void card.settled.push(args);
     };
-    const tools = coreTools(
+    const tools = spokenReads(
         home,
         controller.signal,
-        { attachments: [], update, tool },
+        { turnId: 'turn', attachments: [], update, tool },
         text,
         listWorkers
     );
@@ -87,24 +92,24 @@ function mailAccount(status = 'ready', operations = ['mail']) {
     };
 }
 
-describe('coreTools', () => {
+describe('spokenReads', () => {
     it('selects only transcript-authorized first reads, with no duplicate prefetch for ordinary chat', () => {
-        expect(initialCoreRead('Hello.', true)).toBeUndefined();
-        expect(initialCoreRead('Do not check my meetings', true)).toBeUndefined();
-        expect(initialCoreRead('How do I send email to boss@example.com?', true)).toBeUndefined();
-        expect(initialCoreRead('Show me my emails from boss@example.com', true)).toEqual({
+        expect(directRead('Hello.', true)).toBeUndefined();
+        expect(directRead('Do not check my meetings', true)).toBeUndefined();
+        expect(directRead('How do I send email to boss@example.com?', true)).toBeUndefined();
+        expect(directRead('Show me my emails from boss@example.com', true)).toEqual({
             name: 'read_mail_headers',
             args: { fromAddress: 'boss@example.com' }
         });
-        expect(initialCoreRead('What reminders are due in the next 3 days?', true)).toEqual({
+        expect(directRead('What reminders are due in the next 3 days?', true)).toEqual({
             name: 'upcoming_calendar',
             args: { days: 3 }
         });
-        expect(initialCoreRead('Which workers are running?', true)?.name).toBe('list_workers');
-        expect(initialCoreRead('Which workers are running?', false)).toBeUndefined();
+        expect(directRead('Which workers are running?', true)?.name).toBe('list_workers');
+        expect(directRead('Which workers are running?', false)).toBeUndefined();
     });
     it('keeps names, descriptions and schemas independent of the turn text and live channel', () => {
-        const first = coreTools(home, new AbortController().signal, undefined, 'hello');
+        const first = spokenReads(home, new AbortController().signal, undefined, 'hello');
         const second = setup('show my emails from a@b.co and my calendar').tools;
         expect(shape(first)).toEqual(shape(second));
         expect(first.map((t) => t.name)).toEqual([
@@ -266,7 +271,7 @@ describe('coreTools', () => {
     ])('inboxRequest derives only the requested scope: %s', (text, period, unread, limit) => {
         const args = { period, unread, limit };
         expect(inboxRequest(text)).toEqual(args);
-        expect(initialCoreRead(text, false)).toEqual({ name: 'read_inbox_headers', args });
+        expect(directRead(text, false)).toEqual({ name: 'read_inbox_headers', args });
     });
 
     it.each([
@@ -595,5 +600,37 @@ describe('coreTools', () => {
         const pending = hanging.call('list_workers');
         hanging.controller.abort();
         await expect(pending).rejects.toThrow();
+    });
+
+    it('gives the main model the same reads without matching the owner’s words', async () => {
+        const account = mailAccount();
+        mocks.listConnectorHealth.mockResolvedValue([account]);
+        mocks.readConnectorMail.mockResolvedValue({ complete: true, messages: [] });
+        mocks.readConnectorInbox.mockResolvedValue({
+            complete: true,
+            messages: [{ subject: `Hi ${SECRET}`, receivedAt: '2026-12-19T10:00:00.000Z', id: 'm' }]
+        });
+        mocks.listConnectorCalendar.mockResolvedValue({ sources: [], events: [] });
+        const tools = ownerReads(home);
+        expect(tools.map(({ name }) => name)).toEqual([
+            'upcoming_calendar',
+            'read_mail_headers',
+            'read_inbox_headers'
+        ]);
+        const read = async (name: string, args: unknown) =>
+            JSON.stringify(await tools.find((tool) => tool.name === name)!.execute('c', args));
+        expect(await read('upcoming_calendar', { days: 2 })).not.toContain('Not read');
+        await read('read_mail_headers', { fromAddress: 'Boss@Example.com' });
+        expect(mocks.readConnectorMail.mock.calls[0][1]).toMatchObject({
+            accountId: account.accountId,
+            fromAddress: 'boss@example.com'
+        });
+        const inbox = await read('read_inbox_headers', {
+            period: 'today',
+            unread: false,
+            limit: 5
+        });
+        expect(inbox).toContain('Hi ');
+        expect(inbox).not.toContain(SECRET);
     });
 });

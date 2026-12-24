@@ -12,7 +12,8 @@ provides lifecycle and diagnostics around that process.
 
 - start the optional companion gateway and route configured channels;
 - serialize model work against the active session;
-- stream engine events back through the originating channel;
+- show each turn's progress on every connected surface, not only the one that sent it;
+- check each tool call against one [permission table](/capabilities/security);
 - refresh system context after durable fact changes;
 - coordinate model jobs separately from clock-driven reminders;
 - coordinate the heartbeat, cron service, and optional dashboard;
@@ -20,8 +21,8 @@ provides lifecycle and diagnostics around that process.
 
 ## Concurrency
 
-The supervisor serializes access to an active model slot. Owner turns take priority over queued
-background work. The gateway also serializes companion turns, including direct commands. See the
+Your turns run one at a time against the shared session. Scheduled work has its own lane and session,
+and waits for you before each model request. See the
 [execution model](/capabilities/agents) for private sessions, interruption and background limits.
 
 The heartbeat treats a run longer than ten minutes as diagnostically stale, but never clears its

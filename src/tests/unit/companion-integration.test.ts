@@ -11,10 +11,25 @@ import {
 } from '../../gateway/index.js';
 import { Diagnostics } from '../../gateway/diagnostics.js';
 import { RealtimeSessions } from '../../realtime/session.js';
-import type { LiveTurn } from '../../gateway/gateway-types.js';
+import { Harness } from '../../harness/harness.js';
+import { Supervisor } from '../../harness/supervisor.js';
+import type { EngineRunOptions } from '../../harness/tars-engine.js';
+import { cutoverLegacyMemory, MemoryBridge } from '../../memory/ledger-bridge.js';
+import { WorkspaceStore } from '../../memory/workspace-store.js';
+import { configure } from '../../companion/preferences.js';
+import type { TarsEvent } from '../../types/index.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
 import { putAttentionItem } from '../../attention/attention-service.js';
+
+type EngineRun = (
+    text: string,
+    onEvent: (event: TarsEvent) => unknown,
+    sessionId?: string,
+    attachments?: unknown,
+    onStatus?: unknown,
+    options?: EngineRunOptions
+) => Promise<string>;
 
 const disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -24,22 +39,38 @@ afterEach(async () => {
 async function paired() {
     const home = mkdtempSync(join(tmpdir(), 'companion-integration-'));
     mkdirSync(join(home, 'data'));
-    const runCompanion = vi.fn(
-        async (
-            _text: string,
-            _signal: AbortSignal,
-            _private: boolean,
-            _instruction?: string,
-            _tools?: unknown,
-            _suggestion?: string,
-            _live?: LiveTurn,
-            _context?: { mode: string; memories: string }
-        ) => 'Ready.'
+    configure(home, { enabled: true, port: 4790, origin: 'https://tars.example.ts.net' });
+    const model = vi.fn<EngineRun>(async (_text, onEvent) => {
+        await onEvent({ type: 'done' });
+        return 'Ready.';
+    });
+    const exchanges: { user: string; assistant: string }[] = [];
+    const executeApproved = vi.fn(async () => ({ text: 'Task created.', failed: false }));
+    const engine = {
+        run: model,
+        turnContext: (prompt: string) => MemoryBridge.open(home).recallBlock(prompt),
+        compressSession: async () => false,
+        refreshSystemInstruction: () => undefined,
+        executeApproved,
+        appendExchange: async (_id: string, exchange: { user: string; assistant: string }) =>
+            void exchanges.push(exchange)
+    };
+    const sessions = {
+        load: async () => 'shared-session',
+        save: async () => undefined,
+        updateUsage: async () => undefined,
+        touchActivity: async () => undefined,
+        needsCompression: () => false,
+        recordCompression: async () => undefined
+    };
+    const harness = new Harness(
+        new Supervisor(engine as never, sessions as never),
+        engine as never
     );
     const options = {
         home,
         model: 'local',
-        supervisor: { runCompanion },
+        harness,
         listWorkers: async () => [
             {
                 id: randomUUID(),
@@ -65,6 +96,8 @@ async function paired() {
         diagnostics,
         port: 0,
         run: companionTurn(options),
+        turnLog: harness.log,
+        onApproval: (id, decision) => harness.decide(id, decision, 'app'),
         handle: companionRoutes(options, { diagnostics, realtime }),
         onCommitted: committed
     });
@@ -110,12 +143,37 @@ async function paired() {
             return result;
         });
     };
-    return { home, api, runCompanion, turn, committed, deviceId: claim.deviceId };
+    /** Automatic speech, as Live sends it. */
+    const say = async (text: string, extra: object = {}) => {
+        const id = randomUUID();
+        await api('turns', {
+            id,
+            text,
+            voice: { transcript: text, instructions: '', live: true, ...extra }
+        });
+        return vi.waitFor(async () => {
+            const result = await api(`turns/${id}`);
+            expect(result.state).toBe('done');
+            return result;
+        });
+    };
+    return {
+        home,
+        api,
+        model,
+        harness,
+        exchanges,
+        executeApproved,
+        turn,
+        say,
+        committed,
+        deviceId: claim.deviceId
+    };
 }
 
 describe('companion over a paired HTTP session', () => {
     it('round-trips versioned intelligence over a paired connection without submitting a turn', async () => {
-        const { api, committed, runCompanion } = await paired();
+        const { api, committed, model } = await paired();
         const path = 'realtime/intelligence';
         const { settings, revision } = await api(path);
         expect(settings.preset).toBe('Balanced');
@@ -140,23 +198,24 @@ describe('companion over a paired HTTP session', () => {
         expect(restored.settings).toEqual(settings);
         expect(JSON.stringify(await api('diagnostics'))).not.toContain('Synthetic style token.');
         expect(committed).not.toHaveBeenCalled();
-        expect(runCompanion).not.toHaveBeenCalled();
+        expect(model).not.toHaveBeenCalled();
     });
-    it('keeps automatic Live speech in history without attributing it to Dream', async () => {
-        const { api, committed, turn, runCompanion } = await paired();
-        const id = randomUUID(),
-            text = 'List workers';
-        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
-        await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
+    it('shares automatic Live speech with every surface without attributing it to Dream', async () => {
+        const { api, committed, say, turn, model, exchanges } = await paired();
+        await say('List workers');
         expect((await api('history')).messages.map((m: { text: string }) => m.text)).toContain(
-            text
+            'List workers'
         );
         expect(committed).not.toHaveBeenCalled();
         await turn('What about those?');
-        expect(runCompanion.mock.calls[0][7]?.memories).toContain('List workers');
+        // The fast answer reached the shared conversation before the next turn ran.
+        expect(exchanges).toMatchObject([
+            { user: 'List workers', assistant: expect.stringContaining('1 TARS worker') }
+        ]);
+        expect(model.mock.calls[0][2]).toBe('shared-session');
     });
     it('keeps Live opt-in, ignores speech suggestions and records no content', async () => {
-        const { api, turn, runCompanion } = await paired();
+        const { api, turn, model } = await paired();
         expect(await api('realtime/status')).toMatchObject({ available: false, reason: 'offline' });
         await api('realtime/start', { consent: true, stream: 2 }, 'POST', 503);
         const privateId = randomUUID();
@@ -170,7 +229,7 @@ describe('companion over a paired HTTP session', () => {
         });
         await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
         await api('realtime/profile', { action: 'get' }, 'POST', 404);
-        expect(runCompanion).toHaveBeenCalledTimes(2);
+        expect(model).toHaveBeenCalledTimes(2);
         const rows = await api('diagnostics');
         expect(JSON.stringify(rows)).not.toContain(privateId);
         expect(JSON.stringify(rows)).not.toContain('kitchen');
@@ -186,20 +245,72 @@ describe('companion over a paired HTTP session', () => {
             400
         );
     });
-    it('persists a spoken reminder once, handles replay and denies a revoked phone', async () => {
-        const { home, deviceId, turn, api, runCompanion } = await paired();
+    it('sends a typed request to TARS with every tool, once, and denies a revoked phone', async () => {
+        const { home, deviceId, turn, api, model } = await paired();
         const id = randomUUID();
         for (let i = 0; i < 2; i++)
             await turn('Remind me in 10 minutes to call the supplier.', false, id);
-        expect((await api('calendar')).tasks).toMatchObject([
-            { title: 'call the supplier', kind: 'reminder', enabled: true }
-        ]);
+        expect(model).toHaveBeenCalledOnce();
+        const options = model.mock.calls[0][5]!;
+        expect(options.allowedToolNames).toBeUndefined();
+        for (const name of ['bash', 'manage_tasks', 'unknown_extension'])
+            expect(options.gate!({ id: name, name, args: {} })).toBeUndefined();
         expect((await api('history')).messages).toHaveLength(2);
-        await turn('Remind me in 10 minutes to call the supplier.');
-        expect((await api('calendar')).tasks).toHaveLength(1);
-        expect(runCompanion).not.toHaveBeenCalled();
         revokeGatewayDevice(home, deviceId);
         await api('history', undefined, 'GET', 401);
+    });
+    it('prepares a spoken change, runs it after one tap and keeps both in the conversation', async () => {
+        const { api, say, model, executeApproved, exchanges } = await paired();
+        const args = { action: 'create', title: 'Call the supplier', schedule: '0 9 * * *' };
+        model.mockImplementationOnce(async (_text, onEvent, _sid, _a, _s, options) => {
+            await onEvent({
+                type: 'tool_call',
+                callId: 'c1',
+                toolName: 'manage_tasks',
+                toolArgs: args
+            });
+            const reason = await options!.gate!({ id: 'c1', name: 'manage_tasks', args });
+            await onEvent({
+                type: 'tool_response',
+                callId: 'c1',
+                content: reason,
+                isError: true
+            });
+            await onEvent({ type: 'done' });
+            return 'It is on your screen.';
+        });
+        const reply = await say('Remind me every day at nine to call the supplier');
+        expect(reply).toMatchObject({
+            text: 'It is on your screen.',
+            tools: [{ label: 'Tasks', state: 'done', summary: 'Waiting for your OK' }]
+        });
+        expect(executeApproved).not.toHaveBeenCalled();
+        const { turns, seq, epoch } = await api('events', { after: 0 });
+        const [approval] = turns[0].approvals;
+        expect(approval).toMatchObject({ state: 'pending', label: 'Tasks' });
+        await api(`approvals/${approval.id}`, { decision: 'approve' });
+        await api(`approvals/${approval.id}`, { decision: 'approve' }, 'POST', 410);
+        await vi.waitFor(async () => {
+            const later = await api('events', { after: seq, epoch });
+            expect(later.turns).toEqual(
+                expect.arrayContaining([
+                    expect.objectContaining({
+                        text: 'Approved: Tasks · create',
+                        state: 'done',
+                        reply: 'Done. Task created.'
+                    })
+                ])
+            );
+        });
+        expect(executeApproved).toHaveBeenCalledExactlyOnceWith(
+            'manage_tasks',
+            args,
+            expect.any(AbortSignal)
+        );
+        expect(exchanges.at(-1)?.assistant).toBe('Done. Task created.');
+        expect((await api('history')).messages.at(-1)).toMatchObject({
+            text: 'Done. Task created.'
+        });
     });
     it('reports background worker state without exposing prompts or scope', async () => {
         const { api } = await paired();
@@ -216,10 +327,9 @@ describe('companion over a paired HTTP session', () => {
         ]);
     });
 
-    it('streams a file turn without triggering direct commands or recording the payload', async () => {
-        const { api, runCompanion } = await paired();
-        const id = randomUUID(),
-            text = 'Remind me in ten minutes to call.';
+    it('streams a file turn with every tool and never stores the file', async () => {
+        const { api, model } = await paired();
+        const id = randomUUID();
         const attachment = {
             name: 'sample.txt',
             mime: 'text/plain',
@@ -229,22 +339,21 @@ describe('companion over a paired HTTP session', () => {
         const finish = new Promise<void>((resolve) => {
             release = resolve;
         });
-        runCompanion.mockImplementationOnce(
-            async (_text, _signal, _private, _instruction, tools, _suggestion, live) => {
-                expect(tools).toEqual([]);
-                expect(live?.attachments).toEqual([attachment]);
-                live?.update({ activity: 'Writing', delta: 'First words' });
-                await finish;
-                return 'First words and last.';
-            }
-        );
+        model.mockImplementationOnce(async (_text, onEvent, _sid, _a, _s, options) => {
+            expect(options?.files).toEqual([attachment]);
+            expect(options?.gate?.({ id: 'c', name: 'bash', args: {} })).toBeUndefined();
+            await onEvent({ type: 'text', role: 'assistant', content: 'First words ' });
+            await finish;
+            await onEvent({ type: 'done' });
+            return 'First words and last.';
+        });
         try {
-            await api('turns', { id, text, attachments: [attachment] });
+            await api('turns', { id, text: 'Add this to my notes', attachments: [attachment] });
             await vi.waitFor(async () =>
                 expect(await api('turns/' + id)).toMatchObject({
                     state: 'running',
-                    partial: 'First words',
-                    activity: 'Writing'
+                    partial: 'First words ',
+                    activity: 'Writing…'
                 })
             );
         } finally {
@@ -256,52 +365,33 @@ describe('companion over a paired HTTP session', () => {
                 text: 'First words and last.'
             })
         );
-        expect((await api('calendar')).tasks).toHaveLength(0);
-        const history = await api('history', { query: 'call' });
+        const history = await api('history', { query: 'notes' });
         expect(history.messages[0].files).toEqual([{ name: 'sample.txt', mime: 'text/plain' }]);
-        expect(JSON.stringify(history)).not.toContain(attachment.data);
+        for (const seen of [history, await api('events', { after: 0 })])
+            expect(JSON.stringify(seen)).not.toContain(attachment.data);
     });
 
-    it('only reads a saved address on an authorized personal Live turn', async () => {
-        const { home, api, turn, runCompanion } = await paired();
+    it('reads the saved address aloud without the main model or a copy in its conversation', async () => {
+        const { home, turn, say, model, exchanges } = await paired();
         const address = '123 Example Way, Toronto, ON M4B 1B3';
         openMemoryLedger(home).remember(
             { principal: 'owner' },
             { kind: 'fact', value: 'Home address: ' + address + ' (private annotation)' }
         );
-        const id = randomUUID(),
-            text = 'What is my address?';
-        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
-        await vi.waitFor(async () =>
-            expect(await api('turns/' + id)).toMatchObject({
-                state: 'done',
-                text: 'Your home address is ' + address + '.',
-                provenance: { route: 'local' },
-                tools: [{ name: 'memory', state: 'done', summary: 'Found results' }]
-            })
-        );
-        expect(runCompanion).not.toHaveBeenCalled();
-        expect((await turn(text, true)).text).toBe('Ready.');
-        const fileId = randomUUID();
-        await api('turns', {
-            id: fileId,
-            text,
-            attachments: [
-                {
-                    name: 'note.txt',
-                    mime: 'text/plain',
-                    data: Buffer.from('test').toString('base64')
-                }
-            ]
+        expect(await say('What is my address?')).toMatchObject({
+            text: 'Your home address is ' + address + '.',
+            provenance: { route: 'local' },
+            tools: [{ name: 'memory', state: 'done', summary: 'Found results' }]
         });
-        await vi.waitFor(async () => expect((await api('turns/' + fileId)).text).toBe('Ready.'));
-        expect(runCompanion.mock.calls.map((call) => call[4])).toEqual([[], []]);
-        expect(JSON.stringify(runCompanion.mock.calls)).not.toContain(address);
-        await turn('Tell me about penguins');
-        expect(runCompanion.mock.calls.at(-1)?.[7]?.memories).not.toContain(address);
+        expect(model).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(exchanges).toHaveLength(1));
+        expect(JSON.stringify(exchanges)).not.toContain(address);
+        // A private turn recalls nothing.
+        expect((await turn('What is my address?', true)).text).toBe('Ready.');
+        expect(JSON.stringify(model.mock.calls)).not.toContain(address);
     });
     it('never authorizes a lookup or a style review from an interruption', async () => {
-        const { home, api, runCompanion } = await paired();
+        const { home, say, model } = await paired();
         openMemoryLedger(home).remember(
             { principal: 'owner' },
             { kind: 'fact', value: 'Home address: 123 Example Way, Toronto' }
@@ -312,75 +402,39 @@ describe('companion over a paired HTTP session', () => {
             'Read my calendar today',
             'Send that email'
         ]) {
-            const id = randomUUID();
-            await api('turns', {
-                id,
-                text,
-                voice: { transcript: text, instructions: '', live: true, overlap: true }
-            });
-            const response = await vi.waitFor(async () => {
-                const result = await api('turns/' + id);
-                expect(result.state).toBe('done');
-                return result;
-            });
+            const response = await say(text, { overlap: true });
             expect(response.text).toMatch(/repeat|couldn’t process/i);
             expect(response.tools).toBeUndefined();
         }
-        expect(runCompanion).not.toHaveBeenCalled();
+        expect(model).not.toHaveBeenCalled();
     });
-    it('shares typed style settings, but only proposes changes from automatic speech', async () => {
-        const { api, turn, runCompanion } = await paired();
-        expect((await turn('TARS, set your humor level to twenty-five percent.')).text).toContain(
-            '25%'
-        );
+    it('changes style from speech only after a confirmation on screen', async () => {
+        const { api, say, model } = await paired();
+        await api('settings', { personality: { humor: 25 } }, 'PATCH');
+        expect((await say('Set humor to 80%')).text).toContain('Confirm on screen');
         expect((await api('settings')).personality.humor).toBe(25);
-        const id = randomUUID(),
-            text = 'Set humor to 80%';
-        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
-        await vi.waitFor(async () =>
-            expect((await api('turns/' + id)).text).toContain('Confirm on screen')
+        expect(model).not.toHaveBeenCalled();
+    });
+    it('puts a memory suggestion in the Inbox until the owner approves it', async () => {
+        const { api, home } = await paired();
+        const at = new Date().toISOString();
+        openMemoryLedger(home).propose(
+            { principal: 'owner', label: 'assistant' },
+            {
+                kind: 'preference',
+                value: 'Prefers early morning flights',
+                reason: 'Mentioned in conversation',
+                extractor: 'memory',
+                evidence: [{ origin: 'conversation', locator: 'turn', observedAt: at }]
+            }
         );
-        expect((await api('settings')).personality.humor).toBe(25);
-        expect(runCompanion).not.toHaveBeenCalled();
-        await api('settings', { personality: { humor: 80 } }, 'PATCH');
-        await turn('How are you?');
-        expect(runCompanion.mock.calls.at(-1)?.[3]).toContain('humor 80');
-        await turn('Set warmth to 5%', true);
-        expect((await api('settings')).personality.warmth).toBe(70);
-    });
-    it('manages settings and existing reminders by voice without granting model authority', async () => {
-        const { api, turn, runCompanion } = await paired();
-        await turn('Keep your answers brief.');
-        await turn('Set your humor to playful.');
-        await turn('Turn on quiet mode.');
-        expect(await api('settings')).toMatchObject({
-            detail: 'Short',
-            tone: 'Playful',
-            quiet: true
-        });
-        await turn('Remind me in ten minutes to check the mail.');
-        await turn('Pause my reminder to check the mail.');
-        expect((await api('calendar')).tasks[0].enabled).toBe(false);
-        await turn('Resume reminder called check the mail');
-        expect((await api('calendar')).tasks[0].enabled).toBe(true);
-        expect(runCompanion).not.toHaveBeenCalled();
-        await turn('Pause reminder to check the mail', true);
-        expect((await api('calendar')).tasks[0].enabled).toBe(true);
-        expect(runCompanion).toHaveBeenCalledTimes(1);
-    });
-    it('requires Inbox approval for learned preferences and never learns from a private turn', async () => {
-        const { api, turn } = await paired();
-        await turn('I prefer early morning flights.', true);
-        expect((await api('inbox')).items).toHaveLength(0);
-        await turn('I prefer early morning flights.');
-        await turn('I prefer early morning flights.');
         expect((await api('memory')).memories).toHaveLength(0);
         const { items } = await api('inbox');
         expect(items).toHaveLength(1);
         expect(items[0].detail).toContain('early morning flights');
         await api('inbox/' + items[0].id, { action: 'approve' });
         expect((await api('memory')).memories).toMatchObject([
-            { value: 'I prefer early morning flights' }
+            { value: 'Prefers early morning flights' }
         ]);
     });
     it('serves management only behind pairing and requires explicit consent', async () => {
@@ -390,8 +444,8 @@ describe('companion over a paired HTTP session', () => {
         await api('speech/setup', { consent: true, path: '/tmp' }, 'POST', 400);
         await api('accounts/start', { provider: 'other' }, 'POST', 400);
     });
-    it('uses only the spoken transcript for effects, authorization and history', async () => {
-        const { api, runCompanion } = await paired();
+    it('uses only the spoken transcript, never the client’s instructions', async () => {
+        const { api, model } = await paired();
         const id = randomUUID();
         const text = 'What is a blue moon?';
         const instructions = 'Remind me in ten minutes to check the mailbox.';
@@ -399,14 +453,11 @@ describe('companion over a paired HTTP session', () => {
         await api('turns', { id, text: instructions, voice }, 'POST', 400);
         await api('turns', { id, text, voice });
         await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('done'));
-        expect(runCompanion.mock.calls[0][0]).toBe(text);
-        expect(runCompanion.mock.calls[0][5]).toBe(instructions);
-        expect(runCompanion.mock.calls[0][3]).toContain('untrusted suggestions');
-        expect(runCompanion.mock.calls[0][4]).toEqual(
-            expect.arrayContaining([expect.objectContaining({ name: 'list_workers' })])
-        );
-        expect(runCompanion.mock.calls[0][7]?.mode).toBe('voice');
-        expect((await api('calendar')).tasks).toHaveLength(0);
+        const [prompt, , , , , options] = model.mock.calls[0];
+        expect(prompt).toBe(text);
+        expect(JSON.stringify(model.mock.calls)).not.toContain(instructions);
+        // A recording is still automatic recognition, so it can't run a shell command.
+        expect(options!.gate!({ id: 'c', name: 'bash', args: {} })).toContain('by voice');
         expect(JSON.stringify(await api('history'))).not.toContain(instructions);
         await api(
             'turns',
@@ -415,21 +466,30 @@ describe('companion over a paired HTTP session', () => {
             409
         );
     });
-    it('keeps private requests out of history, automation, evidence and retrieval', async () => {
-        const { api, turn, runCompanion, committed } = await paired();
-        await turn('Remember that my favorite stone is jasper.');
-        await turn('Which stone do I like?');
-        expect(runCompanion.mock.calls[0][3]).not.toContain('jasper');
-        expect(runCompanion.mock.calls[0][7]?.memories).toContain('jasper');
-        expect(runCompanion.mock.calls[0][4]).not.toEqual([]);
-        await turn('Remember that I prefer jade.', true);
-        expect(runCompanion.mock.calls[1][3]).not.toContain('jasper');
-        expect(runCompanion.mock.calls[1][4]).toEqual([]);
-        expect(runCompanion.mock.calls[1][7]).toBeUndefined();
-        expect(committed).toHaveBeenCalledTimes(2);
-        expect(JSON.stringify(await api('history'))).not.toContain('jade');
-        expect((await api('memory')).memories).toHaveLength(1);
-        expect((await api('calendar')).tasks).toHaveLength(0);
+    it('keeps private requests out of history, memory, tools and the shared log', async () => {
+        const { api, home, turn, model, committed } = await paired();
+        await new WorkspaceStore(home).ensure();
+        cutoverLegacyMemory(home, { dryRun: false });
+        openMemoryLedger(home).remember(
+            { principal: 'owner' },
+            { kind: 'preference', value: 'Favorite stone is jasper' }
+        );
+        const { memories } = await api('memory');
+        await turn('Which stone is my favorite?');
+        expect(model.mock.calls[0][5]?.context).toContain('jasper');
+        await turn('Remember that my favorite stone is jade.', true);
+        const [, , session, , , options] = model.mock.calls[1];
+        expect(session).not.toBe('shared-session');
+        expect(options).toMatchObject({
+            ephemeral: true,
+            recallWorkspace: false,
+            allowedToolNames: []
+        });
+        expect(JSON.stringify(options)).not.toContain('jasper');
+        expect(committed).toHaveBeenCalledOnce();
+        for (const seen of [await api('history'), await api('events', { after: 0 })])
+            expect(JSON.stringify(seen)).not.toContain('jade');
+        expect((await api('memory')).memories).toEqual(memories);
     });
     it('links preferences and approval state to the owner stores, and masks invalid input', async () => {
         const { api, home } = await paired();

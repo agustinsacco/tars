@@ -27,6 +27,11 @@ consumers can use `tars doctor --json`. `tars repair plan` lists applicable regi
 `tars repair apply --yes` applies and verifies that plan under the Tars-home mutation lease.
 Extension trust decisions remain in `tars extensions migrate`.
 
+`tars doctor --capabilities` lists every tool, extension and skill, and what Discord, the app, voice, the
+relay and scheduled tasks may do with them. It starts your extensions and runs no tool. It exits with an
+error if a core tool is missing, an extension gives no tools, a skill doesn't load or a task is failing.
+Run it after an upgrade.
+
 Use lifecycle commands from an operator shell. A running assistant should not stop its own process
 mid-response.
 

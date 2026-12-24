@@ -242,7 +242,15 @@ export function findMcpPolicyViolations(homeDir: string): McpPolicyViolation[] {
     return violations;
 }
 
+/** What one enabled extension gave the model. `tools` is empty when it did not start. */
+export interface ExtensionStatus {
+    readonly extension: string;
+    readonly tools: string[];
+}
+
 export class McpBridge {
+    /** One entry per enabled extension, in the order they were tried. */
+    public readonly extensions: ExtensionStatus[] = [];
     private readonly clients: Map<string, Client> = new Map();
     private readonly transports: Map<string, StdioClientTransport> = new Map();
 
@@ -261,8 +269,14 @@ export class McpBridge {
         const extensions = this.discoverExtensions(extensionsDir, enablement);
         const allTools: DynamicAgentTool[] = [];
         const usedToolNames = new Set<string>(RESERVED_AGENT_TOOL_NAMES);
+        const found = new Set(extensions.map(({ directoryName }) => directoryName));
+        for (const [name, { enabled }] of Object.entries(enablement))
+            if (enabled !== false && !found.has(name))
+                this.extensions.push({ extension: name, tools: [] });
 
         for (const extension of extensions) {
+            const status: ExtensionStatus = { extension: extension.directoryName, tools: [] };
+            this.extensions.push(status);
             const servers = Object.entries(extension.manifest.mcpServers).sort(([left], [right]) =>
                 left.localeCompare(right)
             );
@@ -275,6 +289,7 @@ export class McpBridge {
                     usedToolNames
                 );
                 allTools.push(...serverTools);
+                status.tools.push(...serverTools.map(({ name }) => name));
             }
         }
 

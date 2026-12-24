@@ -1,4 +1,6 @@
 import type { Diagnostics } from './diagnostics.js';
+import { ApprovalError } from '../harness/approvals.js';
+import type { TurnLog } from '../harness/turn-log.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
@@ -37,7 +39,11 @@ export const HISTORY_LIMIT = 200;
 const LOOPBACK_BIND_ADDRESSES = new Set(['127.0.0.1', '::1']);
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const AUDIO_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav']);
-const OWNED_PATHS = /^\/v2\/(hello|pair\/[^/]+|turns(\/.*)?|history|devices(\/.*)?)$/;
+const OWNED_PATHS =
+    /^\/v2\/(hello|pair\/[^/]+|turns(\/.*)?|history|events|approvals\/[^/]+|devices(\/.*)?)$/;
+/** Shorter than the phone's 15 second request limit. */
+const EVENT_WAIT_MS = 8_000;
+const MAX_EVENT_WAITS = 6;
 const DEVICE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const TRUSTED_COOKIE = '__Host-tars';
 const REVOCATION_POLL_MS = 1000;
@@ -46,6 +52,10 @@ const STOP_GRACE_MS = 2000;
 
 export interface GatewayServerOptions {
     diagnostics?: Diagnostics;
+    /** Live view of turns from every surface. */
+    turnLog?: TurnLog;
+    /** Runs or drops a prepared change. Throws ApprovalError when it is no longer waiting. */
+    onApproval?: (id: string, decision: 'approve' | 'decline') => void;
     /** Tars home; gateway state lives in `<home>/data/gateway/`. */
     home: string;
     run: GatewayRun;
@@ -90,6 +100,12 @@ const HistoryBody = z.strictObject({
         .optional(),
     query: z.string().max(200).optional()
 });
+const EventsBody = z.strictObject({
+    epoch: z.string().max(64).optional(),
+    after: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    wait: z.boolean().optional()
+});
+const ApprovalBody = z.strictObject({ decision: z.enum(['approve', 'decline']) });
 const AttachmentBody = z.strictObject({ name: z.string(), mime: z.string(), data: z.string() });
 const TurnBody = z.object({
     id: z.string().max(128),
@@ -252,6 +268,7 @@ export class GatewayServer {
     private readonly hostName: string;
     private readonly requests = new Map<string, Set<AbortController>>();
     private readonly fenced = new Set<string>();
+    private readonly eventWaits = new Map<string, number>();
     private readonly pairStartLimiter: FixedWindowLimiter;
     private readonly pairClaimLimiter: FixedWindowLimiter;
     private failedInviteCodes = 0;
@@ -277,6 +294,8 @@ export class GatewayServer {
         this.store = new GatewayStore(gatewayDatabasePath(options.home), { now: this.now });
         this.turns = new GatewayTurns(this.store, options.run, {
             diagnostics: options.diagnostics,
+            log: options.turnLog,
+            deviceName: (id) => this.store.listDevices().find((device) => device.id === id)?.name,
             timeoutMs: options.turnTimeoutMs,
             onCommitted: options.onCommitted,
             onError: (turnId, error, isPrivate) =>
@@ -719,6 +738,24 @@ export class GatewayServer {
             });
             return;
         }
+        if (resource === 'events' && segments.length === 1) {
+            if (method !== 'POST') throw new GatewayError(405, 'Method not allowed');
+            await this.events(response, device, parse(EventsBody, body));
+            return;
+        }
+        if (resource === 'approvals' && segments.length === 2) {
+            if (method !== 'POST') throw new GatewayError(405, 'Method not allowed');
+            const { decision } = parse(ApprovalBody, body);
+            try {
+                if (!this.options.onApproval) throw new GatewayError(404, 'Not found');
+                this.options.onApproval(decodeURIComponent(id), decision);
+            } catch (error) {
+                if (error instanceof ApprovalError) throw new GatewayError(410, error.message);
+                throw error;
+            }
+            sendJson(response, 200, { ok: true });
+            return;
+        }
         if (resource === 'devices') {
             if (segments.length === 1 && method === 'GET') {
                 sendJson(response, 200, {
@@ -759,6 +796,56 @@ export class GatewayServer {
         throw new GatewayError(404, 'Not found');
     }
 
+    /** Answers at once when something changed, otherwise holds the request for a few seconds. */
+    private async events(
+        response: ServerResponse,
+        device: GatewayDevice,
+        { after, epoch, wait }: z.infer<typeof EventsBody>
+    ): Promise<void> {
+        const log = this.options.turnLog;
+        if (!log) throw new GatewayError(404, 'Not found');
+        const waiting = this.eventWaits.get(device.id) ?? 0;
+        if (wait && epoch === log.epoch) {
+            if (waiting >= MAX_EVENT_WAITS)
+                throw new GatewayError(429, 'Too many open connections from this device');
+            this.eventWaits.set(device.id, waiting + 1);
+            try {
+                await this.whileConnected(response, device.id, (signal) =>
+                    log.wait(after, EVENT_WAIT_MS, signal)
+                );
+            } finally {
+                const left = (this.eventWaits.get(device.id) ?? 1) - 1;
+                if (left > 0) this.eventWaits.set(device.id, left);
+                else this.eventWaits.delete(device.id);
+            }
+        }
+        if (!this.store.isDeviceActive(device.id)) throw new GatewayError(401, 'Unauthorized');
+        sendJson(response, 200, log.changes(after, epoch));
+    }
+
+    /** Aborts `work` when the client leaves, the device is revoked or the gateway stops. */
+    private async whileConnected<T>(
+        response: ServerResponse,
+        deviceId: string,
+        work: (signal: AbortSignal) => Promise<T>
+    ): Promise<T> {
+        const controller = new AbortController();
+        const onClose = () => {
+            if (!response.writableFinished) controller.abort(new Error('Client disconnected'));
+        };
+        response.on('close', onClose);
+        let controllers = this.requests.get(deviceId);
+        if (!controllers) this.requests.set(deviceId, (controllers = new Set()));
+        controllers.add(controller);
+        try {
+            return await work(controller.signal);
+        } finally {
+            response.off('close', onClose);
+            controllers.delete(controller);
+            if (controllers.size === 0) this.requests.delete(deviceId);
+        }
+    }
+
     private interrupted(deviceId: string): GatewayError {
         return this.store.isDeviceActive(deviceId)
             ? new GatewayError(503, 'Request was interrupted')
@@ -772,28 +859,20 @@ export class GatewayServer {
         body: unknown,
         device: GatewayDevice
     ): Promise<void> {
-        const controller = new AbortController();
-        const onClose = () => {
-            if (!response.writableFinished) controller.abort(new Error('Client disconnected'));
-        };
-        response.on('close', onClose);
-        let controllers = this.requests.get(device.id);
-        if (!controllers) this.requests.set(device.id, (controllers = new Set()));
-        controllers.add(controller);
-        const context: GatewayRequestContext = { deviceId: device.id, signal: controller.signal };
-        try {
+        await this.whileConnected(response, device.id, async (signal) => {
+            const context: GatewayRequestContext = { deviceId: device.id, signal };
             let result: unknown;
             try {
                 result = await this.options.handle(method, pathname, body, context);
             } catch (error) {
-                if (controller.signal.aborted) throw this.interrupted(device.id);
+                if (signal.aborted) throw this.interrupted(device.id);
                 if (error instanceof GatewayError) throw error;
                 if (error instanceof Error)
                     throw new GatewayError(400, error.message.slice(0, 300) || 'Invalid request');
                 throw error;
             }
             // Revocation fences in-flight work: a response computed for a revoked device is dropped.
-            if (controller.signal.aborted || !this.store.isDeviceActive(device.id))
+            if (signal.aborted || !this.store.isDeviceActive(device.id))
                 throw this.interrupted(device.id);
             if (result === undefined) throw new GatewayError(404, 'Not found');
             if (Buffer.isBuffer(result)) {
@@ -807,11 +886,7 @@ export class GatewayServer {
                 return;
             }
             sendJson(response, 200, result);
-        } finally {
-            response.off('close', onClose);
-            controllers.delete(controller);
-            if (controllers.size === 0) this.requests.delete(device.id);
-        }
+        });
     }
 }
 

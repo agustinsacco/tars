@@ -85,6 +85,29 @@ export class DLPService {
     }
 
     /**
+     * Scrubs a command line or URL for display. A short password in an option, a header, an
+     * assignment or an address has no recognizable shape, so this redacts by position.
+     */
+    public static scrubCommand(content: string): string {
+        const name = String.raw`[\w-]*(?:passw(?:or)?d|passphrase|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth(?!or(?!iz))|cookie)[\w-]*`;
+        const value = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'&;|]+)`;
+        return this.scrub(
+            content
+                .replace(
+                    /\b(authorization|proxy-authorization|cookie|x-[\w-]*(?:key|token|secret|auth)[\w-]*)(\s*:\s*)[^"'\r\n]+/giu,
+                    '$1$2[REDACTED]'
+                )
+                .replace(/\b(bearer|basic)\s+[\w.~+/=-]+/giu, '$1 [REDACTED]')
+                .replace(/(:\/\/)[^\s/@"']+@/gu, '$1[REDACTED]@')
+                .replace(new RegExp(`(--?${name}(?:\\s+|=))(?!-)${value}`, 'giu'), '$1[REDACTED]')
+                .replace(new RegExp(`((?:^|[^\\w-])${name}=)${value}`, 'giu'), '$1[REDACTED]')
+                .replace(/(\s(?:-u|--user)(?:\s+|=))["']?[^\s"':]+:[^\s"']+["']?/gu, '$1[REDACTED]')
+                .replace(/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|\S+)/gu, '$1[REDACTED]')
+                .replace(/(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*\s-p)[^\s]+/gu, '$1[REDACTED]')
+        );
+    }
+
+    /**
      * Redacts sensitive object keys when content is JSON, then falls back to
      * pattern-based text redaction for ordinary output.
      */

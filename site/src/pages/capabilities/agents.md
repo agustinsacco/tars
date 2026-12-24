@@ -5,16 +5,18 @@ description: How one host coordinates personal conversation, direct actions and 
 section: Capabilities
 ---
 
-The supervisor has one active model slot with separate owner and background queues. Pending owner
-turns take priority. An arriving owner can interrupt eligible background work before a tool starts,
-but not every running operation is interruptible. Queues are bounded.
+Every surface uses one harness. It owns the tools, skills, permissions and order of work. Your turns
+run one at a time in the owner lane. Scheduled work has its own lane and session, and lets you go
+first before each model request. Queues are bounded.
+
+A turn is visible everywhere while it runs. Start on Discord and the app shows the same thinking,
+tool calls and partial text. Stop it from either one.
 
 ## Companion turns
 
-The gateway records personal conversation receipts and serializes turns. The host handles supported
-reminder and memory commands directly. Ordinary companion model requests can include selected
-memory and [connected reads](/use-cases/personal-assistant), but do not expose general model tools.
-The private path starts fresh without workspace recall, history persistence or tools.
+The gateway records personal conversation receipts and serializes turns. Typed messages have the same
+tools as Discord and the terminal. Live voice can look things up, and a spoken change waits for your
+OK on screen. The private path starts fresh without workspace recall, history persistence or tools.
 
 **End voice** stops media on the client. **Cancel work** requests cancellation of the active turn;
 check its result before trying again. A host restart marks interrupted gateway turns failed instead
@@ -22,10 +24,11 @@ of automatically replaying them. A failure doesn't prove that nothing changed.
 
 ## Host and background work
 
-Discord and terminal channels can use the configured host tools. Scheduled reminders don't need a
-model slot. Calendar agent jobs use tool-free analysis outside the owner history; other host jobs
-can have different restrictions. The host also has a worker runtime. Worker results aren't owner
-authorization, and a named `TARS_INSTANCE_ROLE` isn't a separate security boundary.
+Scheduled reminders don't need a model slot. Calendar agent jobs use the same tools outside the owner
+history, but can't save memories or message you. The host also has a worker runtime. Worker results
+aren't owner authorization, and a named `TARS_INSTANCE_ROLE` isn't a separate security boundary.
+
+Run `tars doctor --capabilities` to see what each surface can do on your host.
 
 Keep real separation in OS permissions and explicit policies. Review the
 [security model](/capabilities/security) before enabling extensions or the lane relay.

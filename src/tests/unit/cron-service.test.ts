@@ -8,9 +8,8 @@ import { handleAttention } from '../../attention/attention-service.js';
 import { withAttentionStore } from '../../attention/attention-store.js';
 import { occurrenceId } from '../../attention/task-schedule.js';
 import type { Config } from '../../config/config.js';
-import { CronService, parseTaskOutcome } from '../../supervisor/cron-service.js';
+import { CronService } from '../../supervisor/cron-service.js';
 import { ExecutionBusyError } from '../../harness/execution-busy-error.js';
-import type { Supervisor } from '../../harness/supervisor.js';
 import { TaskFileStore } from '../../supervisor/task-file-store.js';
 import type { Task } from '../../types/index.js';
 
@@ -25,18 +24,12 @@ let at: Date;
 let tasks: TaskFileStore;
 let config: Pick<Config, 'homeDir' | 'taskFilePath' | 'primaryChannel' | 'channels'>;
 const executeTask = vi.fn();
-const executeWorkerEvent = vi.fn();
-const isBusy = vi.fn();
 const notifyTo = vi.fn();
 const hasChannel = vi.fn();
 let service: CronService;
 
 function newService(): CronService {
-    return new CronService(
-        { executeTask, executeWorkerEvent, isBusy } as unknown as Supervisor,
-        config,
-        { notifyTo, hasChannel }
-    );
+    return new CronService({ executeTask }, config, { notifyTo, hasChannel });
 }
 
 function later(ms: number): Date {
@@ -73,7 +66,6 @@ beforeEach(async () => {
     };
     tasks = new TaskFileStore(config.taskFilePath);
     executeTask.mockResolvedValue(ok);
-    executeWorkerEvent.mockResolvedValue(ok);
     hasChannel.mockReturnValue(true);
     notifyTo.mockResolvedValue(undefined);
     service = newService();
@@ -101,7 +93,6 @@ describe('CronService occurrences', () => {
         await vi.waitFor(() =>
             expect(notifyTo).toHaveBeenCalledWith('discord', 'Call the supplier.')
         );
-        expect(executeWorkerEvent).not.toHaveBeenCalled();
         expect(withAttentionStore(home, (store) => store.listInbox(later(1000)))).toMatchObject([
             { reminder: true }
         ]);
@@ -169,32 +160,114 @@ describe('CronService occurrences', () => {
         expect(executeTask).not.toHaveBeenCalled();
     });
 
-    it('pauses legacy scripts regardless of schedule shape and preserves their inventory', async () => {
-        await tasks.addTask(task({ monitorScript: 'echo legacy', schedule: '* * * * *' }));
-        await tasks.addTask(task({ id: 'once', monitorScript: 'echo another' }));
-        const projection = await handleAttention(home, 'GET', '/v2/calendar', null);
-        expect(projection).toMatchObject({
-            tasks: [
-                { enabled: false, blockedReason: expect.stringContaining('script is paused') },
-                { enabled: false, blockedReason: expect.stringContaining('script is paused') }
-            ]
-        });
+    it('keeps an interrupted recurring task scheduled and reports the run it lost', async () => {
+        const interrupted = task({ schedule: '0 9 * * *', mode: 'on-failure' });
+        await tasks.addTask(interrupted);
+        withAttentionStore(home, (store) => store.beginOccurrence(occurrenceId(interrupted)));
         await service.runOnce(at);
+        await vi.waitFor(() =>
+            expect(notifyTo).toHaveBeenCalledWith(
+                'discord',
+                expect.stringContaining('TARS stopped during this run')
+            )
+        );
+        const [saved] = await tasks.loadTasks();
+        expect(saved.enabled).toBe(true);
+        expect(Date.parse(saved.nextRun)).toBeGreaterThan(at.getTime());
         expect(executeTask).not.toHaveBeenCalled();
-        expect(executeWorkerEvent).not.toHaveBeenCalled();
-        expect((await tasks.loadTasks()).map(({ monitorScript }) => monitorScript)).toEqual([
-            'echo legacy',
-            'echo another'
-        ]);
     });
 
-    it('uses the tool-free lane for modern agent jobs and defers exact busy errors only', async () => {
-        executeWorkerEvent
+    describe('with a check script', () => {
+        const due = async () => {
+            const [saved] = await tasks.loadTasks();
+            await tasks.updateTask(saved.id, (current) => {
+                current.nextRun = new Date(Date.now() - 1_000).toISOString();
+            });
+            await service.runOnce();
+            await vi.waitFor(async () =>
+                expect(Date.parse((await tasks.loadTasks())[0].nextRun)).toBeGreaterThan(Date.now())
+            );
+            return (await tasks.loadTasks())[0];
+        };
+
+        it('asks the model only when the output changed', async () => {
+            const watched = path.join(home, 'watched.txt');
+            await fs.writeFile(watched, 'price 10');
+            await tasks.addTask(
+                task({ monitorScript: `cat ${watched}`, schedule: '0 9 * * *', mode: 'on-change' })
+            );
+            await due();
+            expect(executeTask).toHaveBeenCalledOnce();
+            expect(executeTask.mock.calls[0][0]).toContain('price 10');
+            await due();
+            expect(executeTask).toHaveBeenCalledOnce();
+            await fs.writeFile(watched, 'price 11');
+            await due();
+            expect(executeTask).toHaveBeenCalledTimes(2);
+            expect(executeTask.mock.calls[1][0]).toContain('price 11');
+        });
+
+        const baseline = 'a'.repeat(64);
+        it('reports a failed script without asking the model or accepting a new baseline', async () => {
+            await tasks.addTask(
+                task({
+                    monitorScript: 'echo broken >&2; exit 3',
+                    schedule: '0 9 * * *',
+                    mode: 'on-failure',
+                    lastMonitorHash: baseline
+                })
+            );
+            const saved = await due();
+            expect(executeTask).not.toHaveBeenCalled();
+            expect(saved).toMatchObject({
+                enabled: true,
+                failedCount: 1,
+                lastMonitorHash: baseline
+            });
+            await vi.waitFor(() =>
+                expect(notifyTo).toHaveBeenCalledWith(
+                    'discord',
+                    expect.stringContaining('Check script failed')
+                )
+            );
+        });
+
+        it('runs the script once when the owner goes first', async () => {
+            const runs = path.join(home, 'runs.txt');
+            executeTask.mockRejectedValueOnce(new ExecutionBusyError());
+            await tasks.addTask(
+                task({ monitorScript: `echo x >> ${runs}; echo changed`, schedule: '0 9 * * *' })
+            );
+            await service.runOnce(at);
+            await vi.waitFor(() => expect(executeTask).toHaveBeenCalledOnce());
+            await vi.waitFor(async () => {
+                await service.runOnce(later(60_000));
+                expect(executeTask).toHaveBeenCalledTimes(2);
+            });
+            expect(executeTask.mock.calls[1][0]).toContain('changed');
+            expect(await fs.readFile(runs, 'utf8')).toBe('x\n');
+        });
+
+        it('checks a change again when the model could not handle it', async () => {
+            executeTask.mockRejectedValueOnce(new Error('model offline'));
+            await tasks.addTask(task({ monitorScript: 'echo same', schedule: '0 9 * * *' }));
+            expect((await due()).lastMonitorHash).toBeUndefined();
+            await due();
+            expect(executeTask).toHaveBeenCalledTimes(2);
+        });
+    });
+
+    it('runs an agent job in the full-tool lane and defers exact busy errors only', async () => {
+        executeTask
             .mockRejectedValueOnce(new ExecutionBusyError())
             .mockRejectedValueOnce(new Error('provider was busy failing'));
         await tasks.addTask(task({ kind: 'agent', mode: 'on-failure' }));
         await service.runOnce(at);
-        await vi.waitFor(() => expect(executeWorkerEvent).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(executeTask).toHaveBeenCalledOnce());
+        expect(executeTask).toHaveBeenCalledWith(expect.stringContaining('Call the supplier.'), {
+            origin: 'schedule',
+            preemptible: true
+        });
         expect((await tasks.loadTasks())[0].failedCount).toBe(0);
         await service.runOnce(later(120_000));
         await vi.waitFor(() =>
@@ -203,13 +276,12 @@ describe('CronService occurrences', () => {
                 expect.stringContaining('provider was busy failing')
             )
         );
-        expect(executeTask).not.toHaveBeenCalled();
         expect((await tasks.loadTasks())[0].failedCount).toBe(1);
     });
 
     it('retains the receipt but does not alert when the owner cancels a running occurrence', async () => {
         let complete!: (value: string) => void;
-        executeWorkerEvent.mockReturnValue(
+        executeTask.mockReturnValue(
             new Promise<string>((resolve) => {
                 complete = resolve;
             })
@@ -217,7 +289,7 @@ describe('CronService occurrences', () => {
         const pending = task({ kind: 'agent' });
         await tasks.addTask(pending);
         await service.runOnce(at);
-        await vi.waitFor(() => expect(executeWorkerEvent).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(executeTask).toHaveBeenCalledOnce());
         await handleAttention(home, 'PATCH', '/v2/calendar/task-a', { enabled: false });
         complete(ok);
         await vi.waitFor(() => {
@@ -230,12 +302,5 @@ describe('CronService occurrences', () => {
         });
         expect(withAttentionStore(home, (store) => store.listInbox(later(60_000)))).toHaveLength(0);
         expect(notifyTo).not.toHaveBeenCalled();
-    });
-
-    it('rejects malformed or empty model output instead of treating it as success', () => {
-        expect(parseTaskOutcome(ok)).toMatchObject({ status: 'ok' });
-        expect(parseTaskOutcome('done')).toMatchObject({ status: 'error' });
-        expect(parseTaskOutcome(`preamble\n${ok}`)).toMatchObject({ status: 'error' });
-        expect(parseTaskOutcome('')).toMatchObject({ status: 'error' });
     });
 });

@@ -54,16 +54,53 @@
     border-top: 1px solid var(--edge);
 }
 .toolCard {
-    min-height: 30px;
+    min-height: 32px;
     gap: 8px;
 }
+.toolStep > summary {
+    cursor: pointer;
+    list-style: none;
+    border-radius: 6px;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+}
+.toolStep > summary::-webkit-details-marker {
+    display: none;
+}
+.toolStep > summary:hover .toolDetail {
+    color: var(--text);
+}
+.toolStep .toolChevron {
+    width: 13px;
+    height: 13px;
+}
+.toolStep[open] .toolChevron {
+    rotate: 180deg;
+}
 .toolLabel {
-    min-width: 0;
+    flex: none;
     color: var(--text);
 }
 .toolState {
-    min-width: 0;
+    flex: none;
+}
+.toolMore {
+    display: grid;
+    gap: 6px;
+    margin: 2px 0 9px 22px;
+    padding: 8px 10px;
+    border-left: 2px solid #4a3220;
+    background: #111113;
+    border-radius: 0 7px 7px 0;
+}
+.toolMore :is(code, samp) {
+    font: inherit;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+.toolMore code {
+    color: var(--text);
 }
 .toolGlyph {
     width: 14px;
@@ -89,13 +126,20 @@
     .toolNames {
         display: none;
     }
-    .toolCard {
-        flex-wrap: wrap;
-        row-gap: 0;
+    /* The check mark already says it. Screen readers still get the word. */
+    .toolPlain {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
     }
 }
 @media (prefers-reduced-motion: reduce) {
     .toolGlyph.tool-running {
         animation: none;
+    }
+    .toolChevron {
+        transition: none;
     }
 }

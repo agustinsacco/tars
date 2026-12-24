@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Supervisor } from '../../harness/supervisor.js';
+import { Supervisor, type OwnerTurn } from '../../harness/supervisor.js';
 import { RunCancelledError } from '../../harness/tars-engine.js';
 import { ExecutionBusyError } from '../../harness/execution-busy-error.js';
 import type { TarsEvent } from '../../types/index.js';
@@ -16,7 +16,7 @@ type EngineRun = (
     sessionId?: string,
     attachments?: unknown,
     onStatus?: unknown,
-    options?: { signal?: AbortSignal; allowedToolNames?: readonly string[] }
+    options?: { signal?: AbortSignal; beforeRequest?: () => Promise<void> }
 ) => Promise<string>;
 
 interface Gate {
@@ -44,6 +44,8 @@ describe('Supervisor scheduler', () => {
     let sessionManager: Record<string, ReturnType<typeof vi.fn>>;
     let supervisor: Supervisor;
     const order: string[] = [];
+    const ask = (text: string, extra: Partial<OwnerTurn> = {}) =>
+        supervisor.run({ text, origin: 'discord', authority: 'owner', ...extra });
 
     beforeEach(() => {
         order.length = 0;
@@ -52,6 +54,7 @@ describe('Supervisor scheduler', () => {
                 order.push(prompt);
                 return `reply to ${prompt}`;
             }),
+            turnContext: vi.fn().mockReturnValue('host facts'),
             compressSession: vi.fn().mockResolvedValue(false),
             refreshSystemInstruction: vi.fn()
         };
@@ -83,7 +86,7 @@ describe('Supervisor scheduler', () => {
         supervisor.on('idle', idle);
 
         // ACT
-        const runs = ['a', 'b', 'c'].map((text) => supervisor.run(text, vi.fn()));
+        const runs = ['a', 'b', 'c'].map((text) => ask(text));
         expect(supervisor.isBusy()).toBe(true);
         first.open();
         await Promise.all(runs);
@@ -94,47 +97,54 @@ describe('Supervisor scheduler', () => {
         expect(supervisor.isBusy()).toBe(false);
     });
 
-    it('starts waiting owner turns before waiting background work', async () => {
-        // ARRANGE
-        const first = blockFirstRun();
-        const active = supervisor.executeTask('cron active');
+    it('runs an owner turn while a scheduled task is busy, and holds the task’s next model request', async () => {
+        // ARRANGE: the task runs a long tool, then asks for its next model request
+        const tool = gate();
+        const reply = gate();
+        const steps: string[] = [];
+        engine.run.mockImplementationOnce(async (_prompt, onEvent, _sid, _a, _s, options) => {
+            await onEvent({ type: 'tool_call', toolName: 'bash' });
+            await tool.promise;
+            await options?.beforeRequest?.();
+            steps.push('task model request');
+            return 'task done';
+        });
+        engine.run.mockImplementationOnce(async () => {
+            await reply.promise;
+            steps.push('owner reply');
+            return 'hi';
+        });
+        const task = supervisor.executeTask('cron', { preemptible: true });
+        await vi.waitFor(() => expect(engine.run).toHaveBeenCalledOnce());
 
         // ACT
-        const background = supervisor.executeTask('cron queued');
-        const owner = supervisor.run('owner', vi.fn());
-        first.open();
-        await Promise.all([active, background, owner]);
+        const owner = ask('owner');
+        await vi.waitFor(() => expect(engine.run).toHaveBeenCalledTimes(2));
+        tool.open();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(steps).toEqual([]);
+        reply.open();
+        await Promise.all([owner, task]);
 
         // ASSERT
-        expect(order).toEqual(['cron active', 'owner', 'cron queued']);
+        expect(steps).toEqual(['owner reply', 'task model request']);
     });
 
     it('cancels a queued owner turn without running it', async () => {
         // ARRANGE
         const first = blockFirstRun();
-        const active = supervisor.run('active', vi.fn());
+        const active = ask('active');
         const controller = new AbortController();
-        const events: TarsEvent[] = [];
 
         // ACT
-        const queued = supervisor.run(
-            'queued',
-            (event) => events.push(event),
-            undefined,
-            undefined,
-            undefined,
-            {
-                signal: controller.signal
-            }
-        );
+        const queued = ask('queued', { signal: controller.signal });
         controller.abort();
-        await queued;
+        await expect(queued).rejects.toBeInstanceOf(RunCancelledError);
         first.open();
         await active;
 
         // ASSERT
         expect(order).toEqual(['active']);
-        expect(events).toEqual([{ type: 'error', error: 'Run cancelled.' }]);
     });
 
     it('aborts the engine signal of a running owner turn', async () => {
@@ -145,26 +155,15 @@ describe('Supervisor scheduler', () => {
             return untilAborted(options?.signal);
         });
         const controller = new AbortController();
-        const events: TarsEvent[] = [];
 
         // ACT
-        const running = supervisor.run(
-            'long',
-            (event) => events.push(event),
-            undefined,
-            undefined,
-            undefined,
-            {
-                signal: controller.signal
-            }
-        );
+        const running = ask('long', { signal: controller.signal });
         await vi.waitFor(() => expect(engineSignal).toBeDefined());
         controller.abort();
-        await running;
 
         // ASSERT
+        await expect(running).rejects.toBeInstanceOf(RunCancelledError);
         expect(engineSignal?.aborted).toBe(true);
-        expect(events).toEqual([{ type: 'error', error: 'Run cancelled.' }]);
         expect(supervisor.isBusy()).toBe(false);
     });
 
@@ -177,7 +176,7 @@ describe('Supervisor scheduler', () => {
         await vi.waitFor(() => expect(engine.run).toHaveBeenCalledOnce());
 
         // ACT
-        const owner = supervisor.run('owner', vi.fn());
+        const owner = ask('owner');
 
         // ASSERT
         await expect(worker).rejects.toBeInstanceOf(ExecutionBusyError);
@@ -189,7 +188,7 @@ describe('Supervisor scheduler', () => {
         // ARRANGE
         const release = gate();
         engine.run.mockImplementationOnce(async (_prompt, onEvent, _sid, _a, _s, options) => {
-            await onEvent({ type: 'tool_call', toolName: 'fetch_page' });
+            await onEvent({ type: 'tool_call', toolName: 'web_fetch' });
             await release.promise;
             expect(options?.signal?.aborted).toBe(false);
             return 'done';
@@ -198,7 +197,7 @@ describe('Supervisor scheduler', () => {
         await vi.waitFor(() => expect(engine.run).toHaveBeenCalledOnce());
 
         // ACT
-        const owner = supervisor.run('owner', vi.fn());
+        const owner = ask('owner');
         release.open();
 
         // ASSERT
@@ -218,7 +217,7 @@ describe('Supervisor scheduler', () => {
         await vi.waitFor(() => expect(engine.run).toHaveBeenCalledOnce());
 
         // ACT
-        const owner = supervisor.run('owner', vi.fn());
+        const owner = ask('owner');
         release.open();
 
         // ASSERT
@@ -242,7 +241,7 @@ describe('Supervisor scheduler', () => {
     it('refuses background work beyond the background queue limit', async () => {
         // ARRANGE
         const first = blockFirstRun();
-        const active = supervisor.run('owner', vi.fn());
+        const active = supervisor.executeTask('active');
         const queued = Array.from({ length: 4 }, (_, i) => supervisor.executeTask(`task ${i}`));
 
         // ACT / ASSERT
@@ -253,36 +252,18 @@ describe('Supervisor scheduler', () => {
         await Promise.all([active, ...queued]);
     });
 
-    it('narrows the background allowlist without widening it', async () => {
-        // ACT
-        await supervisor.executeTask('scoped', {
-            allowNotifications: true,
-            allowedToolNames: ['send_notification', 'bash', 'invoke_extension_tool']
-        });
-        await supervisor.executeTask('dream', { allowMemoryWrites: true });
-
-        // ASSERT
-        expect(engine.run.mock.calls[0][5]?.allowedToolNames).toEqual(['send_notification']);
-        expect(engine.run.mock.calls[1][5]?.allowedToolNames).toEqual([
-            'web_search',
-            'fetch_page',
-            'memory'
-        ]);
-    });
-
     it('retries a context overflow only when the failed attempt started no tool', async () => {
         // ARRANGE
         const overflow = new Error('request exceeds the available context size');
         engine.run.mockRejectedValueOnce(overflow);
-        const events: TarsEvent[] = [];
 
         // ACT: clean overflow is retried after forced compaction
-        await supervisor.run('clean', (event) => events.push(event));
+        await ask('clean');
         engine.run.mockImplementationOnce(async (_prompt, onEvent) => {
             await onEvent({ type: 'tool_call', toolName: 'send_notification' });
             throw overflow;
         });
-        await supervisor.run('after tool', (event) => events.push(event));
+        await expect(ask('after tool')).rejects.toThrow(overflow.message);
 
         // ASSERT
         expect(engine.compressSession).toHaveBeenCalledWith(
@@ -292,6 +273,5 @@ describe('Supervisor scheduler', () => {
         );
         expect(order).toEqual(['clean']);
         expect(engine.run).toHaveBeenCalledTimes(3);
-        expect(events.at(-1)).toEqual({ type: 'error', error: overflow.message });
     });
 });

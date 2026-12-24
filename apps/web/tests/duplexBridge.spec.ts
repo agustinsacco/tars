@@ -134,6 +134,8 @@ async function openAndroid(page: Page, short = false) {
                         pcm: btoa('\x01\x01'.repeat(short ? 3200 : 96000)),
                         done: true
                     };
+                case '/v2/events':
+                    return {};
                 default:
                     stats.errors.push('unexpected fetch');
                     return {};
