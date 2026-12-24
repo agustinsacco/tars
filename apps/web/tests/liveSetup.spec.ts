@@ -347,9 +347,10 @@ test('Voice explains interruption and speed and keeps those controls local', asy
     const voice = page.getByRole('dialog', { name: 'Voice' });
     await expect(voice).toContainText('Saved on host · All devices');
     await expect(voice).toContainText('This device · Playback');
-    await expect(voice).toContainText('0.75×–1.5×');
+    await expect(voice).toContainText('The pitch stays the same');
     await expect(voice).toContainText('doesn’t cancel work');
-    for (const ms of [60, 100, 160]) await expect(voice).toContainText(`${ms} ms`);
+    await expect(voice).toContainText('stops when it hears words');
+    await expect(voice).toContainText('Gentle waits for two words');
     await voice.getByLabel('Speaking speed').selectOption('1.5×');
     const sensitivity = voice.getByLabel('Interruption sensitivity');
     await sensitivity.selectOption('Quick');

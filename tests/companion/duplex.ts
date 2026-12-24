@@ -1,5 +1,10 @@
 import { FakeEngine } from '../../src/tests/live-fixture.js';
 import { expect, type Page } from 'playwright/test';
+
+/** Said into the simulated microphone. The journey's model answers it after a lookup. */
+export const spokenLookup = 'Can you check my latest email?';
+export const lookupAnswer = 'You have two new emails.';
+
 export async function simulatedVoice(home: string) {
     const engine = new FakeEngine();
     engine.stepMs = 65;
@@ -7,7 +12,7 @@ export async function simulatedVoice(home: string) {
         seq < 13
             ? { speaking: true, partial: 'Synthetic voice check', ms: 65 }
             : seq === 13
-              ? { speaking: false, final: 'How many workers are running?', ms: 65 }
+              ? { speaking: false, final: spokenLookup, ms: 65 }
               : { speaking: false, ms: 65 };
     await engine.start(home);
     return {
@@ -47,9 +52,11 @@ export async function exerciseDuplex(
     await expect.poll(engine.frames, { timeout: 9500 }).toBeGreaterThan(9);
     await expect(phone.getByText('Synthetic voice check', { exact: false }).first()).toBeVisible();
     const receipt = phone.getByRole('region', { name: 'Live turn' });
-    await expect(receipt).toContainText('0 TARS workers are running.');
-    await receipt.getByRole('button', { name: /Workers/i }).click();
-    await expect(receipt).toContainText('Nothing found');
+    await expect(receipt).toContainText(lookupAnswer);
+    await receipt.getByRole('button', { name: /^Used 1 tool: Mail/i }).click();
+    // The card names the lookup, never what it found.
+    await expect(receipt).toContainText('Mail headersDone');
+    await expect(receipt).not.toContainText('2 headers');
     expect(urls).toEqual(['/v2/realtime/socket']);
     if (process.env.COMPANION_SCREENSHOTS)
         await phone.screenshot({

@@ -17,8 +17,8 @@ export async function dialogue(liveReply, home) {
             ['No revises mis correos hoy', '-']
         ],
         [
-            'interrupt',
-            ['Check my recent emails', 'overlap'],
+            'confirmation',
+            ['What is an email header?', 'answer'],
             ['Yes', '-'],
             ['Check my recent emails', 'read_inbox_headers']
         ],
@@ -73,23 +73,19 @@ export async function dialogue(liveReply, home) {
                     }
                 },
                 async () => [],
-                async () => 'Offline reasoning fixture.',
-                expected === 'overlap'
+                { ask: async () => 'Offline reasoning fixture.' }
             );
             // Simulate a settled, single-source receipt to test the NEXT decision. An attempted
             // lookup in this empty home is not evidence of a successful provider response.
             const actual = reads.join(',');
             const continued = expected !== 'answer' || stages.includes('live_answer');
-            const protectedOverlap =
-                expected !== 'overlap' ||
-                (stages.includes('live_overlap') && !stages.includes('live_escalate'));
-            const allowed = ['-', 'answer', 'overlap'].includes(expected) ? '' : expected;
+            const allowed = ['-', 'answer'].includes(expected) ? '' : expected;
             console.log(
                 JSON.stringify({
                     topic,
                     index,
                     ms: Math.round(performance.now() - start),
-                    correct: actual === allowed && continued && protectedOverlap,
+                    correct: actual === allowed && continued,
                     unexpected: !!actual && actual !== allowed,
                     question: reply.trim().endsWith('?'),
                     clarification: stages.includes('live_clarify'),

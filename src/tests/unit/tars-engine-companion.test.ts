@@ -120,6 +120,44 @@ describe('TarsEngine on every surface', () => {
         });
     });
 
+    it('gets a local model ready with the exact start of the next request, and keeps nothing', async () => {
+        const { engine, faux, stream, execute, say } = setup();
+        const { signal } = new AbortController();
+        const other = () => engine.runSync('Scheduled work', undefined, { ephemeral: true });
+        faux.setResponses([
+            fauxAssistantMessage('Hi.'),
+            fauxAssistantMessage('Done.'),
+            fauxAssistantMessage([fauxToolCall('lookup', {})], { stopReason: 'toolUse' }),
+            fauxAssistantMessage('Good.')
+        ]);
+        await say('Hello', { context: facts('app', '') });
+        const before = fs.readFileSync(historyPath, 'utf8');
+        // A remote model would charge for a request nobody made.
+        const model = faux.getModel();
+        const local = vi.spyOn(faux, 'getModel');
+        local.mockReturnValue({ ...model, baseUrl: 'https://api.example.test/v1' });
+        expect(await engine.warm(session, signal)).toBe(false);
+        local.mockReturnValue({ ...model, baseUrl: 'http://127.0.0.1:8000/v1' });
+        // The model just read this conversation. Its exact state beats a warm-up.
+        expect(await engine.warm(session, signal)).toBe(false);
+        await engine.appendExchange(session, { user: 'Hi again', assistant: 'Hey.' });
+        expect(await engine.warm(session, signal)).toBe(false);
+        expect(stream).toHaveBeenCalledOnce();
+        await other();
+        const kept = fs.readFileSync(historyPath, 'utf8');
+        expect(await engine.warm(session, signal)).toBe(true);
+        expect(await engine.warm(session, signal)).toBe(false);
+        expect(fs.readFileSync(historyPath, 'utf8')).toBe(kept);
+        expect(kept).not.toBe(before);
+        expect(execute).not.toHaveBeenCalled();
+        await say('How are you?', { context: facts('voice', '') });
+        const [, , warm, next] = stream.mock.calls.map((call) => call[1]);
+        expect(stream.mock.calls[2][2]).toMatchObject({ maxTokens: 1 });
+        expect(warm.systemPrompt).toBe(next.systemPrompt);
+        expect(warm.tools).toEqual(next.tools);
+        expect(warm.messages.slice(0, -1)).toEqual(next.messages.slice(0, -1));
+    });
+
     it('tells the model why a call did not run', async () => {
         const { faux, stream, execute, say } = setup();
         faux.setResponses([

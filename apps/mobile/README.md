@@ -17,7 +17,7 @@ Install updates over the existing signed app. Do not uninstall or clear app data
 
 Use Android’s normal screenshot controls once the connected page is verified, loaded and in the foreground. No extra permission or setting is needed. Screen recording and sharing can also include whatever is visible. The launcher, pairing, QR scanner, loading screen and Recents preview stay protected.
 
-On backgrounding, the app interrupts media and hides the page. It can keep an already rendered page in memory after interruption is confirmed. No microphone permission request carries over a stop. Returning from another app or an external picker rechecks the saved pairing, pinned HTTPS identity and authenticated device before showing the page. If Android closes the renderer, reopen Tars from the launcher. No turn is automatically resent.
+On backgrounding, the app interrupts media and hides the page. It can keep an already rendered page in memory after interruption is confirmed. The screen stays on while the live socket is open (`FLAG_KEEP_SCREEN_ON`), so a long answer does not end the session. No microphone permission request carries over a stop. Returning from another app or an external picker rechecks the saved pairing, pinned HTTPS identity and authenticated device before showing the page. If Android closes the renderer, reopen Tars from the launcher. No turn is automatically resent.
 
 ## Attachments
 

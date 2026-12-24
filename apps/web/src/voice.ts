@@ -1,5 +1,6 @@
 import { ApiError, type Client, native } from './api';
 import { playSpeechStream } from './stream';
+import { speakingRate, stretchBuffer } from './stretch';
 import { maxSeconds, speechChunks, SpeechDetector, wav } from './wav';
 
 export interface AudioPrefs {
@@ -331,7 +332,7 @@ export class Voice {
                 try {
                     await playSpeechStream(this.api, text, signal, this.audio!, {
                         meter,
-                        speed: parseFloat(this.prefs.speed),
+                        speed: speakingRate(this.prefs.speed),
                         ready: () => {
                             started = true;
                             this.speaking(text, meter);
@@ -372,8 +373,7 @@ export class Voice {
             clip = (this.clip = audio.createBufferSource()),
             meter = this.meter();
         const test = this.stage!.mode === 'local clip';
-        clip.buffer = buffer;
-        clip.playbackRate.value = test ? 1 : parseFloat(this.prefs.speed);
+        clip.buffer = test ? buffer : stretchBuffer(audio, buffer, speakingRate(this.prefs.speed));
         clip.connect(meter);
         meter.connect(audio.destination);
         clip.onended = () => {

@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
+import type { SpokenPart } from './replies';
 
 declare global {
     interface Window {
@@ -89,6 +90,8 @@ export interface Turn {
     partial?: string;
     activity?: string;
     tools?: ToolCard[];
+    /** Live voice: what to read aloud so far, in order. */
+    speech?: SpokenPart[];
     id: string;
     state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
     text: string;

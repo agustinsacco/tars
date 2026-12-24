@@ -8,12 +8,10 @@ export class NativeSpeaker {
     private phase = 0;
     constructor(
         private bridge: NativeDuplex & { drain?(): Promise<void> },
-        private speed: number,
         private signal: AbortSignal,
-        private meter: (level: number) => void
+        private meter: (level: number) => void,
+        private volume: () => number = () => 1
     ) {
-        if (!Number.isFinite(speed) || speed < 0.5 || speed > 2)
-            throw Error('Invalid playback speed');
         signal.addEventListener('abort', this.flush, { once: true });
     }
 
@@ -21,19 +19,20 @@ export class NativeSpeaker {
 
     async push(buffer: AudioBuffer) {
         const input = buffer.getChannelData(0);
-        const step = (buffer.sampleRate * this.speed) / realtimeRate;
+        const step = buffer.sampleRate / realtimeRate;
         const bytes = new Uint8Array(3840); // 80 ms at 24 kHz
         const view = new DataView(bytes.buffer);
         while (this.phase < input.length) {
             const wait = this.until - performance.now() - 230;
             if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
             this.signal.throwIfAborted();
+            const volume = this.volume();
             let n = 0,
                 power = 0;
             while (n < bytes.length && this.phase < input.length) {
                 const i = Math.floor(this.phase),
                     a = input[i];
-                const sample = a + ((input[i + 1] ?? a) - a) * (this.phase - i);
+                const sample = volume * (a + ((input[i + 1] ?? a) - a) * (this.phase - i));
                 power += sample * sample;
                 view.setInt16(
                     n,

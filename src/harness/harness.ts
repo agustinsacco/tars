@@ -49,6 +49,16 @@ export interface TurnRequest {
     readonly instruction?: string;
     /** Tools the owner turned off for this kind of turn. The gate refuses them. */
     readonly disabledTools?: readonly string[];
+    /** The owner spoke over the last reply and may have missed its end. */
+    readonly interrupted?: boolean;
+}
+
+/** The owner turn the main model is on, for a voice that keeps the owner company meanwhile. */
+export interface CurrentWork {
+    readonly text: string;
+    readonly activity?: string;
+    /** How long it has been working on it. */
+    readonly ms: number;
 }
 
 /** Receives safe progress: visible text, fixed labels and redacted steps. */
@@ -201,9 +211,10 @@ function stillWaiting(request: string, reply: string): string {
 export class Harness {
     public readonly log: TurnLog;
     private readonly approvals: Approvals;
+    private current?: { readonly id: string; readonly text: string; readonly since: number };
 
     public constructor(
-        private readonly supervisor: Pick<Supervisor, 'run' | 'withOwnerSession'>,
+        private readonly supervisor: Pick<Supervisor, 'run' | 'withOwnerSession' | 'warm'>,
         private readonly engine: Pick<TarsEngine, 'executeApproved' | 'appendExchange'>,
         log?: TurnLog
     ) {
@@ -246,11 +257,17 @@ export class Harness {
                 authority: turn.authority,
                 private: turn.private,
                 instruction: turn.instruction,
+                interrupted: turn.interrupted,
                 files: turn.files,
                 attachments: turn.attachments,
                 gate: (call) => this.gate(turn, call, notes),
                 signal,
                 onStart: () => {
+                    this.current = {
+                        id: turn.id,
+                        text: isolated ? '' : turn.text,
+                        since: performance.now()
+                    };
                     handle?.start();
                     sink?.update({
                         activity: turn.files?.length ? 'Reading attachments…' : 'Working…'
@@ -276,7 +293,25 @@ export class Harness {
                 cancelled ? '' : 'TARS could not complete this turn.'
             );
             throw error;
+        } finally {
+            if (this.current?.id === turn.id) this.current = undefined;
         }
+    }
+
+    /** What the main model is doing now. An isolated turn shows only that it is busy. */
+    public working(): CurrentWork | undefined {
+        if (!this.current) return undefined;
+        const { id, text, since } = this.current;
+        return {
+            text: DLPService.scrub(text),
+            activity: this.log.get(id)?.activity,
+            ms: performance.now() - since
+        };
+    }
+
+    /** Called when a device opens TARS, so its first request does not wait for a cold model. */
+    public warm(): void {
+        void this.supervisor.warm();
     }
 
     /** The final check of one call. The model gets the reason, so it can say what is left to do. */

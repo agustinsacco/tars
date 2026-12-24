@@ -103,10 +103,13 @@ speech payloads in memory, but normal personal turns are recorded by Tars.
 - **Dictate:** choose **+ → Dictate a message** for an editable draft. Review the words and time
   before pressing Send. **Settings → Voice** has local mic and clip tests, not a host
   inference test.
-- **Interrupt:** stop playback with **Interrupt**. If speech interruption is enabled, the mic can
-  open during playback to detect a new turn. Watch the mic indicator. **End voice** stops local
-  capture and playback. Use **Cancel work** separately for an active host turn. Neither undoes
-  an action that already completed.
+- **Interrupt:** just talk, or tap **Interrupt**. TARS lowers its voice when it hears a sound and
+  stops when it recognizes words, so barking or typing doesn't cut it off. Say “stop” to silence it
+  and cancel earlier spoken requests. **Stop audio** ends capture and playback, not pending work.
+  Nothing undoes an action that already completed.
+- **Keep talking:** TARS says what it is checking and reads the answer sentence by sentence. You can
+  ask something else while it works. The first result still comes. The screen stays on while voice is
+  live.
 
 ## Tune the response
 
@@ -116,9 +119,9 @@ devices. Restart the host speech service after an upgrade. Voice Studio lets you
 and reuse a recipe. A seed controls variation, not voice identity. The same settings can sound
 different with other text or a different runtime.
 
-Open **Settings → Voice → Voice infrastructure** to download and enable recognition and local replies. Live uses Nemotron for streaming recognition, Gemma for short replies and Core for deeper questions. Voice Studio controls the speaking voice. In **Listening & recognition**, set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
+Open **Settings → Voice → Voice infrastructure** to download and enable recognition and local replies. Your main model answers live voice, with the same conversation, memory and tools as Chat. Nemotron recognizes speech. Gemma, a small local model, greets you and keeps you company while the main model works. Voice Studio controls the speaking voice. In **Listening & recognition**, set English, Spanish or automatic recognition. Increase the pause if TARS cuts you off.
 
-In personal settings, open **Intelligence** to compare Fast, Balanced and Thoughtful. Adjust the reply style, tool preferences and reasoning budget. Run a synthetic test before saving. Restore a previous version if needed. Speaking speed controls playback, not how long TARS waits for a pause. Ask “What tools can you use?” to check availability.
+In personal settings, open **Intelligence** to choose who answers by voice and which lookups voice may use. **Speaking speed** changes how fast TARS talks, not its pitch and not how long it waits for a pause. 1.0× is a normal conversation. Ask “What can you do?” to check availability.
 
 Live saves finalized speech to the shared conversation and can look things up by itself. Ask “What’s on my calendar tomorrow?” or “List skills.” Expand a tool card to check the outcome. If you ask for a change, a card shows exactly what will run. Approve or decline it in the app or on Discord. Stop audio ends listening and playback, not pending work.
 

@@ -458,8 +458,9 @@ export function Sound({
                         }
                     />
                     <small>
-                        Gentle (160 ms) ignores brief noises. Balanced (100 ms) is the default.
-                        Quick (60 ms) reacts sooner. For lookups, wait until the reply ends.
+                        TARS speaks softer when it hears a sound and stops when it hears words.
+                        Barking, typing or music alone don’t stop it. Gentle waits for two words.
+                        Quick reacts to quieter speech.
                     </small>
                 </>
             )}
@@ -470,8 +471,8 @@ export function Sound({
                 onChange={(speed) => change({ ...prefs, speed })}
             />
             <small>
-                Adjust playback (0.75×–1.5×). This won’t change how long TARS waits for you to
-                finish speaking.
+                1.0× is a normal conversation. The pitch stays the same. This won’t change how long
+                TARS waits for you to finish speaking.
             </small>
             {temporarySpeed(prefs.speed) && (
                 <small>This speed is temporary. Update the Android app to save it.</small>

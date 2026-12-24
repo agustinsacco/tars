@@ -152,6 +152,15 @@ export class TurnLog {
         return true;
     }
 
+    /** Asks turns of one origin that opened before `id` to stop. Returns whether there was one. */
+    public cancelEarlier(origin: Origin, id: string): boolean {
+        const ids = [...this.entries.keys()];
+        const earlier = ids
+            .slice(0, Math.max(0, ids.indexOf(id)))
+            .filter((other) => this.entries.get(other)?.input.origin === origin);
+        return earlier.filter((other) => this.cancel(other)).length > 0;
+    }
+
     public open(input: OpenTurn): TurnHandle {
         if (this.entries.has(input.id)) throw new Error('Turn is already open');
         const entry: Entry = {

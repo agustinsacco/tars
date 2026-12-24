@@ -20,6 +20,7 @@ import { configure } from '../../companion/preferences.js';
 import type { TarsEvent } from '../../types/index.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
+import { smallModelOnly } from '../live-fixture.js';
 import { putAttentionItem } from '../../attention/attention-service.js';
 
 type EngineRun = (
@@ -48,7 +49,8 @@ async function paired() {
     const executeApproved = vi.fn(async () => ({ text: 'Task created.', failed: false }));
     const engine = {
         run: model,
-        turnContext: (prompt: string) => MemoryBridge.open(home).recallBlock(prompt),
+        turnContext: (prompt: string, { hints }: { hints: readonly string[] }) =>
+            [MemoryBridge.open(home).recallBlock(prompt), ...hints].join('\n'),
         compressSession: async () => false,
         refreshSystemInstruction: () => undefined,
         executeApproved,
@@ -201,7 +203,8 @@ describe('companion over a paired HTTP session', () => {
         expect(model).not.toHaveBeenCalled();
     });
     it('shares automatic Live speech with every surface without attributing it to Dream', async () => {
-        const { api, committed, say, turn, model, exchanges } = await paired();
+        const { home, api, committed, say, turn, model, exchanges } = await paired();
+        await smallModelOnly(home);
         await say('List workers');
         expect((await api('history')).messages.map((m: { text: string }) => m.text)).toContain(
             'List workers'
@@ -390,23 +393,62 @@ describe('companion over a paired HTTP session', () => {
         expect((await turn('What is my address?', true)).text).toBe('Ready.');
         expect(JSON.stringify(model.mock.calls)).not.toContain(address);
     });
-    it('never authorizes a lookup or a style review from an interruption', async () => {
-        const { home, say, model } = await paired();
-        openMemoryLedger(home).remember(
-            { principal: 'owner' },
-            { kind: 'fact', value: 'Home address: 123 Example Way, Toronto' }
+    it('answers an interruption instead of asking for a repeat, and still changes nothing', async () => {
+        const { api, say, model } = await paired();
+        await api('settings', { personality: { humor: 25 } }, 'PATCH');
+        expect((await say('Set humor to 80%', { overlap: true })).text).toContain(
+            'Confirm on screen'
         );
-        for (const text of [
-            'What is my address?',
-            'Set humor to 80%',
-            'Read my calendar today',
-            'Send that email'
-        ]) {
-            const response = await say(text, { overlap: true });
-            expect(response.text).toMatch(/repeat|couldn’t process/i);
-            expect(response.tools).toBeUndefined();
-        }
-        expect(model).not.toHaveBeenCalled();
+        expect((await api('settings')).personality.humor).toBe(25);
+        const verdicts: (string | undefined)[] = [];
+        model.mockImplementationOnce(async (_text, onEvent, _sid, _files, _status, options) => {
+            verdicts.push(
+                await options?.gate?.({ id: 'c1', name: 'read_inbox_headers', args: {} }),
+                await options?.gate?.({ id: 'c2', name: 'bash', args: { command: 'ls' } })
+            );
+            await onEvent({ type: 'done' });
+            return 'Nothing new.';
+        });
+        const response = await say('No wait, check my email', { overlap: true });
+        expect(response).toMatchObject({
+            text: 'Nothing new.',
+            speech: [{ text: 'Nothing new.' }]
+        });
+        expect(verdicts).toEqual([undefined, expect.any(String)]);
+        expect(model.mock.calls[0][5]?.context).toContain(
+            'before your last reply was read to its end'
+        );
+    });
+    it('stops earlier voice work, and only that, when the owner says stop', async () => {
+        const { api, say, model } = await paired();
+        const running: AbortSignal[] = [];
+        model.mockImplementation(
+            (_text, _onEvent, _sid, _files, _status, options) =>
+                new Promise((_resolve, reject) => {
+                    const { signal } = options!;
+                    running.push(signal!);
+                    signal!.addEventListener('abort', () => reject(signal!.reason));
+                })
+        );
+        const id = randomUUID();
+        const text = 'Check my email';
+        await api('turns', { id, text, voice: { transcript: text, instructions: '', live: true } });
+        await vi.waitFor(() => expect(running).toHaveLength(1));
+        const typed = randomUUID();
+        await api('turns', { id: typed, text: 'Plan my week' });
+        // Three requests fill every spoken slot. "Stop" does not wait for one.
+        for (const text of ['And my calendar?', 'And the weather?'])
+            await api('turns', {
+                id: randomUUID(),
+                text,
+                voice: { transcript: text, instructions: '', live: true }
+            });
+        expect((await say('Okay, stop.')).text).toBe('Okay, I stopped.');
+        await vi.waitFor(async () => expect((await api('turns/' + id)).state).toBe('cancelled'));
+        await vi.waitFor(() => expect(running).toHaveLength(2));
+        expect((await api('turns/' + typed)).state).toBe('running');
+        await api(`turns/${typed}/cancel`, {});
+        expect((await say('Stop')).text).toBe('Okay.');
     });
     it('changes style from speech only after a confirmation on screen', async () => {
         const { api, say, model } = await paired();

@@ -40,6 +40,7 @@ describe('Harness', () => {
             text: 'Task created.',
             failed: false
         })),
+        warm: vi.fn(async () => true),
         appendExchange: vi.fn(
             async (_id: string, _exchange: { user: string; assistant: string }) => undefined
         )
@@ -95,6 +96,55 @@ describe('Harness', () => {
         expect(new Set(seen.map((call) => JSON.stringify(call))).size).toBe(1);
         // No surface can pass a tool list, prompt or step limit.
         expect(seen[0].options).toEqual(['context', 'files', 'gate', 'memoryRequest', 'signal']);
+    });
+
+    it('answers speech without a thinking step unless the owner asks for thought', async () => {
+        const thinks = async (text: string, origin: TurnRequest['origin'] = 'voice') => {
+            await harness.submit(
+                request({ id: 'turn-' + engine.run.mock.calls.length + '-think', text, origin })
+            );
+            return !engine.run.mock.lastCall?.[5]?.withoutThinking;
+        };
+        expect(await thinks('Check my email')).toBe(false);
+        for (const text of [
+            'Think it through before you answer',
+            'Compare the two offers',
+            'Piénsalo bien',
+            'Explícamelo paso a paso'
+        ])
+            expect(await thinks(text), text).toBe(true);
+        expect(await thinks('Check my email', 'app')).toBe(true);
+    });
+
+    it('says what the main model is on, without the words of a private turn', async () => {
+        const seen: unknown[] = [];
+        engine.run.mockImplementation(async (_text, onEvent) => {
+            seen.push(harness.working());
+            await onEvent({ type: 'done' });
+            return 'reply';
+        });
+        expect(harness.working()).toBeUndefined();
+        await harness.submit(request({ text: 'Check my email', origin: 'voice' }));
+        await harness.submit(request({ id: 'turn-0002', text: 'A secret', private: true }));
+        expect(seen).toEqual([
+            { text: 'Check my email', activity: 'Working…', ms: expect.any(Number) },
+            { text: '', activity: undefined, ms: expect.any(Number) }
+        ]);
+        expect(harness.working()).toBeUndefined();
+    });
+
+    it('gets the model ready at most once a minute and never during a turn', async () => {
+        engine.run.mockImplementationOnce(async (_text, onEvent) => {
+            harness.warm();
+            await onEvent({ type: 'done' });
+            return 'reply';
+        });
+        await harness.submit(request());
+        expect(engine.warm).not.toHaveBeenCalled();
+        engine.warm.mockRejectedValueOnce(new Error('offline'));
+        for (let i = 0; i < 3; i++) harness.warm();
+        await vi.waitFor(() => expect(engine.warm).toHaveBeenCalled());
+        expect(engine.warm).toHaveBeenCalledExactlyOnceWith('owner-session', expect.anything());
     });
 
     it('saves a memory at once only when the owner typed the request', async () => {

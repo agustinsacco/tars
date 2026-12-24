@@ -12,7 +12,7 @@ import type { Attachment, CoreMetrics } from '../gateway/gateway-types.js';
 import type { CoreStage } from '../gateway/diagnostics.js';
 import { type TarsOutputHandler, type AttachmentContext } from '../types/index.js';
 import { describeTool, verdictFor, type Authority, type Origin } from './policy.js';
-import { FILE_HINT, VOICE_HINT } from './turn-context.js';
+import { asksForThought, FILE_HINT, INTERRUPTED_HINT, VOICE_HINT } from './turn-context.js';
 import { memoryRequest } from './tools/ledger-memory-tools.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
@@ -29,6 +29,9 @@ const BACKGROUND_QUEUE_LIMIT = 4;
 const BACKGROUND_QUEUE_WAIT_MS = 10 * 60 * 1000;
 const BACKGROUND_DEADLINE_MS = 60 * 60 * 1000;
 const WORKER_EVENT_DEADLINE_MS = 5 * 60 * 1000;
+/** Opening the app checks voice often. One warm-up covers all of those checks. */
+const WARM_INTERVAL_MS = 60_000;
+const WARM_DEADLINE_MS = 60_000;
 
 export type RunPriority = 'owner' | 'background';
 
@@ -41,6 +44,8 @@ export interface OwnerTurn {
     readonly private?: boolean;
     /** Isolated turns only: how to answer without any context. */
     readonly instruction?: string;
+    /** The owner spoke over the last reply. */
+    readonly interrupted?: boolean;
     /** Files the channel saved on disk. */
     readonly attachments?: readonly AttachmentContext[];
     /** Files held in memory. Their contents are never stored. */
@@ -116,6 +121,7 @@ export class Supervisor extends EventEmitter {
     private background: ActiveRun | null = null;
     private readonly ownerQueue: QueuedRun[] = [];
     private readonly backgroundQueue: QueuedRun[] = [];
+    private warmedAt = -Infinity;
 
     constructor(
         private readonly tarsEngine: TarsEngine,
@@ -167,6 +173,27 @@ export class Supervisor extends EventEmitter {
             if (!known) await this.sessionManager.save(sessionId);
             return work(sessionId, run.controller.signal);
         });
+    }
+
+    /**
+     * Gets the shared conversation ready in a local model's prompt cache. After other work used the
+     * model, reading it again can take ten seconds, which the owner would hear as silence. It never
+     * takes a lane: a real turn that arrives meanwhile needs the same prefix.
+     */
+    public async warm(): Promise<void> {
+        const now = performance.now();
+        if (this.active !== null || now - this.warmedAt < WARM_INTERVAL_MS) return;
+        this.warmedAt = now;
+        try {
+            const sessionId = await this.sessionManager.load();
+            if (!sessionId) return;
+            if (await this.tarsEngine.warm(sessionId, AbortSignal.timeout(WARM_DEADLINE_MS)))
+                logger.info(
+                    `🔥 Shared conversation ready in ${Math.round(performance.now() - now)}ms`
+                );
+        } catch (error: unknown) {
+            logger.debug(`Warm-up skipped: ${DLPService.scrub(getErrorMessage(error))}`);
+        }
     }
 
     /**
@@ -245,6 +272,7 @@ export class Supervisor extends EventEmitter {
             at: new Date(),
             hints: [
                 ...(turn.origin === 'voice' ? [VOICE_HINT] : []),
+                ...(turn.interrupted ? [INTERRUPTED_HINT] : []),
                 ...(turn.files?.length || turn.attachments?.length ? [FILE_HINT] : [])
             ]
         });
@@ -372,6 +400,8 @@ export class Supervisor extends EventEmitter {
                         context,
                         gate: turn.gate,
                         files: turn.files,
+                        ...(turn.origin === 'voice' &&
+                            !asksForThought(turn.text) && { withoutThinking: true }),
                         // Only the owner's typed words save a memory at once. Speech can be
                         // misheard and another agent writes relay messages: both only suggest.
                         memoryRequest:

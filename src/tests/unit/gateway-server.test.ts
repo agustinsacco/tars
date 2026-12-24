@@ -409,6 +409,7 @@ describe('GatewayServer', () => {
             id: 'turn-live-1',
             state: 'done',
             text: 'echo: hello',
+            speech: [{ text: 'echo: hello' }],
             tools: [card]
         });
         expect((await send(port, '/v2/history', { token })).json().messages).toEqual([

@@ -28,6 +28,7 @@ async function openAndroid(page: Page, short = false) {
             drainToken: 0,
             diagnostics: [] as { event: string; turnId?: string }[],
             peak: 0,
+            words: undefined as string | undefined,
             queued: 0,
             stop: 0,
             closed: 0,
@@ -71,8 +72,8 @@ async function openAndroid(page: Page, short = false) {
                             seq: req.seq,
                             pcm: '',
                             ms: 63,
-                            speaking: req.seq === 0,
-                            partial: req.seq === 0 ? 'Check' : undefined,
+                            speaking: req.seq === 0 || (!req.muted && !!stats.words),
+                            partial: req.seq === 0 ? 'Check' : req.muted ? undefined : stats.words,
                             final: req.seq === 2 ? 'Check calendar' : req.muted ? 'Echo' : undefined
                         })
                     );
@@ -131,7 +132,7 @@ async function openAndroid(page: Page, short = false) {
                     stats.speech.push(body.text);
                     return {
                         id: 'answer',
-                        pcm: btoa('\x01\x01'.repeat(short ? 3200 : 96000)),
+                        pcm: btoa('\x01\x01'.repeat(short ? 3200 : 240000)),
                         done: true
                     };
                 case '/v2/events':
@@ -187,12 +188,20 @@ test('Android transport clocks 385 ms round trips, reads matched replies and fen
             voice: { live: true, instructions: '', transcript: 'Check calendar' }
         }
     ]);
-    await page.evaluate(() => {
-        const w = window as any;
-        for (let n = 0; n < 6; n++) w.emit('pcm', btoa('\x01\x60'.repeat(480)));
-    });
+    const loud = () =>
+        page.evaluate(() => {
+            const w = window as any;
+            for (let n = 0; n < 6; n++) w.emit('pcm', btoa('\x01\x60'.repeat(480)));
+        });
+    const events = async () => (await snapshot()).diagnostics.map((d: any) => d.event);
+    await loud();
+    await expect.poll(events).toContain('noise_ignored');
+    expect((await snapshot()).flushes).toBe(0);
+    await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
+    await page.evaluate(() => ((window as any).stats.words = 'Hold on'));
+    await loud();
     await expect.poll(async () => (await snapshot()).flushes).toBe(1);
-    await expect(page.getByText('Listening', { exact: true })).toBeVisible({ timeout: 1800 });
+    await expect(page.getByRole('heading', { name: 'Hearing you' })).toBeVisible();
     await page.evaluate(() => {
         const w = window as any;
         window.dispatchEvent(new Event('tars:interrupt'));
@@ -257,7 +266,7 @@ test('older APKs without drain use an estimate and still flush on interruption',
         play: (pcm: string) => packets.push(pcm),
         flush: () => flushes++
     } as unknown as NativeDuplex;
-    const speaker = new NativeSpeaker(bridge, 1, control.signal, () => {});
+    const speaker = new NativeSpeaker(bridge, control.signal, () => {});
     const buffer = {
         sampleRate: 24000,
         getChannelData: () => new Float32Array(480)

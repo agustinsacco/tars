@@ -72,7 +72,7 @@ class CompanionActivity : Activity() {
     private var micPermissionPending = false
     private var picker: CompanionPicker? = null
     private val audio by lazy { checkNotNull(getSystemService(AudioManager::class.java)) }
-    private val duplex by lazy { CompanionDuplex(audio, ::duplexEvent) }
+    private val duplex by lazy { CompanionDuplex(audio, ::keepAwake, ::duplexEvent) }
     private var duplexReply: JavaScriptReplyProxy? = null
     private var duplexMic: Long? = null
     private var duplexMicPending = false
@@ -377,6 +377,12 @@ class CompanionActivity : Activity() {
                 }
             }
         }
+    }
+
+    // Voice stops when the screen turns off, so a hands-free conversation must keep it on.
+    private fun keepAwake(live: Boolean) {
+        if (live) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     private fun duplexEvent(event: JSONObject) {

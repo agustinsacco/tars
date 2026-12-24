@@ -42,7 +42,6 @@ interface Intelligence {
     endpoint: 'fixed' | 'adaptive';
 }
 export interface IntelligenceView {
-    coreFirst?: boolean;
     revision: string;
     settings: Intelligence;
     presets: Record<Preset, Intelligence>;
@@ -471,44 +470,32 @@ export function LiveIntelligence({ open }: { open: (section: Section) => void })
                         context · {settings.endpoint === 'fixed' ? 'Fixed' : 'Adaptive'} pause
                     </b>
                     <small id="live-preset-hint">
-                        Fast favors short answers. Thoughtful allows longer replies and more
-                        history. Balanced is the default. Presets can change when Live asks Core for
-                        help, but keep Core off if disabled. Instructions and tools stay the same.
+                        These set how Gemma answers. Fast uses Gemma only. Thoughtful allows longer
+                        replies and more history. Balanced is the default. A preset never turns the
+                        main model back on. Instructions and tools stay the same.
                     </small>
                 </div>
                 <label className="field">
-                    Ask Core for help
+                    Who answers by voice
                     <select
-                        aria-label="Ask Core for help"
+                        aria-label="Who answers by voice"
                         aria-describedby="live-core-hint"
-                        value={core}
+                        value={core === 'off' ? 'off' : 'on'}
                         onChange={(e) =>
                             reset({
                                 ...settings,
                                 preset: 'Custom',
-                                core: e.target.value as Intelligence['core']
+                                core: e.target.value === 'off' ? 'off' : 'adaptive'
                             })
                         }
                     >
-                        <option value="off">Instant · Gemma only</option>
-                        <option value="adaptive">Adaptive · Ask Core when needed</option>
-                        {view.coreFirst && (
-                            <option value="first">Core first · Prefer deeper answers</option>
-                        )}
-                        {(!view.coreFirst || core === 'frequent') && (
-                            <option value="frequent">Frequent · Longer questions</option>
-                        )}
+                        <option value="on">Main model · Same TARS as in Chat</option>
+                        <option value="off">Gemma only · Small and local</option>
                     </select>
                     <small id="live-core-hint">
-                        {core === 'first'
-                            ? 'Prefer Core for eligible general questions, not greetings or personal lookups.'
-                            : core === 'off'
-                              ? 'Keep Live answers with local Gemma. Enabled lookups can still run.'
-                              : core === 'frequent'
-                                ? 'Ask Core for harder questions and more often for longer requests.'
-                                : 'Start with local Gemma and ask Core for help with harder questions.'}{' '}
-                        Core uses your chat model and may take longer. Live asks Core without giving
-                        it tools.
+                        {core === 'off'
+                            ? 'Gemma answers alone. It can chat and use the lookups you enabled, but it misunderstands more and can’t change anything.'
+                            : 'Your chat model answers with the whole conversation, memory and tools. Gemma greets you and talks with you while it works. A change waits for your OK on screen.'}
                     </small>
                 </label>
                 <label className="field">

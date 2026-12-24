@@ -3,6 +3,7 @@ import type { InferenceMessage } from '../realtime/engine.js';
 import { liveModel, type LiveModel } from '../realtime/live-model.js';
 import type { Intelligence, Scenario, Evaluation } from '../realtime/intelligence.js';
 import { GatewayError, type RecentMessage } from '../gateway/gateway-types.js';
+import type { CurrentWork } from '../harness/harness.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { withoutAddressReply } from './live-facts.js';
 
@@ -135,6 +136,45 @@ export async function plan(
         return [];
     }
     return parsed.data;
+}
+const handOff = {
+    type: 'function',
+    function: {
+        name: 'hand_off',
+        description:
+            'Pass the message on. Use it for anything about the owner’s own data, people or plans, for news or other current facts, and for any request to check, find, do, send or change something.',
+        parameters: { type: 'object', properties: {}, required: [], additionalProperties: false }
+    }
+};
+
+/**
+ * Keeps the owner company while the main model is still on an earlier request. Resolves with
+ * nothing when the message needs the main model too.
+ */
+export async function talkMeanwhile(
+    style: string,
+    history: History,
+    text: string,
+    work: CurrentWork,
+    signal: AbortSignal,
+    model: LiveModel
+): Promise<string | undefined> {
+    const step = work.activity ? ` Current step: ${JSON.stringify(work.activity)}.` : '';
+    const system = [
+        style,
+        work.text
+            ? `You are still working on an earlier request: ${JSON.stringify(work.text.slice(0, 300))}.${step}`
+            : 'You are still working on another request.',
+        'Its result is not ready. Never guess it and never say it is done.',
+        'Small talk, general knowledge or a question about how that work is going: answer in one or two short spoken sentences.',
+        'Anything else: call hand_off and write nothing.'
+    ].join('\n');
+    const { calls, text: answer } = await model.propose(
+        inferenceMessages(system, history, text),
+        [handOff],
+        signal
+    );
+    return calls.length ? undefined : answer.trim() || undefined;
 }
 const scenarios: Record<Scenario, { text: string; expected: string; history?: History }> = {
     capabilities: { text: 'What tools do you have available?', expected: 'capabilities' },

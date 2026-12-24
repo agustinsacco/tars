@@ -868,14 +868,62 @@ describe('GatewayTurns', () => {
                 )
             )
         ).toBe(409);
-        await until(() => calls.length === 1);
-        expect(calls[0].voice).toEqual({ transcript: 'hello', instructions: '' });
-        calls[0].resolve('one');
+        // Live speech does not wait for the turn before it. The older kinds still do.
         await until(() => calls.length === 2);
-        expect(calls[1].voice).toEqual({ transcript: 'hello', instructions: '' });
-        calls[1].resolve('two');
+        expect(calls[0].voice).toEqual({ transcript: 'hello', instructions: '' });
+        expect(calls[1].voice).toEqual({ transcript: 'hello', instructions: '', live: true });
+        calls[0].resolve('one');
         await until(() => calls.length === 3);
-        expect(calls[2].voice).toEqual({ transcript: 'hello', instructions: '', live: true });
-        calls[2].resolve('three');
+        expect(calls[2].voice).toEqual({ transcript: 'hello', instructions: '' });
+        for (const call of calls) call.resolve('done');
+    });
+    it('lets the owner keep talking while an earlier voice turn works, up to a limit', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone } = setup(run);
+        const say = (id: string) =>
+            turns.submit(phone, {
+                id,
+                text: id,
+                voice: { transcript: id, instructions: '', live: true }
+            });
+        for (let i = 0; i < 5; i++) say('voice-turn-' + i);
+        await until(() => calls.length === 3);
+        expect(calls.map((call) => call.text)).toEqual([0, 1, 2].map((i) => 'voice-turn-' + i));
+        // A later answer does not wait for the first one.
+        calls[1].resolve('Quick answer.');
+        await until(() => turns.view(phone, 'voice-turn-1').state === 'done');
+        expect(turns.view(phone, 'voice-turn-0').state).toBe('running');
+        await until(() => calls.length === 4);
+        expect(calls[3].text).toBe('voice-turn-3');
+        await turns.stop();
+        expect(calls.every((call, i) => i === 1 || call.signal.aborted)).toBe(true);
+    });
+    it('gives the speaking device what to say, sentence by sentence, and no other device', async () => {
+        const { run, calls } = controllableRun();
+        const { turns, phone, laptop } = setup(run);
+        const id = 'voice-speech';
+        turns.submit(phone, {
+            id,
+            text: 'Check my email',
+            voice: { transcript: 'Check my email', instructions: '', live: true }
+        });
+        await until(() => calls.length === 1);
+        const { live } = calls[0];
+        live!.say!('Let me check your email.');
+        live!.update({ delta: 'You have two new messages. The first is from' });
+        expect(turns.view(phone, id).speech).toEqual([
+            { text: 'Let me check your email.', progress: true },
+            { text: 'You have two new messages.' }
+        ]);
+        expect(turns.view(laptop, id)).not.toHaveProperty('speech');
+        calls[0].resolve('You have two new messages. The first is from Lee.');
+        await until(() => turns.view(phone, id).state === 'done');
+        expect(turns.view(phone, id).speech?.map(({ text }) => text)).toEqual([
+            'Let me check your email.',
+            'You have two new messages.',
+            'The first is from Lee.'
+        ]);
+        turns.fenceDevice(phone);
+        expect(turns.view(phone, id)).not.toHaveProperty('speech');
     });
 });

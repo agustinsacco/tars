@@ -19,7 +19,7 @@ import {
     formatSkillsForPrompt
 } from '@earendil-works/pi-coding-agent';
 import { EventEmitter } from 'events';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { z } from 'zod';
 import { type Config as TarsConfig } from '../config/config.js';
 import logger from '../utils/logger.js';
@@ -96,6 +96,8 @@ export interface EngineRunOptions {
     readonly files?: readonly Attachment[];
     /** Final authorization of one call. Resolves with a reason when the call must not run. */
     readonly gate?: (call: GatedCall) => Promise<string | undefined> | string | undefined;
+    /** Skips the configured thinking step, so a spoken answer can start at once. */
+    readonly withoutThinking?: boolean;
     /** What the owner's own message asked memory to do. Absent: every write is a suggestion. */
     readonly memoryRequest?: MemoryRequest;
     /** Awaited before each model request, so background work can let the owner go first. */
@@ -536,6 +538,8 @@ export function resolveSessionHistoryPath(chatsDir: string, sessionId: string): 
  * Operates within the ~/.tars isolated environment.
  */
 export class TarsEngine extends EventEmitter {
+    /** The shared conversation as the chat model read it last. Unset after any other work. */
+    private lastRead?: { readonly key: string; readonly count: number };
     private initialized = false;
     private currentSessionId: string | null = null;
     private channelManager?: NotificationChannel;
@@ -761,6 +765,7 @@ export class TarsEngine extends EventEmitter {
 
         const sid = SessionIdSchema.parse(sessionId || this.currentSessionId || uuidv4());
         if (!options.ephemeral) this.currentSessionId = sid;
+        this.lastRead = undefined;
 
         // Load history messages
         const history = options.ephemeral ? [] : await this.loadHistory(sid);
@@ -787,7 +792,10 @@ export class TarsEngine extends EventEmitter {
         }
         // Models without reasoning support ignore the effort parameter; keep the
         // request identical to the historical no-reasoning payload for them.
-        const thinkingLevel = model.reasoning ? (this.tarsConfig.piThinkingLevel ?? 'off') : 'off';
+        const thinkingLevel =
+            model.reasoning && !options.withoutThinking
+                ? (this.tarsConfig.piThinkingLevel ?? 'off')
+                : 'off';
 
         // Build target Agent. The gate, not the tool list, tells authorities apart.
         const tools = this.allTools.filter(
@@ -1067,7 +1075,12 @@ export class TarsEngine extends EventEmitter {
 
             const reply = finalAssistantText(turnMessages);
             // Tool calls and results stay for every surface, so a follow-up can use them.
-            if (!options.ephemeral) await persist(agent.state.messages);
+            if (!options.ephemeral) {
+                await persist(agent.state.messages);
+                // File contents are not stored, so the model read something else than the history.
+                if (!hasFiles && !promptImages.length)
+                    this.lastRead = this.prefixOf(systemPrompt, await this.loadHistory(sid));
+            }
 
             // Sum usage stats from all newly added assistant messages in this turn
             let totalInput = 0;
@@ -1176,6 +1189,59 @@ export class TarsEngine extends EventEmitter {
         options: EngineRunOptions = {}
     ): Promise<string> {
         return this.run(prompt, () => undefined, sessionId, undefined, undefined, options);
+    }
+
+    /**
+     * Has a local model read the shared conversation now, so the next request only adds a few words
+     * to a prompt it already holds. Sends the same prefix as a turn, keeps nothing and runs nothing.
+     * Skipped when the conversation is what the model read last, because its exact state is better,
+     * and for a remote model, which would charge for it.
+     */
+    public async warm(sessionId: string, signal: AbortSignal): Promise<boolean> {
+        if (!this.initialized) await this.initialize();
+        const model = await this.modelSource.getModel('chat');
+        if (!isLocalEndpoint(model.baseUrl)) return false;
+        await this.ensureWorkspaceSnapshot();
+        const systemPrompt = this.getSystemPrompt({ recallWorkspace: true });
+        const messages = await this.loadHistory(sessionId);
+        const { lastRead } = this;
+        if (
+            lastRead &&
+            this.prefixOf(systemPrompt, messages.slice(0, lastRead.count)).key === lastRead.key
+        )
+            return false;
+        const agent = this.agentFactory({
+            sessionId,
+            initialState: {
+                systemPrompt,
+                model,
+                thinkingLevel: 'off',
+                tools: this.allTools,
+                messages: [...messages]
+            },
+            beforeToolCall: async () => ({ block: true, reason: 'Not a turn.', terminate: true }),
+            streamFn: (streamModel, context, streamOptions) =>
+                this.modelSource.stream(streamModel, context, { ...streamOptions, maxTokens: 1 })
+        });
+        const abort = (): void => agent.abort();
+        signal.addEventListener('abort', abort, { once: true });
+        try {
+            signal.throwIfAborted();
+            await agent.prompt([{ role: 'user', content: '.', timestamp: Date.now() }]);
+            if (signal.aborted || agent.state.errorMessage) return false;
+            this.lastRead = this.prefixOf(systemPrompt, messages);
+            return true;
+        } finally {
+            signal.removeEventListener('abort', abort);
+        }
+    }
+
+    private prefixOf(systemPrompt: string, messages: readonly AgentMessage[]) {
+        const tools = this.allTools.map(({ name }) => name);
+        const key = createHash('sha256')
+            .update(JSON.stringify([systemPrompt, tools, messages]))
+            .digest('hex');
+        return { key, count: messages.length };
     }
 
     /**

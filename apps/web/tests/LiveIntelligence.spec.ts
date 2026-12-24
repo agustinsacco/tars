@@ -115,14 +115,14 @@ test('presets preserve restrictions, save against the edited revision and explic
         'true'
     );
     await panel.getByText('Thinking & context').click();
-    await panel.getByLabel('Ask Core for help').selectOption('off');
+    await panel.getByLabel('Who answers by voice').selectOption('off');
     await panel.getByText(/Read-only tools ·/).click();
     await panel.getByRole('switch', { name: /Automatic tool use/ }).click();
     await panel.getByRole('switch', { name: /Mail headers/ }).click();
     await panel.getByLabel('Live instructions').fill('Use a short example.');
     await panel.getByRole('button', { name: 'Fast' }).click();
     await panel.getByRole('button', { name: 'Thoughtful' }).click();
-    await expect(panel.getByLabel('Ask Core for help')).toHaveValue('off');
+    await expect(panel.getByLabel('Who answers by voice')).toHaveValue('off');
     await expect(panel.getByLabel('Context budget')).toHaveValue('16384');
     await expect(panel.getByRole('switch', { name: /Mail headers/ })).not.toBeChecked();
     await panel.getByText('Reply length & sampling').click();
@@ -166,12 +166,7 @@ test('draft controls stay local until a synthetic test or save and show the sepa
     await expect(panel).toContainText('830 ms');
     await expect(panel).toContainText('next Live turn on all devices');
     await expect(panel).toContainText('End of speech changes when you start a new session');
-    await expect(
-        panel.getByLabel('Ask Core for help').locator('option[value="first"]')
-    ).toHaveCount(0);
-    await expect(
-        panel.getByLabel('Ask Core for help').locator('option[value="frequent"]')
-    ).toHaveCount(1);
+    await expect(panel.getByLabel('Who answers by voice')).toHaveValue('on');
     const input = panel.getByLabel('Live instructions');
     await input.fill('a'.repeat(801));
     await expect(input).toHaveValue('a'.repeat(800));
@@ -373,21 +368,21 @@ test('an incompatible host does not expose controls or issue writes until an exp
     expect(writes).toEqual([]);
 });
 
-test('Core first is host-gated and opening Intelligence from Voice preserves a saved Frequent route', async ({
+test('opening Intelligence from Voice keeps a route saved by an older version', async ({
     page
 }) => {
     const { settings, state, panel, writes } = await launch(page);
-    state.coreFirst = true;
     state.settings = { ...balanced, core: 'frequent' };
     await settings.click();
     await page.getByRole('button', { name: /^Voice Voice Studio/ }).click();
     await page.getByRole('dialog').getByText('Intelligence', { exact: true }).click();
-    const route = panel.getByLabel('Ask Core for help');
-    await expect(route).toHaveValue('frequent');
-    await route.selectOption('first');
-    await expect(panel).toContainText('not greetings or personal lookups');
-    await expect(panel).toContainText('without giving it tools');
+    const route = panel.getByLabel('Who answers by voice');
+    await expect(route).toHaveValue('on');
+    await expect(panel).toContainText('with the whole conversation, memory and tools');
+    await expect(panel.getByRole('button', { name: 'Save settings' })).toBeDisabled();
+    await route.selectOption('off');
+    await expect(panel).toContainText('Gemma answers alone');
     await panel.getByRole('button', { name: 'Discard' }).click();
-    await expect(route).toHaveValue('frequent');
+    await expect(route).toHaveValue('on');
     expect(writes).toEqual([]);
 });

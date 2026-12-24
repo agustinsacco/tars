@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TurnGate, matchesPlayback } from '../src/turnGate.ts';
+import { TurnGate } from '../src/turnGate.ts';
 import { AudioWindow } from '../src/frameClock.ts';
 
 const input = new Float32Array(480).fill(0.052);
@@ -49,8 +49,24 @@ test('speech at playback end is not held behind a fresh silence timer', () => {
         gate.reset();
         assert.ok(!gate.overlap);
     }
-    assert.ok(matchesPlayback('LA salsa.', 'Aquí está la salsa.'));
-    assert.ok(!matchesPlayback('No, la salsa', 'Aquí está la salsa.'));
+});
+
+test('a sound without words raises the bar for a few seconds, never above a clear voice', () => {
+    const gate = new TurnGate();
+    const step = (level: number) => gate.step(quiet, 20, level, true, 0.05, 100, true).pass;
+    const opens = (level: number) => {
+        for (let i = 0; i < 8; i++) if (step(level)) return true;
+        return false;
+    };
+    assert.ok(opens(0.03));
+    for (let i = 0; i < 30; i++) step(0.03);
+    gate.ignore();
+    assert.ok(!gate.overlap);
+    assert.equal(opens(0.03), false, 'the same hum opens the gate again');
+    assert.ok(opens(0.09), 'a voice no longer opens the gate');
+    gate.finish();
+    for (let i = 0; i < 500; i++) step(0);
+    assert.ok(opens(0.03), 'the bar never comes back down');
 });
 
 test('one virtual hour with repeated one-second stalls: six on the wire, no repeats, no loss', () => {

@@ -14,6 +14,7 @@ import {
 import { ConnectorError, inboxRange } from '../../../connectors/types.js';
 import { handleAccountManagement } from '../../../connectors/management.js';
 import { liveReply } from '../../../companion/live-turn.js';
+import { smallModelOnly } from '../../live-fixture.js';
 
 const WINDOW = { from: '2026-12-19T09:00:00Z', to: '2026-12-20T09:00:00Z' };
 const START = '2026-12-19T10:00:00.000Z';
@@ -547,6 +548,7 @@ if (resource === 'calendarList' && method === 'get') {
                     })
                 ])
             });
+            await smallModelOnly(home);
             const trace = vi.fn();
             await liveReply(
                 home,
@@ -554,7 +556,7 @@ if (resource === 'calendarList' && method === 'get') {
                 new AbortController().signal,
                 { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
-                vi.fn()
+                { ask: vi.fn() }
             );
             expect(trace).toHaveBeenCalledWith('tool_end', 'upcoming_calendar');
             const result = await liveReply(
@@ -563,7 +565,7 @@ if (resource === 'calendarList' && method === 'get') {
                 new AbortController().signal,
                 { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
-                vi.fn()
+                { ask: vi.fn() }
             );
             const inbox = await liveReply(
                 home,
@@ -571,7 +573,7 @@ if (resource === 'calendarList' && method === 'get') {
                 new AbortController().signal,
                 { turnId: 'turn', attachments: [], update() {}, trace },
                 undefined,
-                vi.fn()
+                { ask: vi.fn() }
             );
             expect(inbox).toContain('“Garden club”');
             expect(trace).toHaveBeenCalledWith('tool_end', 'read_inbox_headers');
