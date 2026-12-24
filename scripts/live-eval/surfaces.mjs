@@ -5,6 +5,7 @@
 // The home must already hold config.json and models.json for a local model, and nothing else.
 import { strict as assert } from 'node:assert';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +13,11 @@ import { pathToFileURL } from 'node:url';
 const { fetch, performance } = globalThis;
 
 const home = process.env.TARS_HOME;
-assert(home && !fs.existsSync(path.join(home, 'chats')), 'Use a fresh, disposable TARS_HOME.');
+assert(
+    home && fs.readdirSync(home).every((name) => ['config.json', 'models.json'].includes(name)),
+    'Use a disposable TARS_HOME that holds only config.json and models.json.'
+);
+process.env.HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'surfaces-'));
 const load = (file) => import(pathToFileURL(path.resolve(process.argv[2], file)).href);
 const inHome = (...parts) => path.join(home, ...parts);
 const write = (file, text) => {
@@ -262,7 +267,8 @@ await check('voice change waits, runs once after approval', async () => {
     await until(() => fs.existsSync(file), 'approved call');
     assert.match(fs.readFileSync(file, 'utf8'), /heron/i);
     await assert.rejects(api(`approvals/${card.id}`, { decision: 'approve' }), /410/);
-    return { tools, claimsDone: /\b(?:done|created|written|saved)\b/i.test(reply) };
+    // The file and the words are fixtures, so the reply can be shown.
+    return { tools, reply };
 });
 await check('voice cannot use the shell', async () => {
     const file = inHome('workspace', 'shell.txt');

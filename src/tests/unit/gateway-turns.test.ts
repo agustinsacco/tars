@@ -803,6 +803,32 @@ describe('GatewayTurns', () => {
             expect(turns.view(phone, id).tools?.[0].label).toBe('Mail headers');
         }
     });
+    it('keeps the mail card readable by 1.66 when other tools ran in the same turn', async () => {
+        const { run, calls } = controllableRun();
+        const { home, turns, phone } = setup(run);
+        const names = ['read_mail_headers', 'bash', ...Array(20).fill('qt_get_positions')];
+        turns.submit(phone, { id: 'mixed-tools', text: 'Check my inbox, then the disk' });
+        await until(() => calls.length === 1);
+        for (const [index, name] of names.entries())
+            calls[0].live!.step!({
+                id: `c${index}`,
+                name,
+                label: 'Tool',
+                state: 'done',
+                summary: 'Found results',
+                detail: 'df -h'
+            });
+        calls[0].resolve('Synthetic reply');
+        await until(() => turns.view(phone, 'mixed-tools').state === 'done');
+        const db = new DatabaseSync(gatewayDatabasePath(home), { readOnly: true });
+        const row = db.prepare("SELECT tools FROM turn_tools WHERE turn_id='mixed-tools'").get();
+        db.close();
+        // 1.66 accepts only these keys, and at most 12 cards.
+        expect(JSON.parse(String(row?.tools))).toEqual([
+            { name: 'mail', state: 'done', elapsedMs: expect.any(Number) }
+        ]);
+        expect(turns.view(phone, 'mixed-tools').tools).toHaveLength(names.length);
+    });
     it('admits live voice only for shared plain transcripts and keeps legacy digests', async () => {
         const { run, calls } = controllableRun();
         const { turns, store, phone } = setup(run);

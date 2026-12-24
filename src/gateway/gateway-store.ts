@@ -17,6 +17,7 @@ import {
     MAX_TOOL_ACTIVITY,
     TOOL_ACTIVITY_LABELS,
     isToolActivityName,
+    isToolActivitySummary,
     type RecentMessage,
     type ToolActivity
 } from './gateway-types.js';
@@ -162,14 +163,33 @@ const StoredTools = z
     .min(1)
     .max(MAX_TOOL_ACTIVITY);
 
-/**
- * TARS 1.66 reads only the five fixed cards, without a label, and uses the mail card to keep
- * subjects out of later prompts. Write those cards its way, so a rollback keeps that protection.
- */
-function storedTool({ label, ...tool }: StoredToolActivity): z.infer<typeof StoredTools>[number] {
+type StoredTool = z.infer<typeof StoredTools>[number];
+
+function storedTool({ label, ...tool }: StoredToolActivity): StoredTool {
     if (/^read_(?:mail|inbox)_headers$/.test(tool.name)) return { ...tool, name: 'mail' };
     return isToolActivityName(tool.name) ? tool : { ...tool, label };
 }
+
+/**
+ * The same cards for TARS 1.66, which drops a whole row when one card is not one of its own. It uses
+ * the mail card to keep subjects out of later prompts, so a rollback must still find that card. In a
+ * mixed turn only the mail card is kept, without its summary: 1.66 then never treats it as current.
+ */
+function legacyTools(cards: readonly StoredTool[]): StoredTool[] {
+    const known = cards.length <= 12 && cards.every(({ name }) => isToolActivityName(name));
+    return (known ? cards : cards.filter(({ name }) => name === 'mail').slice(0, 12)).map(
+        ({ name, state, elapsedMs, summary }) => ({
+            name,
+            state,
+            elapsedMs,
+            ...(known && isToolActivitySummary(summary) && { summary })
+        })
+    );
+}
+
+/** The cards of one turn. Turns from TARS 1.66 have only the older row. */
+const cardsOf = (turn: string): string =>
+    `COALESCE((SELECT cards FROM turn_cards WHERE turn_cards.turn_id=${turn}), (SELECT tools FROM turn_tools WHERE turn_tools.turn_id=${turn}))`;
 
 /** Tolerates a corrupt or foreign row by omitting its cards, never failing history. */
 function readTools(json: string | null): ToolActivity[] | undefined {
@@ -307,6 +327,7 @@ export class GatewayStore {
             -- Additive within schema 4: older releases ignore it, so rolling back keeps working.
             CREATE TABLE IF NOT EXISTS live_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id));
             CREATE TABLE IF NOT EXISTS turn_sources(turn_id TEXT PRIMARY KEY REFERENCES turns(id), origin TEXT NOT NULL, sender TEXT);
+            CREATE TABLE IF NOT EXISTS turn_cards(turn_id TEXT PRIMARY KEY REFERENCES turns(id), cards TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS turn_tools(turn_id TEXT PRIMARY KEY REFERENCES turns(id), tools TEXT NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
@@ -636,17 +657,23 @@ export class GatewayStore {
                     .run(`${id}.assistant`, id, result, now);
             // Invalid cards are dropped rather than failing the state change.
             const cards = tools?.length ? StoredTools.safeParse(tools.map(storedTool)) : undefined;
-            if (cards?.success && state !== 'running' && !turn.isPrivate)
+            if (cards?.success && state !== 'running' && !turn.isPrivate) {
                 this.db
-                    .prepare('INSERT OR REPLACE INTO turn_tools(turn_id, tools) VALUES (?,?)')
+                    .prepare('INSERT OR REPLACE INTO turn_cards(turn_id, cards) VALUES (?,?)')
                     .run(id, JSON.stringify(cards.data));
+                const legacy = legacyTools(cards.data);
+                if (legacy.length)
+                    this.db
+                        .prepare('INSERT OR REPLACE INTO turn_tools(turn_id, tools) VALUES (?,?)')
+                        .run(id, JSON.stringify(legacy));
+            }
             return true;
         });
     }
     /** Tool cards of a terminal shared turn, if any were recorded. */
     turnTools(id: string): ToolActivity[] | undefined {
-        const row = this.db.prepare('SELECT tools FROM turn_tools WHERE turn_id=?').get(id);
-        return row ? readTools(z.object({ tools: z.string() }).parse(row).tools) : undefined;
+        const row = this.db.prepare(`SELECT ${cardsOf('?1')} AS tools`).get(id);
+        return readTools(z.object({ tools: z.string().nullable() }).parse(row).tools);
     }
     /**
      * Ephemeral context for the turn `id`: the latest completed shared turns admitted before it,
@@ -668,7 +695,7 @@ export class GatewayStore {
                     THEN 1 ELSE 0 END AS adjacent,
                     e.turn_id IN (SELECT turn_id FROM live_turns) AS spoken,
                     CASE WHEN m.role='assistant' THEN
-                    (SELECT tools FROM turn_tools WHERE turn_id=e.turn_id) END AS cards FROM earlier e JOIN messages m
+                    ${cardsOf('e.turn_id')} END AS cards FROM earlier e JOIN messages m
                    ON m.id IN (e.turn_id || '.user', e.turn_id || '.assistant')
                  JOIN turns current ON current.id=?
                  WHERE ?=0 OR e.turn_id IN (SELECT turn_id FROM live_turns)
@@ -779,7 +806,7 @@ export class GatewayStore {
                     SELECT id, role, text, at, NULL AS files, 0 AS origin, seq, NULL AS turn_id FROM imported_pi_messages
                  )
                  SELECT id, role, text, at, files,
-                   (SELECT tools FROM turn_tools WHERE turn_tools.turn_id=timeline.turn_id) AS tools,
+                   ${cardsOf('timeline.turn_id')} AS tools,
                    CASE WHEN role='user' THEN (SELECT origin FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS source,
                    CASE WHEN role='user' THEN (SELECT sender FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS sender,
                    CASE WHEN role='user' THEN (SELECT state FROM turns WHERE turns.id=timeline.turn_id AND state IN ('failed','cancelled')) END AS outcome

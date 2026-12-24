@@ -20,7 +20,10 @@ export interface MirrorButton {
 
 /** The owner's direct message. The mirror decides what to say; the channel knows how. */
 export interface OwnerThread {
-    /** Sends formatted text, split if needed, and returns the first message ID. */
+    /**
+     * Sends formatted text, split if needed, and returns the first message ID. With `buttons`, even
+     * an empty list, the text is sent exactly as written.
+     */
     post(content: string, buttons?: readonly MirrorButton[]): Promise<string>;
     /** Resolves false when the message is gone. */
     edit(messageId: string, content: string, buttons?: readonly MirrorButton[]): Promise<boolean>;

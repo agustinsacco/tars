@@ -119,7 +119,8 @@ export class DiscordChannel implements CommunicationChannel {
         const send = async (content: string, buttons?: readonly MirrorButton[]) => {
             const channel = await this.ownerDm();
             const safe = DLPService.scrubTextOrJson(content);
-            const formatted = MessageFormatter.format(safe);
+            // A question with buttons is shown exactly as written. Formatting can drop a line.
+            const formatted = buttons ? safe : MessageFormatter.format(safe);
             if (formatted.length > 8000) {
                 const filePath = this.processor.saveResponse(safe, 'md');
                 const sent = await channel.send({
@@ -144,7 +145,8 @@ export class DiscordChannel implements CommunicationChannel {
             post: send,
             edit: async (messageId, content, buttons) => {
                 const channel = await this.ownerDm();
-                const formatted = MessageFormatter.format(DLPService.scrubTextOrJson(content));
+                const safe = DLPService.scrubTextOrJson(content);
+                const formatted = buttons ? safe : MessageFormatter.format(safe);
                 try {
                     await channel.messages.edit(messageId, {
                         content:

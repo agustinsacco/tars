@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     describeTool,
@@ -131,6 +134,33 @@ describe('permission policy', () => {
         ])
             expect(verdictFor('spoken', 'read', { path }), path).toBe('run');
     });
+    it('checks the file the reader opens, not only the words in the path', () => {
+        const up = '../'.repeat(40);
+        const dir = mkdtempSync(join(tmpdir(), 'policy-'));
+        try {
+            writeFileSync(join(dir, 'auth.json'), '{}');
+            writeFileSync(join(dir, 'plain.md'), 'x');
+            symlinkSync(join(dir, 'auth.json'), join(dir, 'notes.md'));
+            symlinkSync('/dev/zero', join(dir, 'numbers.md'));
+            symlinkSync(join(dir, 'plain.md'), join(dir, 'link.md'));
+            for (const path of [
+                `${up}dev/zero`,
+                `~/${up}dev/zero`,
+                `@${up}proc/self/environ`,
+                '/dev',
+                join(dir, 'notes.md'),
+                join(dir, 'numbers.md'),
+                'data/gateway/gateway.sqlite',
+                'data/gateway/gateway.sqlite-wal',
+                'data/memory-ledger.db'
+            ])
+                expect(verdictFor('spoken', 'read', { path }), path).toBe('deny');
+            for (const path of [join(dir, 'link.md'), join(dir, 'missing.md'), '~/notes.md'])
+                expect(verdictFor('spoken', 'read', { path }), path).toBe('run');
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
     it('judges a routed call by the tool it names, however it is written', () => {
         expect(verdictFor('spoken', 'invoke_extension_tool', undefined)).toBe('confirm');
         expect(verdictFor('spoken', 'invoke_extension_tool', { name: 7 })).toBe('confirm');
@@ -188,7 +218,9 @@ describe('what the owner sees for a call', () => {
             'mysql -u root -pHunter2x app',
             'sshpass -p Hunter2x ssh host',
             `curl -d '{"user":"a","password":"Hunter2x"}' https://example.org`,
-            'curl -b "Cookie: session=Hunter2x" https://example.org'
+            'curl -b "Cookie: session=Hunter2x" https://example.org',
+            'curl -s -b session=Hunter2x https://example.org',
+            "curl -b 'a=1; session=Hunter2x' https://example.org"
         ]) {
             const { detail } = describeTool('bash', { command });
             expect(detail, command).toContain('[REDACTED');
@@ -198,7 +230,11 @@ describe('what the owner sees for a call', () => {
             'mkdir -p reports && ls -la',
             'ssh -p 2222 host uptime',
             'git log --author=owner -5',
-            'cat tokens.md | wc -l'
+            'cat tokens.md | wc -l',
+            'curl -b cookies.txt https://example.org',
+            'git checkout -b fix/a=b',
+            'serve --max-tokens 512 --token-count=9',
+            `curl -d '{"max_tokens":512}' localhost`
         ])
             expect(describeTool('bash', { command }).detail).toBe(command);
         for (const query of [
@@ -208,6 +244,18 @@ describe('what the owner sees for a call', () => {
             'password manager reviews'
         ])
             expect(describeTool('web_search', { query }).detail).toBe(query);
+    });
+    it('stays fast on a very long command or result, and leaves results readable', () => {
+        const started = performance.now();
+        for (const unit of ['-', 'a-', '--token', 'x-', 'curl -b ', "'", '"token', 'eyJ-'])
+            for (const text of [unit.repeat(200_000 / unit.length), `${unit.repeat(30_000)}=x`]) {
+                describeTool('bash', { command: text });
+                toolPreview(false, text);
+            }
+        expect(performance.now() - started).toBeLessThan(3_000);
+        expect(toolPreview(false, '{"max_tokens":512,"cookie":"chewy"}')).toBe(
+            '{"max_tokens":512,"cookie":"chewy"}'
+        );
     });
     it('never shows a memory value, a credential or a personal result', () => {
         const fact = describeTool('manage_facts', { action: 'store', value: 'private value' });

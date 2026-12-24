@@ -67,7 +67,8 @@ interface StubAgent {
 
 function createEngine(
     behavior: PromptBehavior,
-    modelSource: Partial<ModelSource> = {}
+    modelSource: Partial<ModelSource> = {},
+    limits: { maxRPM?: number; maxTPM?: number } = { maxRPM: 100, maxTPM: 900000 }
 ): { engine: TarsEngine; options: AgentOptions[]; homeDir: string } {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-engine-cancel-'));
     temporaryDirectories.push(homeDir);
@@ -79,8 +80,7 @@ function createEngine(
         contextWindowTokens: 128000,
         preflightCompressionThreshold: 0.75,
         compressionThreshold: 0.6,
-        maxRPM: 100,
-        maxTPM: 900000
+        ...limits
     } as TarsConfig;
     fs.writeFileSync(config.systemPromptPath, 'BASE PROMPT');
     const options: AgentOptions[] = [];
@@ -404,20 +404,44 @@ describe('TarsEngine tool authorization and provider requests', () => {
         });
         const acquire = vi.fn(async () => undefined);
         Reflect.set(engine, 'rateLimiter', { acquire });
+        Reflect.set(engine, 'localRateLimiter', { acquire: async () => undefined });
         await engine.run('q', vi.fn(), SESSION_ID, undefined, undefined, { ephemeral: true });
-        const settings = Reflect.get(engine, 'tarsConfig');
         const send = async (baseUrl: string) => {
             acquire.mockClear();
             await options[0].streamFn!({ ...stubModel, baseUrl }, { messages: [] }, {});
             return acquire.mock.calls.length;
         };
-        Object.assign(settings, { maxRPM: undefined, maxTPM: undefined });
-        for (const host of ['127.0.0.1:8086', 'localhost', '192.168.1.9', '100.99.1.2', '[::1]:80'])
+        for (const host of [
+            '127.0.0.1:8086',
+            'localhost',
+            '192.168.1.9',
+            '100.99.1.2',
+            '[::1]:80',
+            '[::ffff:127.0.0.1]'
+        ])
             expect(await send(`http://${host}/v1`), host).toBe(0);
-        for (const host of ['api.example.com', '8.8.8.8', '100.128.0.1'])
+        for (const host of [
+            'api.example.com',
+            '8.8.8.8',
+            '100.128.0.1',
+            '10.example.com',
+            '127.0.0.1.example.com'
+        ])
             expect(await send(`https://${host}/v1`), host).toBe(1);
-        Object.assign(settings, { maxRPM: 30 });
-        expect(await send('http://127.0.0.1:8086/v1')).toBe(1);
+
+        const waits = (limits: { maxRPM?: number; maxTPM?: number }, tokens: number) => {
+            const local = Reflect.get(
+                createEngine(async () => undefined, {}, limits).engine,
+                'localRateLimiter'
+            );
+            for (let i = 0; i < 50; i++) local.recordRequest(tokens);
+            return local.checkWaitTime(tokens) > 0;
+        };
+        expect(waits({}, 1_000_000)).toBe(false);
+        expect(waits({ maxRPM: 30 }, 1)).toBe(true);
+        // One limit does not bring back a default for the other.
+        expect(waits({ maxTPM: 1_000 }, 1)).toBe(false);
+        expect(waits({ maxTPM: 1_000 }, 100)).toBe(true);
     });
 
     it('omits recalled workspace context and every tool from an isolated run', async () => {

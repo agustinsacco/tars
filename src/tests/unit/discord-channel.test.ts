@@ -339,6 +339,27 @@ describe('DiscordChannel trust boundary', () => {
         expect(discordMocks.client.users.fetch).toHaveBeenCalledWith('owner-id');
     });
 
+    it('shows every line of a change that waits for approval, and formats other text', async () => {
+        const send = vi.fn().mockResolvedValue({ id: 'm1' });
+        const edit = vi.fn().mockResolvedValue(undefined);
+        discordMocks.client.users.fetch.mockResolvedValue({
+            createDM: async () => ({ send, messages: { edit } })
+        });
+        const thread = channel.ownerThread();
+        const change = {
+            command: 'cat notes | rm -rf ~/work',
+            note: 'alpha | beta',
+            text: '* one\n---\n**two'
+        };
+        const card = `🔐 **Approve this?**\n\`\`\`\n${JSON.stringify(change, null, 2)}\n\`\`\``;
+        await thread.post(card, [{ id: 'approval:x:approve', label: 'Approve', style: 'approve' }]);
+        expect(send.mock.calls[0][0].content).toBe(card);
+        await thread.edit('m1', card, []);
+        expect(edit.mock.calls[0][1].content).toBe(card);
+        await thread.post('* one');
+        expect(send.mock.calls[1][0].content).toBe('• one');
+    });
+
     it('takes an approval only from the owner’s own tap', async () => {
         const approve = vi.fn(() => 'Approved.');
         channel.onApproval(approve);

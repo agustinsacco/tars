@@ -1,3 +1,5 @@
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DLPService } from '../utils/dlp-service.js';
@@ -170,25 +172,37 @@ export function toolEffect(toolName: string, toolArgs: unknown): Effect {
 
 /**
  * A file or folder name that can hold a login: provider sign-ins, account connections, keys, saved
- * environments, and everything hidden except the TARS home itself.
+ * environments, databases, and everything hidden except the TARS home itself.
  */
 const SECRET_NAME =
-    /^(?:auth(?:\..*)?\.json|models(?:-store)?\.json|id_[a-z0-9]+|connectors(?:-v\d+)?|.*(?:secret|credential|creds?(?![a-z])|token|password|environ(?![a-z])).*|.*\.(?:pem|key|p12|pfx|jks|keystore)|\.(?!\.?$|tars$).+)$/iu;
+    /^(?:auth(?:\..*)?\.json|models(?:-store)?\.json|id_[a-z0-9]+|connectors(?:-v\d+)?|.*(?:secret|credential|creds?(?![a-z])|token|password|environ(?![a-z])).*|.*\.(?:pem|key|p12|pfx|jks|keystore|(?:sqlite3?|db)(?:-[a-z]+)?)|\.(?!\.?$|tars$).+)$/iu;
 
-/** Checks the path in the form the reader opens it. An automatic transcript never opens these. */
+/**
+ * Checks the file that the reader would open: it accepts a leading @, ~, a file URL and a path from
+ * the working directory, and follows links. An automatic transcript never opens these.
+ */
 function isSecretFile(file: string): boolean {
     let target = file.replace(/^@/u, '');
-    if (target.startsWith('file://')) {
+    if (/^~(?:\/|$)/u.test(target)) target = path.join(homedir(), target.slice(1));
+    else if (target.startsWith('file://')) {
         try {
             target = fileURLToPath(target);
         } catch {
             return true;
         }
     }
-    const normal = path.posix.normalize(target);
+    const full = path.resolve(target);
+    let real = full;
+    try {
+        real = realpathSync(full);
+    } catch {
+        // It does not exist, so there is nothing more to follow.
+    }
     return (
-        /^\/(?:proc|sys|dev)\//u.test(normal) ||
-        normal.split('/').some((name) => SECRET_NAME.test(name))
+        [full, real].some((name) => /^\/(?:proc|sys|dev)(?:\/|$)/u.test(name)) ||
+        [...path.normalize(target).split('/'), path.basename(real)].some((name) =>
+            SECRET_NAME.test(name)
+        )
     );
 }
 
@@ -204,8 +218,15 @@ const humanize = (name: string): string => {
     return words ? words[0].toUpperCase() + words.slice(1) : 'Tool';
 };
 
-function oneLine(value: string, max: number): string {
-    const text = DLPService.scrubCommand(value)
+/** Only the start is shown, so only the start is redacted. A result can be megabytes long. */
+const SCRUBBED_CHARS = 8_000;
+
+function oneLine(
+    value: string,
+    max: number,
+    scrub: (text: string) => string = (text) => DLPService.scrubCommand(text)
+): string {
+    const text = scrub(value.slice(0, SCRUBBED_CHARS))
         .replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ')
         .trim();
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -248,5 +269,5 @@ export function describeTool(
 /** Short redacted result line. Personal tools have none. */
 export function toolPreview(quiet: boolean, result: string): string | undefined {
     if (quiet) return undefined;
-    return oneLine(result, 160) || undefined;
+    return oneLine(result, 160, (text) => DLPService.scrub(text)) || undefined;
 }

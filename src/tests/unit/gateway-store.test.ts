@@ -247,7 +247,7 @@ describe('GatewayStore', () => {
         original.close();
         // A database written by the previous release has no tool table.
         const db = new DatabaseSync(gatewayDatabasePath(home));
-        db.exec('DROP TABLE turn_tools');
+        db.exec('DROP TABLE turn_tools; DROP TABLE turn_cards');
         db.close();
         const store = openStore(home);
         const card = { name: 'calendar', state: 'done', elapsedMs: 12 } as const;
@@ -279,7 +279,9 @@ describe('GatewayStore', () => {
         store.close();
         const raw = new DatabaseSync(gatewayDatabasePath(home));
         expect(raw.prepare('PRAGMA user_version').get()).toEqual({ user_version: 4 });
-        raw.prepare("UPDATE turn_tools SET tools='not json' WHERE turn_id='failed-tools'").run();
+        raw.prepare("UPDATE turn_cards SET cards='not json' WHERE turn_id='failed-tools'").run();
+        // A turn from TARS 1.66 has only the older row.
+        raw.prepare("DELETE FROM turn_cards WHERE turn_id='before-tools'").run();
         raw.close();
         const reopened = openStore(home);
         expect(reopened.turnTools('failed-tools')).toBeUndefined();

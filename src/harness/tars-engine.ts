@@ -543,6 +543,8 @@ export class TarsEngine extends EventEmitter {
     private workerLifecycle?: WorkerLifecycle;
     private sessionManager?: SessionManager;
     private rateLimiter: LocalRateLimiter;
+    /** For a model on this machine or private network: only the limits the owner set. */
+    private readonly localRateLimiter: LocalRateLimiter;
     private mcpBridge!: McpBridge;
     private allTools: RuntimeTool[] = [];
     private hostTools: RuntimeTool[] = [];
@@ -560,10 +562,9 @@ export class TarsEngine extends EventEmitter {
         private readonly modelSource: ModelSource = new ModelManager(tarsConfig)
     ) {
         super();
-        this.rateLimiter = new LocalRateLimiter(
-            tarsConfig.maxRPM || 14,
-            tarsConfig.maxTPM || 900000
-        );
+        const { maxRPM, maxTPM } = tarsConfig;
+        this.rateLimiter = new LocalRateLimiter(maxRPM || 14, maxTPM || 900_000);
+        this.localRateLimiter = new LocalRateLimiter(maxRPM || Infinity, maxTPM || Infinity);
         this.memoryBridge = MemoryBridge.open(tarsConfig.homeDir);
         this.setMemoryBridge(this.memoryBridge);
     }
@@ -1256,8 +1257,6 @@ export class TarsEngine extends EventEmitter {
         context: Context,
         signal?: AbortSignal
     ): Promise<void> {
-        const { maxRPM, maxTPM } = this.tarsConfig;
-        if (!maxRPM && !maxTPM && isLocalEndpoint(model.baseUrl)) return;
         const characters =
             (context.systemPrompt?.length ?? 0) +
             estimateSerializedCharacters(context.messages) +
@@ -1268,7 +1267,8 @@ export class TarsEngine extends EventEmitter {
                     parameters
                 }))
             );
-        await this.rateLimiter.acquire(
+        const limiter = isLocalEndpoint(model.baseUrl) ? this.localRateLimiter : this.rateLimiter;
+        await limiter.acquire(
             Math.ceil(characters / 3.8),
             (waitMs) => {
                 logger.info(`⏳ Request limit reached; waiting ${Math.ceil(waitMs / 1000)}s`);

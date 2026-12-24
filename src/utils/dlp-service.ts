@@ -89,12 +89,13 @@ export class DLPService {
      * assignment or an address has no recognizable shape, so this redacts by position.
      */
     public static scrubCommand(content: string): string {
-        const name = String.raw`[\w-]*(?:passw(?:or)?d|passphrase|token|secret|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth(?!or(?!iz))|cookie)[\w-]*`;
+        // Bounded, so a long run of dashes or letters stays cheap. `max_tokens` is a count.
+        const name = String.raw`[\w-]{0,64}(?:passw(?:or)?d|passphrase|token(?![\w-])|secret|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|auth(?!or(?!iz))|cookie)[\w-]{0,64}`;
         const value = String.raw`(?:"[^"]*"|'[^']*'|[^\s"'&;|]+)`;
         return this.scrub(
             content
                 .replace(
-                    /\b(authorization|proxy-authorization|x-[\w-]*(?:key|token|secret|auth)[\w-]*|cookie(?=\s*:\s*[^\s"'=;]+=))(\s*:\s*)[^"'\r\n]+/giu,
+                    /\b(authorization|proxy-authorization|x-[\w-]{0,64}(?:key|token|secret|auth)[\w-]{0,64}|cookie(?=\s*:\s*[^\s"'=;]+=))(\s*:\s*)[^"'\r\n]+/giu,
                     '$1$2[REDACTED]'
                 )
                 .replace(/\b(bearer)\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{6,}/giu, '$1 [REDACTED]')
@@ -103,6 +104,10 @@ export class DLPService {
                 .replace(new RegExp(`(--?${name}(?:\\s+|=))(?!-)${value}`, 'giu'), '$1[REDACTED]')
                 .replace(new RegExp(`((?:^|[^\\w-])${name}=)${value}`, 'giu'), '$1[REDACTED]')
                 .replace(/(\s(?:-u|--user)(?:\s+|=))["']?[^\s"':]+:[^\s"']+["']?/gu, '$1[REDACTED]')
+                .replace(
+                    /(\bcurl\b[^|;&]{0,2000}?\s-b\s*)(?:"[^"]*=[^"]*"|'[^']*=[^']*'|[^\s"'=]+=[^\s"']*)/gu,
+                    '$1[REDACTED]'
+                )
                 .replace(/(\bsshpass\s+-p\s*)(?:"[^"]*"|'[^']*'|\S+)/gu, '$1[REDACTED]')
                 .replace(/(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*\s-p)[^\s]+/gu, '$1[REDACTED]')
         );

@@ -7,7 +7,7 @@
 - **One release instead of five.** The owner asked for a single pull request.
 - **Turns with attached files run normally,** in the app and on Discord. The owner chose this over a confirmation. Text inside a file can try to steer the model, so attach only material you trust.
 - **App and voice turns are copied to Discord,** text and file names only. The owner approved this. Private turns, file contents and replies with the saved address are not copied. Answers about mail are, like any other reply.
-- **No new database version.** The gateway stays at schema v4 and adds one small table for the origin of a turn. A rollback to 1.66 needs no database restore.
+- **No new database version.** The gateway stays at schema v4 and adds two small tables, for the origin of a turn and its full tool cards. A rollback to 1.66 needs no database restore.
 - **Updates use `POST /v2/events`,** not `GET`, because the Android bridge and the trusted-browser check already treat POST bodies safely. A request is held for up to 8 seconds.
 - **Memory saves at once only when the owner's own typed message asks.** The host reads that from the message, not from the model. Anything else is a suggestion in Inbox.
 - **Dream items and the 13 paused monitor tasks are untouched.** The owner decides on them.

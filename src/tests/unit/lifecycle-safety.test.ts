@@ -261,6 +261,7 @@ describe('brain import preflight', () => {
             JSON.stringify({ lastAudit: new Date().toISOString(), version: '1.0.0' })
         );
         await fs.writeFile(path.join(source, 'config.json'), '{}');
+        await fs.writeFile(path.join(source, 'tars-gateway-creds.json'), '{}');
         await fs.writeFile(path.join(extension, 'dist', 'server.js'), 'export const ready = true;');
         await fs.writeFile(
             path.join(extension, 'node_modules', 'offline-dependency', 'package.json'),
@@ -319,6 +320,7 @@ describe('brain import preflight', () => {
                 )
             )
         ).toEqual({ fixture: 'required-offline-data' });
+        expect(await fs.readdir(destination)).not.toContain('tars-gateway-creds.json');
         const dependencyLink = path.join(
             destination,
             'extensions',
