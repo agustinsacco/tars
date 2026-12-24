@@ -30,6 +30,16 @@ class HostProofTest {
         assertEquals(saved.identity.copy(pin = "new-pin"), next.identity)
     }
 
+    @Test fun aPageOnTheOldKeyStillBelongsToTheSamePairing() {
+        val next = Session(host("new-pin"), token)
+        assertTrue(saved.matches(next) && next.matches(saved))
+        assertNotEquals(saved.identity, next.identity)
+        assertFalse(saved.matches(Session(host("new-pin"), "other")))
+        assertFalse(saved.matches(Session(host("new-pin").copy(fingerprint = "other"), token)))
+        assertFalse(saved.matches(Session(host("new-pin").copy(origin = "https://other.test"), token)))
+        assertFalse(saved.matches(null))
+    }
+
     @Test fun anotherHostIsRefusedBeforeTheSavedPairingChanges() {
         for (reply in listOf("", lookup, answer.reversed())) assertThrows(HostChanged::class.java) {
             renewedSession(saved, nonce, { JSONObject().put("proof", reply) to "new-pin" }) { throw AssertionError() }

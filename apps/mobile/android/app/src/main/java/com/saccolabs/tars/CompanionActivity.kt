@@ -104,12 +104,12 @@ class CompanionActivity : Activity() {
     }
 
     /** The saved pairing has a new TLS key. A page opened with the old one cannot continue. */
-    private fun reopen(attempt: Int) = runOnUiThread {
+    private fun reopen(attempt: Int, renewed: Boolean = false) = runOnUiThread {
         if (isFinishing || attempt != page.generation) return@runOnUiThread
         val resumed = page.resumed
         destroyPage()
         if (resumed) page.resume()
-        connect(renewed = true)
+        connect(renewed)
     }
 
     private fun connect(renewed: Boolean = false) {
@@ -122,9 +122,10 @@ class CompanionActivity : Activity() {
             try {
                 val session = checkNotNull(store.load())
                 checking = session
-                if (retained != null && !session.matches(previousSession)) {
-                    check(session.token == previousSession?.token)
-                    return@execute reopen(attempt)
+                if (retained != null) {
+                    check(session.matches(previousSession))
+                    // The background reminder check can follow a renewal first.
+                    if (session.identity != previousSession?.identity) return@execute reopen(attempt)
                 }
                 val channel = retained ?: CompanionTransport(session) { bytes ->
                     runCatching { DeviceReminders.onCalendar(this, session, bytes) }
@@ -144,7 +145,7 @@ class CompanionActivity : Activity() {
                     if (retained == null) channel.close()
                     if (error !is SSLPeerUnverifiedException || renewed || attempt != page.generation) throw error
                     store.renew(session, renewedSession(session))
-                    return@execute reopen(attempt)
+                    return@execute reopen(attempt, renewed = true)
                 }
                 val resume = if (retained == null) runCatching { store.workspace(session) }.getOrDefault("") else ""
                 if (attempt == page.generation) runCatching { DeviceReminders.onOpen(this, session) }
@@ -305,7 +306,7 @@ class CompanionActivity : Activity() {
                         }
                         return@execute
                     } catch (error: Exception) {
-                        // Renewed while the page is open. Check the host again, but never cut off a conversation.
+                        // Renewed while the page is open. Open it again unless the microphone is in use.
                         if (error is SSLPeerUnverifiedException) runOnUiThread {
                             if (transport === channel && !duplex.capturing) reopen(attempt)
                         }

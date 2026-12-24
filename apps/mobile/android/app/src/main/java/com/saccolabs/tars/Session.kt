@@ -21,7 +21,9 @@ internal data class Identity(val origin: String, val pin: String, val fingerprin
     }
 }
 internal class Session(val identity: Identity, val token: String) {
-    fun matches(other: Session?) = other != null && token == other.token && identity == other.identity
+    /** The same pairing. Its TLS key can change while a page or reminder check still uses the old one. */
+    fun matches(other: Session?) = other != null && token == other.token &&
+        identity.copy(pin = other.identity.pin) == other.identity
 }
 
 /** The bearer never crosses into the RN runtime, WebView storage, intents or URLs. */
@@ -39,9 +41,9 @@ internal class SessionStore(context: Context) {
     /** Replaces only the TLS key of the current pairing. Keeps its draft, reminders and settings. */
     fun renew(previous: Session, next: Session) = synchronized(lock) {
         val current = load()
+        check(previous.matches(current) && next.matches(current))
         // The background reminder check may have renewed it first.
-        if (next.matches(current)) return@synchronized
-        check(previous.matches(current) && previous.token == next.token)
+        if (next.identity == current?.identity) return@synchronized
         check(prefs.edit().putString("sealed", seal(encode(next), checkNotNull(key()))).remove("issue").commit())
     }
 

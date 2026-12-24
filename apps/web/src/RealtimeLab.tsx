@@ -101,7 +101,13 @@ export function useRealtimeStatus(personal: boolean, active = false) {
         }
         return false;
     }
-    const failure = status.error instanceof ApiError && status.error.status;
+    // Without data, each new attempt clears the last error. Keep showing it until something changes.
+    const lastError = useRef<Error | null>(null);
+    useEffect(() => {
+        if (status.error || status.data) lastError.current = status.error;
+    }, [status.error, status.data]);
+    const problem = status.error ?? (status.data ? null : lastError.current);
+    const failure = problem instanceof ApiError && problem.status;
     const reason = !personal
         ? 'Private conversation'
         : !online
@@ -110,7 +116,7 @@ export function useRealtimeStatus(personal: boolean, active = false) {
             ? mobile
                 ? 'This app is too old for voice'
                 : 'Live needs a newer browser'
-            : status.error
+            : problem
               ? `Voice check failed${failure ? ` (${failure})` : ''}`
               : !status.data
                 ? 'Checking Live'
@@ -123,7 +129,11 @@ export function useRealtimeStatus(personal: boolean, active = false) {
                       : 'Live is not running on your host';
     return {
         ready,
-        checking: online && supported && (asking || (status.isPending && status.isFetching)),
+        // Later automatic checks stay in the background.
+        checking:
+            online &&
+            supported &&
+            (asking || (status.isPending && status.isFetching && !status.errorUpdateCount)),
         reason,
         declined: declined && !ready,
         /** An old phone app has no native audio. No host setting can fix that. */
@@ -282,16 +292,21 @@ export function useRealtimeTalk(
     const active = audio.phase !== 'stopped';
     const status = useRealtimeStatus(personal, active);
     const allowed = useRef(false);
+    // A tap counts only until the owner leaves, opens something else or loses the connection.
+    const tap = useRef(0);
     useLayoutEffect(() => {
         allowed.current = online && personal && !blocked && !core.uncertain;
         return () => {
             allowed.current = false;
+            tap.current++;
         };
     }, [online, personal, blocked, core.uncertain]);
 
     useLayoutEffect(() => {
-        const interrupt = () =>
+        const interrupt = () => {
+            tap.current++;
             session.current?.stop('Session interrupted. Restart to use the microphone.');
+        };
         const visibility = () => {
             if (document.hidden) interrupt();
         };
@@ -325,8 +340,11 @@ export function useRealtimeTalk(
     async function start() {
         const free = () => allowed.current && !session.current && !document.hidden;
         if (!free() || active) return;
-        // The screen, network or conversation can change while the host answers.
-        if (!status.ready && (!(await status.check()) || !free())) return;
+        if (!status.ready) {
+            const mine = ++tap.current;
+            // The screen, network or conversation can change while the host answers.
+            if (!(await status.check()) || mine !== tap.current || !free()) return;
+        }
         setShow(true);
         const source = new RealtimeAudio(
             api,

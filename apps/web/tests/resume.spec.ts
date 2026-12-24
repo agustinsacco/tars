@@ -399,3 +399,74 @@ test('an old phone app says so and explains how to get the current one', async (
     await page.getByRole('button', { name: 'Get the current app' }).click();
     await expect(page.getByRole('dialog')).toContainText('This is an old version of the app.');
 });
+
+test('a slow voice check never starts the microphone after the owner has left', async ({
+    page
+}) => {
+    let answer: () => Promise<{ status?: number; json: unknown }> = async () => ({
+        json: { available: false, stream: 2, reason: 'offline', language: 'auto' }
+    });
+    const { mic, notice, ops } = await voicePhone(page, () => answer());
+    await expect(notice).toContainText('Live is not running on your host');
+    for (const leave of ['interrupt', 'panel'] as const) {
+        let release!: () => void;
+        const gate = new Promise<void>((done) => (release = done));
+        let asked = false;
+        answer = async () => {
+            asked = true;
+            await gate;
+            return readyVoice;
+        };
+        await mic.click();
+        await expect.poll(() => asked).toBe(true);
+        if (leave === 'interrupt')
+            await page.evaluate(() => {
+                window.dispatchEvent(new Event('tars:interrupt'));
+                window.dispatchEvent(new Event('tars:resume'));
+            });
+        else {
+            await page.getByRole('button', { name: 'Quick actions' }).click();
+            await page.keyboard.press('Escape');
+            await expect(page.getByRole('dialog')).toHaveCount(0);
+        }
+        answer = async () => readyVoice;
+        release();
+        await expect(notice).toContainText('Mic streams to your host');
+        await page.waitForTimeout(200);
+        expect(await ops()).not.toContain('startAudio');
+        if (leave === 'panel') break;
+        answer = async () => ({ status: 503, json: {} });
+        await page.evaluate(() => window.dispatchEvent(new Event('tars:resume')));
+        await expect(notice).toContainText('Voice check failed (503)');
+    }
+    await mic.click();
+    await expect.poll(ops).toContain('startAudio');
+});
+
+test('repeated failed voice checks stay quiet and keep the button usable', async ({ page }) => {
+    let checks = 0;
+    const { mic, notice } = await voicePhone(page, async () => {
+        checks++;
+        await new Promise((done) => setTimeout(done, 400));
+        return { status: 503, json: {} };
+    });
+    await mic.click();
+    await expect(notice.getByRole('alert')).toContainText('Voice check failed (503)');
+    await page.evaluate(() => {
+        const seen = new Set<string>();
+        Object.assign(window, { seen });
+        const note = document.getElementById('voiceNotice')!;
+        new MutationObserver(() => seen.add(note.innerText)).observe(note, {
+            childList: true,
+            characterData: true,
+            subtree: true
+        });
+    });
+    const before = checks;
+    await expect.poll(() => checks, { timeout: 9000 }).toBeGreaterThan(before);
+    await expect(mic).toBeEnabled();
+    await page.waitForTimeout(600);
+    expect(
+        await page.evaluate(() => [...(window as unknown as { seen: Set<string> }).seen])
+    ).toEqual([]);
+});
