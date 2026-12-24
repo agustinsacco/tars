@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.68.0](https://github.com/agustinsacco/tars/compare/v1.67.3...v1.68.0) (2026-12-24)
+
+
+### Features
+
+* make live voice answer like Chat, talk while it works and stop only for words ([#242](https://github.com/agustinsacco/tars/issues/242)) ([be4eaef](https://github.com/agustinsacco/tars/commit/be4eaefd7d9d8a6ed821044ef6955e7cffca270c))
+
 ## [1.67.3](https://github.com/agustinsacco/tars/compare/v1.67.2...v1.67.3) (2026-12-24)
 
 
