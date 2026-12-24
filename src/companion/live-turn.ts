@@ -12,6 +12,7 @@ import {
     type History
 } from './live-planner.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { spanish } from '../utils/language.js';
 import { conversationStyle, profile } from './preferences.js';
 import { directRead, inboxRequest, spokenReads } from '../harness/tools/owner-reads.js';
 import {
@@ -59,10 +60,6 @@ const clean = (s: string) =>
         .replace(/[¿¡?!.,;:]/gu, ' ')
         .replace(/\s+/gu, ' ')
         .trim();
-const spanish = (s: string) =>
-    /[¿¡ñáéíóú]|\b(?:qué|cuántos|tengo|agenda de|trabajadores|calendario|mañana|hoy|hola|reuniones|dime|muéstrame|habilidades|recuerdas|herramientas|puedes|correos?|ayer|buzón|recordatorios|memoria|tienes|ejemplos|viernes|martes|lunes|jueves|domingo|vivo|mi ciudad|mi nombre|mi direcci[oó]n|mi domicilio|me llamo|buenos d[ií]as|buenas|como estas|que tal|como te va)\b/iu.test(
-        s
-    );
 
 /** Match the whole clause, not a keyword embedded in a story, quote or instruction.
  * No implicit grants from a previous message. Ambiguous/multiple days need clarification. */

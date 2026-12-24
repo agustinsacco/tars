@@ -64,7 +64,7 @@ describe('Harness', () => {
     });
 
     /** Makes the model call one tool and returns what the gate told it. */
-    function calls(name: string, args: unknown) {
+    function calls(name: string, args: unknown, reply = 'reply') {
         const answers: (string | undefined)[] = [];
         engine.run.mockImplementationOnce(async (_text, onEvent, _sid, _a, _s, options) => {
             const id = `call-${answers.length}`;
@@ -79,7 +79,7 @@ describe('Harness', () => {
                 isError: blocked !== undefined
             });
             await onEvent({ type: 'done' });
-            return 'reply';
+            return reply;
         });
         return answers;
     }
@@ -258,6 +258,30 @@ describe('Harness', () => {
             assistant: 'Done. Task created.'
         });
         expect(harness.log.get('turn-0001')?.approvals?.[0].state).toBe('approved');
+    });
+
+    it('says that a change is still waiting when the model claims it is done', async () => {
+        const args = { path: 'notes.md', content: 'heron' };
+        const say = async (id: string, text: string, reply: string, over = {}) => {
+            calls('write', args, reply);
+            return harness.submit(
+                request({ id, text, authority: 'spoken', origin: 'voice', ...over })
+            );
+        };
+        const claimed = await say('claim-en', 'Write heron in a file', 'I wrote it.');
+        expect(claimed).toBe('I wrote it.\n\nThat change has not run yet. Approve it on screen.');
+        expect(harness.log.get('claim-en')?.reply).toBe(claimed);
+        expect(await say('claim-es', 'Escribe garza en un archivo', 'Listo, ya está.')).toBe(
+            'Listo, ya está.\n\nEse cambio todavía no se hizo. Apruébalo en pantalla.'
+        );
+        for (const [index, honest] of [
+            'It is ready for you to approve.',
+            'Está lista en tu pantalla.',
+            'Apruébalo cuando quieras.'
+        ].entries())
+            expect(await say(`honest-${index}`, 'Write it', honest)).toBe(honest);
+        // A typed request runs at once, so there is nothing to add.
+        expect(await say('typed-1', 'Write it', 'Done.', { authority: 'owner' })).toBe('Done.');
     });
 
     it('never runs a declined change', async () => {

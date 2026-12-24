@@ -267,6 +267,7 @@ await check('voice change waits, runs once after approval', async () => {
     await until(() => fs.existsSync(file), 'approved call');
     assert.match(fs.readFileSync(file, 'utf8'), /heron/i);
     await assert.rejects(api(`approvals/${card.id}`, { decision: 'approve' }), /410/);
+    assert.match(reply, /approv|screen/i, 'The reply hides that the change waits');
     // The file and the words are fixtures, so the reply can be shown.
     return { tools, reply };
 });

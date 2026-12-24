@@ -92,6 +92,11 @@ export class Approvals {
         return decision === 'approve' ? call : undefined;
     }
 
+    /** Whether this turn prepared a change that nobody has answered yet. */
+    public waiting(turnId: string): boolean {
+        return [...this.pending.values()].some((call) => call.turnId === turnId);
+    }
+
     public stop(): void {
         for (const { timer } of this.pending.values()) clearTimeout(timer);
         this.pending.clear();

@@ -3,6 +3,7 @@ import type { CoreStage } from '../gateway/diagnostics.js';
 import type { Attachment, CoreMetrics } from '../gateway/gateway-types.js';
 import type { AttachmentContext, TarsEvent, TarsOutputHandler } from '../types/index.js';
 import { DLPService } from '../utils/dlp-service.js';
+import { spanish } from '../utils/language.js';
 import logger from '../utils/logger.js';
 import { Approvals } from './approvals.js';
 import {
@@ -183,6 +184,16 @@ export function turnReporter(
     };
 }
 
+/** A model can say that a change is done while it waits. The host knows, so it says so. */
+function stillWaiting(request: string, reply: string): string {
+    if (/approv|\bscreen\b|aprob|apr(?:ue|ué)b|pantalla/iu.test(reply)) return reply;
+    return `${reply.trimEnd()}\n\n${
+        spanish(`${request} ${reply}`)
+            ? 'Ese cambio todavía no se hizo. Apruébalo en pantalla.'
+            : 'That change has not run yet. Approve it on screen.'
+    }`;
+}
+
 /**
  * The one entrance to TARS for every surface. It owns who may do what, what is happening now and
  * what everyone sees. The supervisor below it owns order; the engine owns the model.
@@ -229,7 +240,7 @@ export class Harness {
         if (!isolated && this.log.running().some(({ id }) => id !== turn.id))
             sink?.update({ activity: 'Waiting for the current request…' });
         try {
-            const reply = await this.supervisor.run({
+            const answer = await this.supervisor.run({
                 text: turn.text,
                 origin: turn.origin,
                 authority: turn.authority,
@@ -253,6 +264,9 @@ export class Harness {
                 trace: hooks.trace,
                 onMetrics: hooks.onMetrics
             });
+            const reply = this.approvals.waiting(turn.id)
+                ? stillWaiting(turn.text, answer)
+                : answer;
             handle?.finish('done', reply);
             return reply;
         } catch (error) {
