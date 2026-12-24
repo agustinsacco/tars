@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.67.3](https://github.com/agustinsacco/tars/compare/v1.67.2...v1.67.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* draw a pairing QR code that cameras can read in any terminal ([#240](https://github.com/agustinsacco/tars/issues/240)) ([d108186](https://github.com/agustinsacco/tars/commit/d10818689e40c130df8a683a835822ce9a4f6214))
+
 ## [1.67.2](https://github.com/agustinsacco/tars/compare/v1.67.1...v1.67.2) (2026-12-24)
 
 
