@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.67.0](https://github.com/agustinsacco/tars/compare/v1.66.0...v1.67.0) (2026-12-24)
+
+
+### Features
+
+* run every surface through one harness and keep Discord and the app in sync ([#235](https://github.com/agustinsacco/tars/issues/235)) ([5feebd2](https://github.com/agustinsacco/tars/commit/5feebd2122ea4a2a9d18c8a35b01196b82680520))
+
+
+### Bug Fixes
+
+* **android:** preserve pairing on connection failures and scan invites in portrait ([#233](https://github.com/agustinsacco/tars/issues/233)) ([ba6a698](https://github.com/agustinsacco/tars/commit/ba6a6983c4ad1b33de800d2d02e6ca473e1bbbb5))
+
 ## [1.66.0](https://github.com/agustinsacco/tars/compare/v1.65.0...v1.66.0) (2026-12-23)
 
 
