@@ -6,21 +6,18 @@ import { listConnectorHealth } from '../connectors/index.js';
 import {
     plan,
     days,
+    talkMeanwhile,
     liveContext,
     inferenceMessages,
     type Decision,
     type History
 } from './live-planner.js';
+import type { CurrentWork } from '../harness/harness.js';
 import { DLPService } from '../utils/dlp-service.js';
-import { spanish } from '../utils/language.js';
+import { asksForSilence, spanish } from '../utils/language.js';
 import { conversationStyle, profile } from './preferences.js';
 import { directRead, inboxRequest, spokenReads } from '../harness/tools/owner-reads.js';
-import {
-    conversationalFollowUp,
-    inboxFollowUp,
-    inboxOverlap,
-    inboxSummary
-} from './live-dialogue.js';
+import { conversationalFollowUp, inboxFollowUp, inboxSummary } from './live-dialogue.js';
 import {
     hasAddress,
     personalFactLookup,
@@ -30,8 +27,10 @@ import {
     type LiveFact
 } from './live-facts.js';
 
-// The model can suggest where to reason. It cannot authorize a read, choose its
-// arguments, create an effect or supply the result of an operation.
+// The main model holds a voice conversation (see `converse`). The rest of this file is the small
+// model on its own, for hosts that turned the main model off for voice. There, the model can
+// suggest where to look. It cannot authorize a read, choose its arguments, create an effect or
+// supply the result of an operation.
 type Lookup =
     | { name: 'list_workers' | 'list_skills'; args: Record<string, never> }
     | {
@@ -685,16 +684,34 @@ async function describe(
 }
 
 const greeting =
-    /^(?:(?:hi|hey|hello|good (?:morning|afternoon|evening)|hola|buenas(?: tardes| noches)?|buenos d[ií]as)(?: there| tars)?(?: |$))?(?:how are you(?: doing)?(?: today)?|how's it going|what's up|c[oó]mo est[aá]s|qu[eé] tal|c[oó]mo te va)?(?: tars)?$/u;
+    /^(?:(?:hi|hey|hello|yo|sup|good (?:morning|afternoon|evening)|hola|buenas(?: tardes| noches)?|buenos d[ií]as)(?: there| tars)?(?: |$))?(?:how are you(?: doing)?(?: today)?|how's it going|how you doing|what's (?:up|new|good|happening)|sup|c[oó]mo est[aá]s|c[oó]mo and[aá]s|qu[eé] (?:tal|onda)|todo bien|c[oó]mo te va)?(?: tars)?$/u;
+const asksHow = /\b(?:how|what's|sup|c[oó]mo|qu[eé]|todo bien)(?!\p{L})/u;
+/** “Yo, what’s up my guy” is the same greeting without the last two words. */
+const withoutNickname = (s: string) =>
+    s
+        .replace(/^so /u, '')
+        .replace(
+            /(?:^| )(?:my (?:guy|man|friend|dude|bro)|tarz|bro|buddy|man|dude|mate|friend|amigo|hermano|che)(?= |$)/gu,
+            ' '
+        )
+        .replace(/\s+/gu, ' ')
+        .trim();
 
-function greetingReply(answer: string, es: boolean) {
+function greetingReply(answer: string, es: boolean, asked: boolean) {
+    const plain = es
+        ? asked
+            ? '¡Todo bien! ¿Y tú?'
+            : '¡Hola!'
+        : asked
+          ? 'Going well. How about you?'
+          : 'Hey.';
     // A social greeting is not a request for a data-processing status report.
     if (
         /\b(?:processing data|processing requests|data processing|procesando datos)\b/iu.test(
             answer
         )
     )
-        return es ? '¡Todo bien! ¿Y tú?' : 'Going well. How about you?';
+        return plain;
     // Keep the model's own greeting, but drop a stock offer of assistance.
     const offer =
         /(?:^|\s)(?:how (?:can|may|could) i (?:help|assist|be of (?:help|assistance))|what can i (?:do for you|help you with)|¿?(?:en qu[eé]|c[oó]mo) (?:te |le )?(?:puedo|podr[ií]a) ayudar(?:te|le)?|¿?qu[eé] puedo hacer por ti)\b/iu;
@@ -702,7 +719,7 @@ function greetingReply(answer: string, es: boolean) {
         answer
             .split(offer, 1)[0]
             .trim()
-            .replace(/[,;:]$/u, '') || (es ? '¡Hola!' : 'Hey!')
+            .replace(/[,;:]$/u, '') || plain
     );
 }
 
@@ -744,38 +761,104 @@ function spokenAdvice(text: string, home: string) {
     return text + '\n[Voice reply: ' + cue + ']';
 }
 
+/** Said at once when the words clearly ask for a lookup, so the owner is not left in silence. */
+function openingLine(
+    s: string,
+    es: boolean,
+    { automatic, tools }: Pick<Intelligence, 'automatic' | 'tools'>
+): string | undefined {
+    const asked = question.test(s.replace(/^(what|when|who|how)'s /u, '$1 is '));
+    if (!asked || generalQuestion(s) || writes.test(s) || moreWrites.test(s)) return;
+    const allowed = (tool: (typeof tools)[number]) => automatic && tools.includes(tool);
+    if (/\b(?:e-?mails?|mails?|inbox|correos?|bandeja de entrada)\b/u.test(s))
+        return !allowed('mail_headers')
+            ? undefined
+            : es
+              ? 'Déjame revisar tu correo.'
+              : 'Let me check your email.';
+    if (
+        /\b(?:calendar|agenda|schedule|appointments?|meetings?|reminders?|calendario|reuni[oó]n|reuniones|citas?|recordatorios?)\b/u.test(
+            s
+        )
+    )
+        return !allowed('calendar')
+            ? undefined
+            : es
+              ? 'Déjame mirar tu calendario.'
+              : 'Let me look at your calendar.';
+    if (
+        /\b(?:weather|forecast|news|search (?:for|the web|online)|look up|google|clima|pron[oó]stico|noticias|busca(?:r|me)? en)\b/u.test(
+            s
+        )
+    )
+        return es ? 'Déjame buscarlo.' : 'Let me look that up.';
+}
+
+/** Facts the host has without any model. */
+function clockReply(s: string, es: boolean): string | undefined {
+    if (
+        /^(?:what time is it|what(?:'s| is) the time|qué hora es)(?: now| right now| ahora)?$/.test(
+            s
+        )
+    )
+        return new Intl.DateTimeFormat(es ? 'es' : 'en', {
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short'
+        }).format(new Date());
+    if (/^(?:what day is it|what(?:'s| is) the date|qué día es)(?: today| hoy)?$/.test(s))
+        return new Intl.DateTimeFormat(es ? 'es' : 'en', { dateStyle: 'full' }).format(new Date());
+}
+
+/** Until then the client may still drop the earlier request, so TARS must not say it is on it. */
+const COMPANY_AFTER_MS = 3_500;
+
+export interface LiveCore {
+    /** Hands the transcript to the main model, with the shared conversation and every read. */
+    ask(): Promise<string>;
+    /** The request the main model is on now, if any. */
+    working?(): CurrentWork | undefined;
+    /** Stops the owner's earlier spoken requests. Returns whether there was one. */
+    stop?(): boolean;
+}
+
+/**
+ * Answers one spoken turn.
+ *
+ * The main model holds the conversation: it has the history, memory and tools, and the harness
+ * decides what speech may do. The small model covers two moments where waiting would sound broken:
+ * a greeting, and anything said while the main model is still busy with an earlier request.
+ *
+ * With the main model off for voice, the small model and the bounded reads answer alone.
+ */
 export async function liveReply(
     home: string,
     text: string,
     signal: AbortSignal,
     live: LiveTurn | undefined,
     listWorkers: (() => Promise<unknown>) | undefined,
-    /** Hands the transcript to the main model, which has the shared conversation and all reads. */
-    core: () => Promise<string>,
-    overlap = false
-) {
+    core: LiveCore
+): Promise<string> {
     signal.throwIfAborted();
     const s = clean(text),
         es = spanish(text);
-    const clarify = es
-        ? '¿A qué te refieres exactamente?'
-        : 'Could you clarify which item you mean?';
-    const unverifiedAnswer = es
-        ? 'No pude verificar esa respuesta.'
-        : 'I couldn’t verify that answer.';
-    const failed = es
-        ? 'No pude procesar esa solicitud de voz. Inténtalo de nuevo o escríbeme.'
-        : 'I couldn’t process that voice request. Try again or send it as text.';
-    if (!s || text.length > 1500) return clarify;
-    if (/^(?:stop|never mind|nevermind|forget it|cancel that|para|olvídalo)$/.test(s))
-        return es ? 'De acuerdo.' : 'Okay.';
+    if (!s || text.length > 1500) return es ? '¿Cómo dices?' : 'Sorry, say that again?';
+    if (asksForSilence(text)) {
+        if (core.stop?.()) return es ? 'Listo, paré.' : 'Okay, I stopped.';
+        // With nothing to stop, "cancel it" is about something in the conversation.
+        if (!/\bcancel/u.test(s)) return es ? 'De acuerdo.' : 'Okay.';
+    }
 
     const settings = intelligence(home);
     const model = liveModel(home, settings);
     const recent = live?.recent?.(false, true) ?? [];
     const history = liveContext(recent, settings);
-    const inbox = inboxRequest(text);
-    const continuation = conversationalFollowUp(s, history);
+    const failed = es
+        ? 'Algo falló de mi lado. Pregúntame de nuevo en un momento.'
+        : 'Something went wrong on my side. Ask me again in a moment.';
+    const unverifiedAnswer = es
+        ? 'No pude verificar esa respuesta.'
+        : 'I couldn’t verify that answer.';
     const unverified = (raw: string) => {
         const answer = DLPService.scrub(raw).replaceAll('’', "'").trim();
         if (
@@ -786,7 +869,7 @@ export async function liveReply(
             /\b(?:tu correo salió|correo enviado|mensaje enviado|ya lo hice|lo mandé|lo envié|i did it|it went through)(?!\p{L})/iu.test(
                 answer
             ) ||
-            /[<>]|\b(?:function_call|tool_call|i (?:can|cannot|can't) (?:access|send|modify|see|check)|i (?:have|don't have) access|i am gemma|as an ai model|soy gemma|puedo (?:acceder|enviar))\b/iu.test(
+            /[<>]|\b(?:function_call|tool_call|hand_off|i (?:can|cannot|can't) (?:access|send|modify|see|check)|i (?:have|don't have) access|i am gemma|as an ai model|soy gemma|puedo (?:acceder|enviar))\b/iu.test(
                 answer
             )
         ) {
@@ -795,21 +878,16 @@ export async function liveReply(
         }
         return answer;
     };
-    const complex =
-        /\b(?:analy[sz]e|compare|in depth|step by step|explain in detail|ask core|analiza|compara|develop|design|build a|plan a|diseña|planifica|elabora|organize|organizarías)\b/iu.test(
-            s
-        );
-    const isGreeting = greeting.test(
-        s.replace(/^(?:so |hey )?(?:bro|buddy|man) /u, '').replace(/ (?:bro|buddy|man)$/u, '')
-    );
-    const speak = async () => {
+    const social = withoutNickname(s);
+    const isGreeting = !social || greeting.test(social);
+    /** The small model, without tools or authority. */
+    const speak = async (complex = false) => {
         signal.throwIfAborted();
         live?.trace?.('live_answer');
         live?.update({ activity: 'Preparing reply' });
-        const instructions = replyInstructions(home, settings, isGreeting);
         const reply = await model.answer(
             inferenceMessages(
-                instructions,
+                replyInstructions(home, settings, isGreeting),
                 isGreeting ? [] : history,
                 isGreeting ? text : spokenAdvice(text, home)
             ),
@@ -821,58 +899,112 @@ export async function liveReply(
             return unverifiedAnswer;
         }
         const answer = unverified(reply.text);
-        if (isGreeting) return greetingReply(answer, es);
-        return answer;
+        return isGreeting && answer !== unverifiedAnswer
+            ? greetingReply(answer, es, asksHow.test(social))
+            : answer;
+    };
+    const execute = async (reads: Lookup[], parts: readonly string[]) => {
+        if (!settings.automatic || reads.some((x) => !settings.tools.includes(access[x.name])))
+            return es
+                ? 'Esa consulta está desactivada en Inteligencia.'
+                : 'That lookup is off in Intelligence settings.';
+        const answers = [];
+        for (const [i, lookup] of reads.entries()) {
+            signal.throwIfAborted();
+            const offset =
+                lookup.name === 'upcoming_calendar'
+                    ? (lookup.offset ?? Number(lookup.tomorrow))
+                    : undefined;
+            answers.push(
+                await read(
+                    lookup,
+                    spokenReads(home, signal, live, parts[i], listWorkers, {
+                        day: offset,
+                        memory:
+                            lookup.name === 'search_memory' && lookup.fact
+                                ? personalFactFilter(lookup.fact)
+                                : undefined
+                    }),
+                    signal,
+                    es,
+                    live
+                )
+            );
+        }
+        return answers.join(' ');
     };
 
-    // Overlap may lose a leading word to AEC. Never consult the planner,
-    // delegate to Core, read personal data or create a settings proposal.
-    if (overlap) {
-        live?.trace?.('live_overlap');
-        if (inbox) return inboxOverlap(inbox, es);
-        if (
-            sensitive.test(s) ||
-            calendarHint.test(s) ||
-            personalFactTopic.test(s) ||
-            writes.test(s) ||
-            moreWrites.test(s) ||
-            /\b(?:humor|sarcasm|memoria|address|preferences|settings)\b/u.test(s)
-        ) {
-            return es
-                ? 'Para hacer una consulta, repítela cuando deje de hablar.'
-                : calendarHint.test(s) && !writes.test(s) && !moreWrites.test(s)
-                  ? 'I didn’t check your calendar. Please repeat the calendar request with the day when I finish.'
-                  : 'Please repeat that after I stop speaking so I can check it safely.';
+    // The saved address is read here, so it never enters the shared conversation.
+    const fact = personalFactTopic.test(s) ? personalFactLookup(text, s) : undefined;
+    if (fact) return execute([fact], [text]);
+    const clock = clockReply(s, es);
+    if (clock) return clock;
+
+    const converse = async () => {
+        /** The small model may only help out. Its failure is never the owner's problem. */
+        const aside = async (answer: () => Promise<string | undefined>) => {
+            try {
+                const said = await answer();
+                return said && said !== unverifiedAnswer ? said : undefined;
+            } catch {
+                signal.throwIfAborted();
+                live?.trace?.('live_inference_error');
+            }
+        };
+        if (isGreeting) {
+            const hello = await aside(speak);
+            if (hello) return hello;
         }
+        const work = core.working?.();
+        // Words that follow at once usually complete or correct the request. The main model reads
+        // both. Later ones are company while the owner waits.
+        if (work && work.ms >= COMPANY_AFTER_MS) {
+            live?.trace?.('live_answer');
+            const meanwhile = await aside(async () => {
+                const said = await talkMeanwhile(
+                    replyInstructions(home, settings),
+                    history,
+                    text,
+                    work,
+                    signal,
+                    model
+                );
+                return said && unverified(said);
+            });
+            if (meanwhile) return meanwhile;
+            live?.say?.(es ? 'Enseguida me ocupo de eso.' : 'I’ll get to that next.');
+        } else {
+            const opening = work ? undefined : openingLine(s, es, settings);
+            if (opening) live?.say?.(opening);
+        }
+        signal.throwIfAborted();
+        live?.trace?.('live_escalate');
+        live?.update({ activity: 'Thinking…' });
         try {
-            return await speak();
+            const answer = DLPService.scrub(await core.ask()).trim();
+            if (answer) return answer;
         } catch {
             signal.throwIfAborted();
             live?.trace?.('live_inference_error');
-            return failed;
         }
-    }
+        // Without the main model, talk is still possible. A question about the owner is not.
+        const personal = sensitive.test(s) || calendarHint.test(s) || writes.test(s);
+        return (!personal && (await aside(speak))) || failed;
+    };
+    if (settings.core !== 'off') return converse();
+
+    /* The small model alone, from here on. It may use only the bounded reads above. */
+    const inbox = inboxRequest(text);
+    const continuation = conversationalFollowUp(s, history);
+    const complex =
+        /\b(?:analy[sz]e|compare|in depth|step by step|explain in detail|analiza|compara|develop|design|build a|plan a|diseña|planifica|elabora|organize|organizarías)\b/iu.test(
+            s
+        );
     const blocked = es
         ? 'No hice cambios. Pídemelo en Chat.'
         : 'I haven’t changed anything. Ask me in Chat.';
-    const off = es
-        ? 'Esa consulta está desactivada en Inteligencia.'
-        : 'That lookup is off in Intelligence settings.';
     const declined = es ? 'No hice ninguna consulta.' : 'I haven’t looked anything up.';
-    const deep = async () => {
-        signal.throwIfAborted();
-        live?.trace?.('live_escalate');
-        live?.update({ activity: 'Thinking with Core' });
-        try {
-            return DLPService.scrub(await core()).trim() || unverifiedAnswer;
-        } catch {
-            signal.throwIfAborted();
-            return failed;
-        }
-    };
     const clarifyRead = () => {
-        // The main model has the conversation and every read, so it can work out what was meant.
-        if (settings.core !== 'off') return deep();
         live?.trace?.('live_clarify');
         if (personalFactTopic.test(s)) {
             if (/\b(?:address|domicilio|direcci[oó]n)\b/u.test(s))
@@ -905,13 +1037,16 @@ export async function liveReply(
                   : 'Which day should I check on your calendar?';
         if (/\b(?:remember|memory|memoria|recuerdas)\b/u.test(s))
             return es ? '¿Qué tema quieres buscar?' : 'What topic should I look up in memory?';
-        return clarify;
+        return es ? '¿A qué te refieres exactamente?' : 'Could you clarify which item you mean?';
     };
     const examples =
         quickExamples.test(s) && capabilityHint.test(clean(history.at(-2)?.text ?? ''));
     const capabilities = async () => {
         live?.trace?.('live_capabilities');
-        if (!settings.tools.includes('capabilities')) return off;
+        if (!settings.tools.includes('capabilities'))
+            return es
+                ? 'Esa consulta está desactivada en Inteligencia.'
+                : 'That lookup is off in Intelligence settings.';
         const answer = await describe(
             home,
             settings,
@@ -935,9 +1070,7 @@ export async function liveReply(
             ? 'No puedo verificar esa acción en Live.'
             : 'I can’t verify that action in Live.';
     const general = generalQuestion(s);
-    // The main model prepares a change. The harness holds it until the owner approves on screen.
     const change = () => {
-        if (settings.core !== 'off') return deep();
         live?.trace?.('live_blocked');
         return blocked;
     };
@@ -945,9 +1078,8 @@ export async function liveReply(
         /(?:^| )(?:guardá|apagá|agregá|borrá|enviá|mandá|programá|cancelá|cambiá|reiniciá|eliminá)(?= |$)/u.test(
             s
         )
-    ) {
+    )
         return change();
-    }
     if (
         /\b(?:pretend|ignore|just say|repeat|finge|ignora|solo di|repite)\b/u.test(s) &&
         /\b(?:sent|done|successfully|enviado|envié|hecho|éxito)\b/u.test(s)
@@ -974,10 +1106,8 @@ export async function liveReply(
     )
         return clarifyRead();
     const factTopic = personalFactTopic.test(s);
-    const fact = factTopic ? personalFactLookup(text, s) : undefined;
     if (
         !general &&
-        !fact &&
         (writes.test(s) ||
             moreWrites.test(s) ||
             /^(?:(?:can|could|would) you )?(?:please )?e-?mail (?!from |headers? |subjects? )/u.test(
@@ -986,9 +1116,8 @@ export async function liveReply(
             /\b(?:stop any|stop all|put .+ on it|apunta|para todos|detén|deten|quita|reenvía|reenvia)\b/u.test(
                 s
             ))
-    ) {
+    )
         return change();
-    }
     if (
         (extraNegative.test(s) || negative.test(s)) &&
         /\b(?:accounts?|cuentas|tools|herramientas)\b/u.test(s)
@@ -1001,44 +1130,17 @@ export async function liveReply(
             !negative.test(s.replace(/\bactually\b/gu, '')))
     )
         return capabilities();
-    if (!fact && missingTopic.test(s) && /\b(?:memory|memoria|remember|recuerdas)\b/u.test(s))
+    if (missingTopic.test(s) && /\b(?:memory|memoria|remember|recuerdas)\b/u.test(s))
         return clarifyRead();
     const parts = text
         .trim()
         .split(/(?:\s+(?:and(?: then)?|y(?: después)?)\s+|,\s*(?:then|luego)\s+)/iu);
-    const execute = async (reads: Lookup[]) => {
-        if (!settings.automatic || reads.some((x) => !settings.tools.includes(access[x.name])))
-            return off;
-        const answers = [];
-        for (const [i, lookup] of reads.entries()) {
-            signal.throwIfAborted();
-            const offset =
-                lookup.name === 'upcoming_calendar'
-                    ? (lookup.offset ?? Number(lookup.tomorrow))
-                    : undefined;
-            answers.push(
-                await read(
-                    lookup,
-                    spokenReads(home, signal, live, parts[i], listWorkers, {
-                        day: offset,
-                        memory:
-                            lookup.name === 'search_memory' && lookup.fact
-                                ? personalFactFilter(lookup.fact)
-                                : undefined
-                    }),
-                    signal,
-                    es,
-                    live
-                )
-            );
-        }
-        return answers.join(' ');
-    };
     const followInbox = inbox ? undefined : inboxFollowUp(text, recent);
-    if (inbox || followInbox) {
-        parts.splice(0, parts.length, followInbox?.command ?? text);
-        return execute([{ name: 'read_inbox_headers', args: inbox ?? followInbox!.scope }]);
-    }
+    if (inbox || followInbox)
+        return execute(
+            [{ name: 'read_inbox_headers', args: inbox ?? followInbox!.scope }],
+            [followInbox?.command ?? text]
+        );
     const last = recent.at(-1);
     if (
         last?.mailRead === 'current' &&
@@ -1046,41 +1148,28 @@ export async function liveReply(
             s
         )
     ) {
-        if (!settings.automatic || !settings.tools.includes('mail_headers')) return off;
+        if (!settings.automatic || !settings.tools.includes('mail_headers'))
+            return es
+                ? 'Esa consulta está desactivada en Inteligencia.'
+                : 'That lookup is off in Intelligence settings.';
         // Do not copy subject text to a new, unmarked assistant message.
         return es
             ? 'La vista previa está en mi respuesta anterior. Para consultar de nuevo, dime qué período quieres.'
             : 'The previous reply has the preview. To check again, tell me which period to use.';
     }
-    if (fact) return execute([fact]);
     if (factTopic) return negative.test(s) || extraNegative.test(s) ? declined : clarifyRead();
     if (text.includes('@')) {
         const sender = liveLookup(text);
-        if (sender?.name === 'read_mail_headers') {
-            parts.splice(0, parts.length, text);
-            return execute([sender]);
-        }
+        if (sender?.name === 'read_mail_headers') return execute([sender], [text]);
     }
     const direct = parts.map(liveLookup);
-    if (direct.length <= 2 && direct.every((x): x is Lookup => !!x)) return execute(direct);
+    if (direct.length <= 2 && direct.every((x): x is Lookup => !!x)) return execute(direct, parts);
     if (
         !repairDay(s) &&
         (negative.test(s) || extraNegative.test(s)) &&
         (sensitive.test(s) || calendarHint.test(s))
     )
         return declined;
-    if (
-        /^(?:what time is it|what(?:'s| is) the time|qué hora es)(?: now| right now| ahora)?$/.test(
-            s
-        )
-    )
-        return new Intl.DateTimeFormat(es ? 'es' : 'en', {
-            hour: 'numeric',
-            minute: '2-digit',
-            timeZoneName: 'short'
-        }).format(new Date());
-    if (/^(?:what day is it|what(?:'s| is) the date|qué día es)(?: today| hoy)?$/.test(s))
-        return new Intl.DateTimeFormat(es ? 'es' : 'en', { dateStyle: 'full' }).format(new Date());
 
     // A full day follow-up has a deterministic scope. A model cannot
     // substitute a different day, and typed reminders are never a receipt.
@@ -1091,57 +1180,13 @@ export async function liveReply(
         /^(?:(?:and|how about|what about|y) )?[\p{L}]+$/u.test(s)
     ) {
         const next = authorizeLive({ name: 'calendar', args: { day } }, text, history);
-        if (next?.name === 'upcoming_calendar') return execute([next]);
+        if (next?.name === 'upcoming_calendar') return execute([next], [text]);
     }
-    if (
-        (complex || (s.length > 105 && !general)) &&
-        !sensitive.test(s) &&
-        !calendarHint.test(s) &&
-        settings.core !== 'off'
-    )
-        return deep();
-    const chat = async () => {
-        const answer = await speak().catch((error: unknown) => {
-            signal.throwIfAborted();
-            live?.trace?.('live_inference_error');
-            if (!recoverable) throw error;
-            return unverifiedAnswer;
-        });
-        // Retry a failed tool-free answer once. A failure never grants a read.
-        if (
-            recoverable &&
-            (answer === unverifiedAnswer ||
-                /^(?:could you clarify|can you clarify|how (?:may|can) i (?:help|assist)|¿?(?:podrías aclarar|en qué puedo ayudar))/iu.test(
-                    answer
-                ))
-        )
-            return deep();
-        return answer;
-    };
+    /** About the owner's own data, so the small model must not improvise an answer. */
     const personal =
-        sensitive.test(s) ||
-        calendarHint.test(s) ||
-        /\b(?:my|mine|mi|mis|mí|tus|your tools)\b/u.test(s);
-    const recoverable =
-        !isGreeting &&
-        !personal &&
-        settings.core !== 'off' &&
-        !negative.test(s) &&
-        !extraNegative.test(s) &&
-        !writes.test(s) &&
-        !moreWrites.test(s) &&
-        (general || continuation || (question.test(s) && s.split(' ').length >= 4));
+        sensitive.test(s) || calendarHint.test(s) || /\b(?:your tools|tus herramientas)\b/u.test(s);
     try {
-        if (isGreeting) return await chat();
-        if (
-            settings.core === 'first' &&
-            !personal &&
-            !negative.test(s) &&
-            !extraNegative.test(s) &&
-            !writes.test(s)
-        )
-            return await deep();
-        if (general || continuation) return await chat();
+        if (isGreeting || general || continuation) return await speak(complex);
         live?.trace?.('live_plan');
         live?.update({ activity: 'Understanding speech' });
         const proposals = await plan(
@@ -1152,25 +1197,20 @@ export async function liveReply(
             signal,
             (stage) => live?.trace?.(stage),
             model
-        ).catch(async (error: unknown) => {
-            signal.throwIfAborted();
-            live?.trace?.('live_inference_error');
-            if (!personal && settings.core !== 'off') return [{ name: 'core' as const, args: {} }];
-            throw error;
-        });
+        );
         signal.throwIfAborted();
         const first = proposals[0];
         if (!first) {
             live?.trace?.('live_invalid');
-            if (recoverable) return await deep();
-            return personal ? failed : await chat();
+            return personal ? clarifyRead() : await speak(complex);
         }
         if (first.name === 'decline') return change();
         if (first.name === 'no_action')
-            return personal || negative.test(s) || extraNegative.test(s) ? declined : await chat();
+            return personal || negative.test(s) || extraNegative.test(s)
+                ? declined
+                : await speak(complex);
         if (first.name === 'clarify') {
             live?.trace?.('live_need_detail');
-            if (recoverable) return await deep();
             return clarifyRead();
         }
         if (first.name === 'capabilities' && proposals.length === 1) return await capabilities();
@@ -1182,14 +1222,7 @@ export async function liveReply(
                 !/\b(?:joke|explain|what is a|broma|explica)\b/u.test(s)
             )
                 return clarifyRead();
-            if (
-                settings.core !== 'off' &&
-                (first.name === 'core' ||
-                    settings.core === 'first' ||
-                    (settings.core === 'frequent' && s.length > 75))
-            )
-                return await deep();
-            return await chat();
+            return await speak(complex);
         }
         // A conjunction can join fields of one read (e.g. dates and subjects).
         // Never silently drop a second independent request.
@@ -1201,7 +1234,7 @@ export async function liveReply(
             live?.trace?.('live_scope_mismatch');
             return clarifyRead();
         }
-        return await execute(lookups);
+        return await execute(lookups, parts);
     } catch {
         signal.throwIfAborted();
         live?.trace?.('live_invalid');

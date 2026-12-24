@@ -1,7 +1,9 @@
 import type { Diagnostics, CoreStage } from './diagnostics.js';
 import { isUtf8 } from 'node:buffer';
 import type { TurnHandle, TurnLog, TurnSnapshot } from '../harness/turn-log.js';
+import { asksForSilence } from '../utils/language.js';
 import { hmacHex, sha256Hex } from './gateway-secrets.js';
+import { SpeechTrack, type SpokenPart } from './speech.js';
 import {
     HOST_DEVICE_ID,
     type GatewayStore,
@@ -37,6 +39,10 @@ const MAX_BUFFERED_ATTACHMENT_BYTES = 16 * 1024 * 1024;
 const MAX_PARTIAL_CHARS = 256 * 1024;
 const MAX_ACTIVITY_CHARS = 160;
 const MAX_RECENT_PROVENANCE = 200;
+/** Finished voice replies a device may still be reading aloud. */
+const MAX_RECENT_SPEECH = 20;
+/** Voice turns that may run together: the owner can keep talking while the main model works. */
+export const MAX_LIVE_TURNS = 3;
 /** The same limit as every other surface. Cancel is always available. */
 export const DEFAULT_TURN_TIMEOUT_MS = 60 * 60 * 1000;
 export const PRIVATE_RETENTION_MS = 30 * 60 * 1000;
@@ -80,6 +86,8 @@ interface PendingTurn {
     committed?: boolean;
     /** Absent for private turns: no other surface may see them. */
     log?: TurnHandle;
+    /** Live voice only. */
+    speech?: SpeechTrack;
     settled?: Promise<void>;
     purgeTimer?: NodeJS.Timeout;
 }
@@ -124,6 +132,8 @@ export interface TurnView {
     partial?: string;
     activity?: string;
     tools?: ToolActivity[];
+    /** Live voice: what to read aloud so far, in order. Only for the device that spoke. */
+    speech?: readonly SpokenPart[];
 }
 export interface TurnSubmission {
     id: string;
@@ -280,8 +290,9 @@ function settleWithin(promise: Promise<void> | undefined, ms: number): Promise<v
 }
 
 /**
- * One-writer turn sequencer. Turns run strictly one at a time through the injected `run`
- * callback. Shared turns are durable and appear in history; private turns keep their text and
+ * One-writer turn sequencer. Typed turns run strictly one at a time through the injected `run`
+ * callback. A few live voice turns may run beside them, so TARS can keep talking while it works;
+ * the harness still gives the shared conversation to one of them at a time. Shared turns are durable and appear in history; private turns keep their text and
  * reply only in memory, are visible only to the device that sent them and expire after a
  * retention window. Nothing admitted by an earlier process is ever re-run.
  */
@@ -289,13 +300,14 @@ export class GatewayTurns {
     private readonly latest = new Map<string, { id: string; metrics: CoreMetrics }>();
     // Like metrics, scoped to the submitting device and never persisted in shared history.
     private readonly provenance = new Map<string, { deviceId: string; value: TurnProvenance }>();
+    private readonly speech = new Map<string, { deviceId: string; track: SpeechTrack }>();
     private readonly live = new Map<string, PendingTurn>();
     private readonly queue: string[] = [];
     private bufferedAttachmentBytes = 0;
     private readonly timeoutMs: number;
     private readonly privateRetentionMs: number;
     private readonly macKey: string;
-    private active: PendingTurn | null = null;
+    private readonly running = new Set<PendingTurn>();
     private stopped = false;
     private readonly unsubscribe?: () => void;
     constructor(
@@ -436,6 +448,12 @@ export class GatewayTurns {
                 stored: true,
                 cancel: () => this.abort(pending, 'cancel')
             });
+        if (liveVoice) {
+            const track = (pending.speech = new SpeechTrack(text));
+            this.speech.set(input.id, { deviceId, track });
+            if (this.speech.size > MAX_RECENT_SPEECH)
+                this.speech.delete(this.speech.keys().next().value!);
+        }
         this.live.set(input.id, pending);
         this.queue.push(input.id);
         queueMicrotask(() => this.pump());
@@ -459,6 +477,12 @@ export class GatewayTurns {
         });
     }
 
+    private speechFor(deviceId: string, id: string): { speech?: readonly SpokenPart[] } {
+        const entry = this.speech.get(id);
+        const parts = entry?.deviceId === deviceId ? entry.track.parts() : [];
+        return parts.length ? { speech: [...parts] } : {};
+    }
+
     /** Current state as seen by `deviceId`. Private turns of other devices do not exist for it. */
     view(deviceId: string, id: string): TurnView {
         const live = this.live.get(id);
@@ -474,7 +498,8 @@ export class GatewayTurns {
                 ...(live.activity && { activity: live.activity }),
                 ...(live.tools?.length && {
                     tools: live.tools.map((tool) => toolView(tool, now))
-                })
+                }),
+                ...this.speechFor(deviceId, id)
             };
         }
         const stored = this.store.findTurn(id);
@@ -489,6 +514,7 @@ export class GatewayTurns {
             id,
             state: stored.state,
             text: stored.result ?? '',
+            ...(stored.state === 'done' && this.speechFor(deviceId, id)),
             ...(tools && { tools }),
             ...(provenance && { provenance }),
             ...(last?.id === id &&
@@ -518,6 +544,8 @@ export class GatewayTurns {
     /** Revocation fence: stops the device's queued and running work and drops private replies. */
     fenceDevice(deviceId: string): void {
         this.latest.delete(deviceId);
+        for (const [id, entry] of this.speech)
+            if (entry.deviceId === deviceId) this.speech.delete(id);
         for (const [id, entry] of this.provenance)
             if (entry.deviceId === deviceId) this.provenance.delete(id);
         for (const live of [...this.live.values()]) {
@@ -530,20 +558,19 @@ export class GatewayTurns {
         }
     }
 
-    /** Stops accepting turns, fails queued ones and aborts the running one. */
+    /** Stops accepting turns, fails queued ones and aborts the running ones. */
     async stop(): Promise<void> {
         this.stopped = true;
         this.latest.clear();
         this.provenance.clear();
+        this.speech.clear();
         for (const id of this.queue.splice(0)) {
             const live = this.live.get(id);
             if (live) this.finish(live, 'failed', SHUTDOWN_NOTICE);
         }
-        const active = this.active;
-        if (active) {
-            this.abort(active, 'shutdown');
-            await settleWithin(active.settled, STOP_SETTLE_MS);
-        }
+        const running = [...this.running];
+        for (const active of running) this.abort(active, 'shutdown');
+        await Promise.all(running.map(({ settled }) => settleWithin(settled, STOP_SETTLE_MS)));
         for (const live of this.live.values()) this.forget(live);
         this.unsubscribe?.();
     }
@@ -563,17 +590,28 @@ export class GatewayTurns {
         }
     }
 
+    private mayStart(turn: PendingTurn): boolean {
+        const spoken = turn.voice?.live === true;
+        // "Stop" must not wait behind the work it is about.
+        if (spoken && asksForSilence(turn.text)) return true;
+        let beside = 0;
+        for (const other of this.running) if ((other.voice?.live === true) === spoken) beside++;
+        return beside < (spoken ? MAX_LIVE_TURNS : 1);
+    }
+
     private pump(): void {
-        if (this.active || this.stopped) return;
-        const id = this.queue.shift();
-        if (!id) return;
-        const live = this.live.get(id);
-        if (!live) return this.pump();
-        this.active = live;
-        live.settled = this.execute(live).finally(() => {
-            this.active = null;
-            this.pump();
-        });
+        if (this.stopped) return;
+        for (const id of [...this.queue]) {
+            const live = this.live.get(id);
+            if (live && !this.mayStart(live)) continue;
+            this.queue.splice(this.queue.indexOf(id), 1);
+            if (!live) continue;
+            this.running.add(live);
+            live.settled = this.execute(live).finally(() => {
+                this.running.delete(live);
+                this.pump();
+            });
+        }
     }
 
     private progress(live: PendingTurn): LiveTurn {
@@ -583,6 +621,7 @@ export class GatewayTurns {
             from: this.options.deviceName?.(live.deviceId),
             attachments: live.attachments,
             ...(!live.isPrivate && { step: (step) => this.setStep(live, step) }),
+            ...(live.speech && { say: (text: string) => live.speech?.say(text) }),
             ...(shared && {
                 tool: (name: string) => this.startTool(live, name),
                 recent: (liveOnly = false, extended = false) => {
@@ -621,7 +660,11 @@ export class GatewayTurns {
                 if (live.state !== 'running' || live.cause) return;
                 const { delta, activity, reset } = event;
                 live.log?.update(event);
-                if (reset) live.partial = undefined;
+                if (reset) {
+                    live.partial = undefined;
+                    live.speech?.reset();
+                }
+                if (delta) live.speech?.write(delta);
                 const remaining = MAX_PARTIAL_CHARS - (live.partial?.length ?? 0);
                 if (delta && remaining > 0)
                     live.partial = (live.partial ?? '') + delta.slice(0, remaining);
@@ -645,6 +688,7 @@ export class GatewayTurns {
         } else if (tools.length < MAX_TOOL_ACTIVITY)
             tools.push({ ...step, started: performance.now() });
         live.log?.step(step);
+        live.speech?.step(step.id, step.name, step.state);
     }
 
     private startTool(live: PendingTurn, name: string): ToolActivityFinish {
@@ -789,6 +833,8 @@ export class GatewayTurns {
                 state === 'done' ? state : (live.cause ?? state),
                 { ms: elapsedMs }
             );
+        if (state === 'done') live.speech?.finish(text);
+        else live.speech?.stop();
         live.state = state;
         live.result = text;
         live.log?.finish(state, text);
@@ -811,6 +857,7 @@ export class GatewayTurns {
         live.partial = undefined;
         live.activity = undefined;
         live.tools = undefined;
+        live.speech = undefined;
     }
 
     private forget(live: PendingTurn): void {

@@ -10,6 +10,8 @@ export class TurnGate {
     private remaining = 0;
     private protectedSpeech = false;
     private quiet = 0;
+    private loud = 0;
+    private noise = 0;
 
     get overlap() {
         return this.protectedSpeech;
@@ -31,6 +33,11 @@ export class TurnGate {
         this.protectedSpeech = false;
         this.quiet = 0;
     }
+    /** The sound that opened the gate had no words. Expect the same loudness for a few seconds. */
+    ignore() {
+        this.noise = Math.min(0.05, Math.max(this.noise, this.loud));
+        this.finish();
+    }
     tail(outputMs: number) {
         if (!this.protectedSpeech) this.remaining = 120 + Math.min(400, Math.max(0, outputMs));
     }
@@ -43,7 +50,9 @@ export class TurnGate {
         delay: number,
         enabled: boolean
     ) {
+        this.noise *= Math.exp(-ms / 4000);
         if (this.protectedSpeech) {
+            this.loud += (level - this.loud) * (1 - Math.exp(-ms / 200));
             this.quiet = level < this.threshold ? this.quiet + ms : 0;
             return { pass: true, quiet: this.quiet >= 2000 };
         }
@@ -57,6 +66,7 @@ export class TurnGate {
             this.threshold,
             0.014,
             this.residual * 2.5,
+            this.noise * 1.5,
             Math.min(0.055, output * 0.18)
         );
         if (level >= threshold) this.onset += ms;
@@ -83,6 +93,7 @@ export class TurnGate {
             const detectionMs = this.onset;
             this.reset();
             this.protectedSpeech = true;
+            this.loud = level;
             return { pass: true, prefix, detectionMs };
         }
         if (end) {
@@ -93,14 +104,4 @@ export class TurnGate {
         }
         return { pass: false };
     }
-}
-
-export function matchesPlayback(transcript: string, answer: string) {
-    const words = (s: string) =>
-        s
-            .toLowerCase()
-            .match(/[\p{L}\p{N}]+/gu)
-            ?.join(' ') ?? '';
-    const phrase = words(transcript);
-    return !!phrase && (' ' + words(answer) + ' ').includes(' ' + phrase + ' ');
 }

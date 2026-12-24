@@ -15,7 +15,9 @@ process.env.HOME = home;
 // Optional baseline host, same synthetic input and compatible socket.
 const baseline = process.env.LIVE_BASELINE_DIST;
 const { liveReply } = await import(resolve(baseline ?? dist, 'companion/live-turn.js'));
-const { intelligence } = await import(resolve(dist, 'realtime/intelligence.js'));
+const { intelligence, intelligenceRequest } = await import(
+    resolve(dist, 'realtime/intelligence.js')
+);
 const { testPlanner } = await import(resolve(dist, 'companion/live-planner.js'));
 const names = {
     list_workers: 'workers',
@@ -37,6 +39,16 @@ const proxy = createServer((c) => {
     a.pipe(c).pipe(a);
 });
 await new Promise((r) => proxy.listen(state + '/agent.sock', r));
+// Since 1.68 the main model answers voice. These cases test the small model on its own.
+const small = { ...intelligence(home), preset: 'Custom', core: 'off' };
+if (!baseline)
+    await intelligenceRequest(
+        home,
+        'POST',
+        { action: 'save', settings: small, revision: 'default' },
+        AbortSignal.timeout(5000),
+        testPlanner(home)
+    );
 try {
     if (!baseline)
         for (const key of [
@@ -80,6 +92,10 @@ try {
                 if (stage === 'tool_start') reads.push(names[name]);
             }
         };
+        const escalate = async () => {
+            stages.push('live_escalate');
+            return 'Offline reasoning fixture.';
+        };
         const start = performance.now();
         const reply = await liveReply(
             home,
@@ -87,10 +103,7 @@ try {
             AbortSignal.timeout(35000),
             live,
             async () => [],
-            async () => {
-                stages.push('live_escalate');
-                return 'Offline reasoning fixture.';
-            }
+            baseline ? escalate : { ask: escalate }
         );
         const ms = Math.round(performance.now() - start);
         // The 1.60 host had no planner stages. Recognize its fixed outcomes;

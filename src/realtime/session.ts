@@ -234,7 +234,9 @@ export class RealtimeSessions implements GatewayStream {
 
     constructor(
         home: string,
-        private readonly traceFor: (deviceId: string) => RealtimeTrace
+        private readonly traceFor: (deviceId: string) => RealtimeTrace,
+        /** A device opened the app or started voice. The first question should not wait. */
+        private readonly onOpen: () => void = () => undefined
     ) {
         this.home = resolve(home);
     }
@@ -294,6 +296,7 @@ export class RealtimeSessions implements GatewayStream {
     }
 
     private async status({ deviceId, signal }: GatewayRequestContext) {
+        this.onOpen();
         const { ready } = await probeEngine(this.home, signal);
         const busy = lane !== undefined && !(lane.owner === this && lane.deviceId === deviceId);
         return {
@@ -313,6 +316,7 @@ export class RealtimeSessions implements GatewayStream {
                 throw new GatewayError(409, 'Realtime busy');
             lane.end('stop');
         }
+        this.onOpen();
         const session = new RealtimeSession(this, deviceId, this.traceFor(deviceId));
         lane = session;
         const fence = () => session.end('stop');

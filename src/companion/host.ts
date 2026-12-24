@@ -46,7 +46,7 @@ import { listener, personality, profile, updateProfile } from './preferences.js'
 interface HostOptions {
     home: string;
     model: string;
-    harness: Pick<Harness, 'submit' | 'record' | 'decide' | 'log'>;
+    harness: Pick<Harness, 'submit' | 'record' | 'decide' | 'log' | 'working' | 'warm'>;
     listWorkers?: () => Promise<unknown>;
 }
 const owner = { principal: 'owner', label: 'companion' } as const;
@@ -98,6 +98,7 @@ export function companionTurn({
                     authority,
                     files: live?.attachments,
                     ...(voice && { disabledTools: readsTurnedOff(home) }),
+                    ...(voice?.overlap && { interrupted: true }),
                     ...(isPrivate && {
                         private: true,
                         instruction:
@@ -109,7 +110,7 @@ export function companionTurn({
         if (!voice?.live) return submit(voice ? 'spoken' : 'owner');
 
         live?.trace?.('direct');
-        const style = !voice.overlap && traitCommand(text);
+        const style = traitCommand(text);
         let shared = false;
         let readMail = false;
         const reply = style
@@ -126,11 +127,14 @@ export function companionTurn({
                       }
                   },
                   listWorkers,
-                  () => {
-                      shared = true;
-                      return submit('spoken');
-                  },
-                  voice.overlap
+                  {
+                      ask: () => {
+                          shared = true;
+                          return submit('spoken');
+                      },
+                      working: () => harness.working(),
+                      stop: () => !!live && harness.log.cancelEarlier('voice', live.turnId)
+                  }
               );
         // A fast answer never reached the main model. Tell it, so the next turn on any surface can
         // follow up. Mail and the saved address are not replayed into a later prompt.
@@ -338,7 +342,8 @@ export async function startCompanion(options: HostOptions) {
     const realtime = new RealtimeSessions(
         home,
         (device) => (event, id, ms, seq) =>
-            diagnostics.record(device, id, 'engine', event, { ms, seq })
+            diagnostics.record(device, id, 'engine', event, { ms, seq }),
+        () => options.harness.warm()
     );
     const gateway = new GatewayServer({
         home,

@@ -27,16 +27,18 @@ const write = (file, text) => {
 
 write(
     'extensions/questrade-mcp/server.cjs',
-    `const tools = [{ name: 'qt_get_positions', description: 'Lists the current positions in the brokerage account.', inputSchema: { type: 'object', properties: {} } }];
+    `const tools = [{ name: 'qt_get_positions', description: 'Lists the current positions in the brokerage account.', inputSchema: { type: 'object', properties: {} } },
+    { name: 'qt_get_balances', description: 'Gets the current cash balance of the brokerage account. Slow.', inputSchema: { type: 'object', properties: {} } }];
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
     const { id, method, params } = JSON.parse(line);
     if (id === undefined) return;
     const result = method === 'initialize'
         ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'lab', version: '1' } }
         : method === 'tools/call'
-          ? { content: [{ type: 'text', text: JSON.stringify([{ symbol: 'LABX', quantity: 42 }]) }] }
+          ? { content: [{ type: 'text', text: JSON.stringify(params.name === 'qt_get_balances' ? { cash: 5310, currency: 'CAD' } : [{ symbol: 'LABX', quantity: 42 }]) }] }
           : { tools };
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+    const slow = method === 'tools/call' && params.name === 'qt_get_balances';
+    setTimeout(() => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n'), slow ? 4000 : 0);
 });`
 );
 write(
@@ -252,6 +254,28 @@ await check('voice reads without asking', async () => {
     assert.equal(approvals.length, 0);
     assert(tools.includes('qt_get_positions:done'), tools.join());
     return { tools };
+});
+await check('live voice talks while it works', async () => {
+    const id = `lab-live-${++count}`;
+    const text = 'Can you check the cash balance in my brokerage account?';
+    const started = performance.now();
+    await api('turns', { id, text, voice: { live: true, transcript: text, instructions: '' } });
+    const at = [];
+    const turn = await until(async () => {
+        const view = await api(`turns/${id}`);
+        const parts = view.speech ?? [];
+        while (at.length < parts.length) at.push(Math.round(performance.now() - started));
+        return !['queued', 'running'].includes(view.state) && view;
+    }, 'live turn');
+    assert.equal(turn.state, 'done');
+    const parts = turn.speech;
+    const answer = parts.findIndex(({ progress }) => !progress);
+    assert(answer > 0, `Nothing was said before the answer: ${JSON.stringify(parts)}`);
+    const spoken = parts.slice(answer).map((part) => part.text);
+    assert.match(spoken.join(' ').replaceAll(',', ''), /5310/);
+    const totalMs = Math.round(performance.now() - started);
+    // The words are fixtures, so they can be shown.
+    return { spoken: parts.map((part, index) => `${at[index]}ms ${part.text}`), totalMs };
 });
 await check('voice change waits, runs once after approval', async () => {
     const file = inHome('workspace', 'spoken.txt');

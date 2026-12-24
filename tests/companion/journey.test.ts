@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { exerciseDuplex, simulatedVoice } from './duplex.js';
+import { exerciseDuplex, lookupAnswer, simulatedVoice, spokenLookup } from './duplex.js';
 import type { Harness } from '../../src/harness/harness.js';
 import type { EngineRunOptions } from '../../src/harness/tars-engine.js';
 import type { TarsEvent } from '../../src/types/index.js';
@@ -276,6 +276,13 @@ test('two paired browsers share durable companion state but not private turns', 
             await trailReady;
             await emit({ type: 'tool_response', ...call, content: 'open' });
             return say('The trail is open.');
+        }
+        if (text === spokenLookup) {
+            const call = { callId: 'mail', toolName: 'read_inbox_headers' };
+            expect(await gate!({ id: 'mail', name: call.toolName, args: {} })).toBeUndefined();
+            await emit({ type: 'tool_call', ...call, toolArgs: {} });
+            await emit({ type: 'tool_response', ...call, content: '2 headers' });
+            return say(lookupAnswer);
         }
         if (text === spokenRequest) {
             const args = { action: 'create', title: 'Book the campsite' };

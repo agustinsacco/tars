@@ -15,6 +15,15 @@ Keep Nemotron 3.5 streaming 160 ms INT8 (three CPU threads), Gemma 4 E4B Q4_0 on
 3. With padding, feed those ten individual clips after reset, during simulated playback and during its tail. For the latter two, prime the gate with 500 ms quiet input, use 20 ms chunks, output level 0.12, Balanced onset and a 20 ms output latency for the tail. Run the client gate and resampler into the real engine. All 30 produced a final. All 20 overlap trials were flagged. Nine per group triggered at 100 ms and one at 120 ms. Median audio-clock delays from clip end to final were 810.5/794.5/794.5 ms. Five of ten overlap transcripts differed from reset. No actual speaker echo, Bluetooth or physical microphone was present.
 4. Compare eight prompts twice per variant, reversing order on the second pass. Topics: milk caramel, a phonetic Spanish dessert name, potato omelette, salsa in Spanish, excess salt, guitar, an informal invitation in Spanish and stretching. No history, 4K, 120 tokens, temperature 0.4, top-p 0.9, top-k 40. Count replies ending in `?`. Released instructions: 10/16. Revised general instructions alone: **14/16**, worse. Adding a concrete first-step cue in the system message: 3/16. Putting it after the question for answer generation only: 0/16. Integrated routing with the narrower cue: 1/8 ordinary, 0/8 overlap. An invitation itself can end in a question. This metric does not score correctness, helpfulness or language quality.
 
+## Sounds and pace, 1.68
+
+Measured on Stark on 24 December 2026 with the production recognizer and saved voice. All clips are synthetic, one of each, so read them as examples and not as rates.
+
+- Dog barks, claps, a door slam, typing, dishes, a cough, a vacuum and music without singing were all loud enough to stop a reply by level. Recognition returned no words for any of them.
+- “Stop”, “No, the other one”, “What about tomorrow?”, “Hold on, check my calendar”, “Espera un momento”, “Okay, thanks” and “Tars, stop” gave a first word 0.5–1.5 s into the clip. “Wait”, “Para” and “Yeah” alone, all shorter than 0.6 s, gave nothing. That is why a sound lowers the volume at once and only words stop the reply.
+- The saved voice reads 157–173 words a minute. Playback at 1.0× is now 1.2 times that, 188–208.
+- With a stub that writes its first sentence after 0.3 s and its second 2.5 s later, nine spoken questions got their first sound 1.07–1.62 s after the end of speech, 1.3 s median. About 0.9 s of that is waiting for the end of speech. Earlier versions waited for the whole answer.
+
 ## Regression and device checks
 
 Run `npm run test:web` for the virtual-hour test: 27,000 ordered frames, 360 simulated stalls, nine peak pending (six on the wire), no retransmission. Run `npm run test:browser --prefix apps/web` for real browser capture with simulated host delays, interruption and Android bridge coverage. Run `npm run test:voice` for recognizer reset and endpoint checks.

@@ -35,6 +35,7 @@ const settingsSchema = z.strictObject({
         .max(tool.options.length)
         .refine((list) => new Set(list).size === list.length),
     automatic: z.boolean(),
+    /** Voice uses the main model unless this is `off`. The other names are from older versions. */
     core: z.enum(['off', 'adaptive', 'frequent', 'first']),
     endpoint: z.enum(['fixed', 'adaptive'])
 });
@@ -310,7 +311,6 @@ function mutate(home: string, input: Mutation): Store {
 
 function view({ current, previous }: Store, evaluation?: Evaluation) {
     return {
-        coreFirst: true,
         revision: current.revision,
         settings: current.settings,
         presets: structuredClone(presets),

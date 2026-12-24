@@ -13,8 +13,13 @@ import org.json.JSONObject
  * One realtime socket and one audio session for the companion page. Call from the UI thread. Every
  * event carries the page's socket or capture number, and nothing is emitted after the page closes,
  * stops or replaces that resource. Raw audio and socket text are relayed, never logged.
+ * `live` reports every start and end of the audio session.
  */
-internal class CompanionDuplex(private val audioManager: AudioManager, private val emit: (JSONObject) -> Unit) {
+internal class CompanionDuplex(
+    private val audioManager: AudioManager,
+    private val live: (Boolean) -> Unit,
+    private val emit: (JSONObject) -> Unit
+) {
     private val main = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
     private var socketId = 0L
@@ -98,6 +103,7 @@ internal class CompanionDuplex(private val audioManager: AudioManager, private v
         })
         engine.start()
         audio = engine
+        live(true)
         audioEvent("audioReady", id, if (engine.echoCancelled) "aec" else "voice")
     }
 
@@ -138,6 +144,7 @@ internal class CompanionDuplex(private val audioManager: AudioManager, private v
     private fun stopAudio() {
         val engine = audio ?: return
         audio = null
+        live(false)
         engine.stop()
     }
 

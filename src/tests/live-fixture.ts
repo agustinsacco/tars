@@ -3,6 +3,25 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { testPlanner } from '../companion/live-planner.js';
+import { intelligence, intelligenceRequest, type Intelligence } from '../realtime/intelligence.js';
+
+/** Voice with the main model turned off: the small model and the bounded reads answer alone. */
+export async function smallModelOnly(home: string) {
+    await saveIntelligence(home, { core: 'off' });
+}
+
+export async function saveIntelligence(home: string, change: Partial<Intelligence>) {
+    const { signal } = new AbortController();
+    const settings = { ...intelligence(home), preset: 'Custom', ...change };
+    await intelligenceRequest(
+        home,
+        'POST',
+        { action: 'save', settings, revision: 'default' },
+        signal,
+        testPlanner(home)
+    );
+}
 
 /** Minimal line-protocol peer, using a real owner-only Unix socket. */
 export class FakeEngine {
@@ -24,6 +43,8 @@ export class FakeEngine {
     answer: unknown = { text: 'Synthetic reply', ms: 100 };
     route = 'chat';
     proposals?: unknown[];
+    /** Text beside the calls of a native request, when the model answers instead of calling. */
+    said = '';
     private server = createServer((socket) => {
         this.clients.add(socket);
         let started = false;
@@ -48,7 +69,7 @@ export class FakeEngine {
                 return send({
                     ...(data.format === 'native'
                         ? {
-                              text: '',
+                              text: this.said,
                               calls: this.proposals ?? [{ name: this.route, args: {} }],
                               ms: 12
                           }

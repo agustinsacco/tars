@@ -49,7 +49,7 @@ class Audio {
     }
 }
 
-test('schedules signed little-endian PCM at the selected speed before the next read and drains all clips', async () => {
+test('schedules signed little-endian PCM before the next read and drains all clips', async () => {
     const audio = new Audio();
     const signal = new AbortController().signal;
     const paths: string[] = [];
@@ -64,20 +64,43 @@ test('schedules signed little-endian PCM at the selected speed before the next r
     });
     let finished = false;
     const playing = playSpeechStream(api, 'hello', signal, audio as unknown as AudioContext, {
-        speed: 1.15
+        speed: 1
     }).then(() => (finished = true));
     await tick();
     assert.deepEqual(paths, ['studio/stream', 'studio/next', 'studio/next']);
     assert.deepEqual([...audio.samples[0]], [-1, 0, 32767 / 32768]);
     const [first, second] = audio.sources;
-    assert.equal(first.playbackRate.value, 1.15);
-    assert.equal(second.startAt, first.startAt! + 3 / 24000 / 1.15);
+    assert.equal(second.startAt, first.startAt! + 3 / 24000);
     first.onended!();
     await tick();
     assert.equal(finished, false);
     second.onended!();
     await playing;
     assert.ok(first.disconnected && second.disconnected);
+});
+
+test('talks faster without a higher pitch: the audio gets shorter, not resampled', async () => {
+    const audio = new Audio();
+    const tone = Buffer.alloc(9600);
+    for (let i = 0; i < 4800; i++) tone.writeInt16LE(9000 * Math.sin(i / 20), 2 * i);
+    const replies = [{ ...packet, pcm: tone.toString('base64') }, done];
+    const playing = playSpeechStream(
+        client(async () => replies.shift()),
+        'hello',
+        new AbortController().signal,
+        audio as unknown as AudioContext,
+        { speed: 1.25 }
+    );
+    await tick();
+    for (const source of audio.sources) {
+        assert.equal(source.playbackRate.value, 1);
+        source.onended!();
+    }
+    await playing;
+    assert.equal(
+        audio.samples.reduce((sum, { length }) => sum + length, 0),
+        4800 / 1.25
+    );
 });
 
 test('preview abort cancels the pending broker read and stops every scheduled clip without waiting for a reply', async () => {

@@ -5,8 +5,8 @@ import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { intelligence, intelligenceRequest } from '../../realtime/intelligence.js';
 import { testPlanner } from '../../companion/live-planner.js';
-import { authorizeLive, liveLookup, liveReply } from '../../companion/live-turn.js';
-import { FakeEngine } from '../live-fixture.js';
+import { authorizeLive, liveLookup, liveReply, type LiveCore } from '../../companion/live-turn.js';
+import { FakeEngine, saveIntelligence, smallModelOnly } from '../live-fixture.js';
 import { companionTurn } from '../../companion/host.js';
 import { configure } from '../../companion/preferences.js';
 import { cutoverLegacyMemory } from '../../memory/ledger-bridge.js';
@@ -35,7 +35,15 @@ const signal = new AbortController().signal;
 const trace = vi.fn(),
     update = vi.fn();
 const turn: LiveTurn = { turnId: 'live-turn', attachments: [], update, trace };
-const ask = (text: string) => liveReply(home, text, signal, turn, workers, reason);
+const main = { ask: reason };
+const ask = (text: string) => liveReply(home, text, signal, turn, workers, main);
+const revision = async () =>
+    (
+        (await intelligenceRequest(home, 'GET', undefined, signal, testPlanner(home))) as {
+            revision: string;
+        }
+    ).revision;
+const alone = () => smallModelOnly(home);
 beforeEach(async () => {
     vi.clearAllMocks();
     home = mkdtempSync(join(tmpdir(), 'test-live-'));
@@ -211,10 +219,11 @@ describe('Live personal facts', () => {
     });
     it('does not feed a spoken street address back to the model on a later turn', async () => {
         remember('Home address: 123 Example Way, Toronto');
+        await alone();
         const text = await ask('¿Cuál es mi domicilio?');
         expect(text).toContain('123 Example Way');
         const prior = { ...turn, recent: () => [{ role: 'assistant' as const, text }] };
-        await liveReply(home, 'Explain how rainbows form', signal, prior, workers, reason);
+        await liveReply(home, 'Explain how rainbows form', signal, prior, workers, main);
         expect(engine.requests).toHaveLength(1);
         expect(JSON.stringify(engine.requests)).not.toContain('123 Example Way');
     });
@@ -224,7 +233,7 @@ describe('Live personal facts', () => {
         expect(await ask('What is my address?')).toContain('couldn’t verify');
         trace.mockClear();
         await expect(
-            liveReply(home, "What's my address?", AbortSignal.abort(), turn, workers, reason)
+            liveReply(home, "What's my address?", AbortSignal.abort(), turn, workers, main)
         ).rejects.toMatchObject({ name: 'AbortError' });
         expect(trace).not.toHaveBeenCalled();
     });
@@ -287,7 +296,7 @@ describe('Live personal facts', () => {
             ...turn,
             recent: () => [{ role: 'assistant' as const, text: 'You live in Tokyo.' }]
         };
-        expect(await liveReply(home, request, signal, prior, workers, reason)).toBe(
+        expect(await liveReply(home, request, signal, prior, workers, main)).toBe(
             'I don’t know which city you live in.'
         );
         expect(await ask('¿Dónde vivo?')).toBe('No sé en qué ciudad vives.');
@@ -389,7 +398,7 @@ describe('Live greetings', () => {
             ...turn,
             recent: () => [{ role: 'user' as const, text: 'Read my private calendar' }]
         };
-        expect(await liveReply(home, text, signal, prior, workers, reason)).toBe(expected);
+        expect(await liveReply(home, text, signal, prior, workers, main)).toBe(expected);
         expect(engine.requests).toHaveLength(1);
         expect(engine.requests[0]).toMatchObject({
             format: 'text',
@@ -404,7 +413,8 @@ describe('Live greetings', () => {
     });
 });
 
-describe('Live conversational answers', () => {
+describe('the small model alone: conversational answers', () => {
+    beforeEach(alone);
     it('asks for a concrete answer when a greeting includes a request for help', async () => {
         const text = 'Hey TARS, can you help me get better at public speaking?';
         const answer = 'Record a one-minute talk and listen for places to pause.';
@@ -453,20 +463,10 @@ describe('Live conversational answers', () => {
         expect(engine.requests[0]).not.toHaveProperty('tools');
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
     });
-    it('can answer over playback but cannot plan or delegate even with a proposed tool', async () => {
-        engine.route = 'workers';
-        const text = '¿Me ayudás a preparar una salsa con leche?';
-        expect(await liveReply(home, text, signal, turn, workers, reason, true)).toBe(
-            'Synthetic reply'
-        );
-        expect(engine.requests).toHaveLength(1);
-        expect(engine.requests[0]).not.toHaveProperty('tools');
+    it('answers in the language of the request without a question or an offer', async () => {
+        await ask('¿Me ayudás a preparar una salsa con leche?');
         expect(JSON.stringify(engine.requests)).toContain('Respondé en español');
-        expect(workers).not.toHaveBeenCalled();
-        expect(reason).not.toHaveBeenCalled();
-        const exact = 'How do I say hello in Spanish? Only the word.';
-        await liveReply(home, exact, signal, turn, workers, reason, true);
-        expect(engine.requests).toHaveLength(2);
+        await ask('How do I say hello in Spanish? Only the word.');
         expect(JSON.stringify(engine.requests.at(-1))).not.toContain('[Voice reply:');
     });
     it('never grants a memory read for a model’s phonetic correction', async () => {
@@ -484,12 +484,12 @@ describe('Live conversational answers', () => {
         ]);
         expect(trace).toHaveBeenCalledWith('live_scope_mismatch');
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
-        // The main model has the conversation, so it can work out what was meant.
-        expect(reason).toHaveBeenCalledOnce();
+        expect(reason).not.toHaveBeenCalled();
     });
 });
 
-describe('multi-turn voice assistance', () => {
+describe('the small model alone: follow-ups', () => {
+    beforeEach(alone);
     const prior: LiveTurn = {
         ...turn,
         recent: () => [
@@ -501,7 +501,7 @@ describe('multi-turn voice assistance', () => {
         'continues a conversation directly: %s',
         async (text) => {
             engine.route = 'clarify';
-            expect(await liveReply(home, text, signal, prior, workers, reason)).toBe(
+            expect(await liveReply(home, text, signal, prior, workers, main)).toBe(
                 'Synthetic reply'
             );
             expect(engine.requests).toHaveLength(1);
@@ -510,36 +510,23 @@ describe('multi-turn voice assistance', () => {
             expect(engine.requests[0]).not.toHaveProperty('tools');
         }
     );
-    it('retries an empty helpdesk response through the main model once', async () => {
-        engine.answer = { text: 'Could you clarify what you want?', ms: 10 };
-        expect(await liveReply(home, 'Tell me more.', signal, prior, workers, reason)).toBe(
-            'A longer answer.'
-        );
-        expect(reason).toHaveBeenCalledTimes(1);
-    });
-    it('recovers a malformed plan for an independent question without granting any read', async () => {
+    it('answers an independent question after a malformed plan, without granting any read', async () => {
         engine.proposals = [{ name: 'workers', args: { injected: true } }];
-        expect(await ask('Which planet has the most moons?')).toBe('A longer answer.');
-        expect(reason).toHaveBeenCalledOnce();
+        expect(await ask('Which planet has the most moons?')).toBe('Synthetic reply');
         expect(workers).not.toHaveBeenCalled();
         expect(trace).toHaveBeenCalledWith('live_bad_call');
-        expect(trace).toHaveBeenCalledWith('live_escalate');
     });
     it('a receipt can resolve a date without waiting for a second model decision', async () => {
         const recent: LiveTurn['recent'] = () => [
             { role: 'user', text: 'What is on my calendar today?' },
             { role: 'assistant', text: 'Today: no events.', calendarRead: true }
         ];
-        await liveReply(home, 'And Friday?', signal, { ...turn, recent }, workers, reason);
+        await liveReply(home, 'And Friday?', signal, { ...turn, recent }, workers, main);
         expect(trace).toHaveBeenCalledWith('tool_start', 'upcoming_calendar');
         expect(engine.requests).toHaveLength(0);
     });
-    it('routes inbox reads without asking for a sender, not during overlap or after a bare yes', async () => {
+    it('routes inbox reads without asking for a sender, not after a bare yes', async () => {
         const text = 'Check my recent emails';
-        expect(await liveReply(home, text, signal, turn, workers, reason, true)).toContain(
-            'repeat'
-        );
-        expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
         await ask('Yes');
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
         expect(await ask(text)).toContain('No connected mailbox');
@@ -553,7 +540,7 @@ describe('multi-turn voice assistance', () => {
             {
                 action: 'save',
                 settings: { ...intelligence(home), preset: 'Custom', automatic: false },
-                revision: 'default'
+                revision: await revision()
             },
             signal,
             testPlanner(home)
@@ -564,50 +551,139 @@ describe('multi-turn voice assistance', () => {
         ];
         for (const text of ['Show my 3 unread emails today', 'And yesterday?', 'Which ones?'])
             expect(
-                await liveReply(home, text, signal, { ...turn, recent }, workers, reason)
+                await liveReply(home, text, signal, { ...turn, recent }, workers, main)
             ).toContain('off');
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
         expect(engine.requests).toHaveLength(0);
     });
 });
 
-describe('voice routing', () => {
-    async function route(core: 'first' | 'off') {
-        await intelligenceRequest(
-            home,
-            'POST',
-            {
-                action: 'save',
-                settings: { ...intelligence(home), preset: 'Custom', core },
-                revision: 'default'
-            },
-            signal,
-            testPlanner(home)
+describe('the main model holds the conversation', () => {
+    const say = vi.fn();
+    const talk = (text: string, working?: LiveCore['working'], stop?: LiveCore['stop']) =>
+        liveReply(home, text, signal, { ...turn, say }, workers, { ask: reason, working, stop });
+
+    it.each([
+        'Not much, my dog is barking. How do I get him to stop?',
+        'Can you check my letest mail? See if I receive anything',
+        'How many workers are running?',
+        'Compare these approaches in depth',
+        'Send an email to Lee: Lunch at noon',
+        'Mueve mi reunión para mañana',
+        'What about those?',
+        // The main model hears the whole sentence, so it can agree not to act.
+        'Do not send that email'
+    ])('hands every real request to it once, unplanned: %s', async (text) => {
+        expect(await talk(text)).toBe('A longer answer.');
+        expect(reason).toHaveBeenCalledOnce();
+        expect(engine.requests).toEqual([]);
+        expect(workers).not.toHaveBeenCalled();
+        expect(trace).toHaveBeenCalledWith('live_escalate');
+    });
+    it.each([
+        'Yo, what’s up my guy',
+        'Hello!',
+        'Hello Tarz',
+        'Hey man',
+        'Che, ¿qué onda?',
+        '¿Todo bien, amigo?'
+    ])('greets at once with the small model: %s', async (text) => {
+        expect(await talk(text)).toBe('Synthetic reply');
+        expect(reason).not.toHaveBeenCalled();
+    });
+    it('lets the main model greet when the small one cannot', async () => {
+        engine.answer = { text: 'I have sent your email.', ms: 1 };
+        expect(await talk('Hello!')).toBe('A longer answer.');
+    });
+    it.each([
+        ['Can you check my email?', 'Let me check your email.'],
+        ['¿Puedes revisar mis correos?', 'Déjame revisar tu correo.'],
+        ['What’s on my calendar tomorrow?', 'Let me look at your calendar.'],
+        ['What’s the weather like?', 'Let me look that up.'],
+        ['What is an email header?', undefined],
+        ['Send an email to Lee', undefined],
+        ['Tell me a joke', undefined]
+    ])('says what it is about to look up, and nothing else: %s', async (text, line) => {
+        await talk(text);
+        expect(say.mock.calls).toEqual(line ? [[line]] : []);
+    });
+    it('keeps talking while the main model works, without guessing its result', async () => {
+        const working = () => ({ text: 'Check my email', activity: 'Mail headers…', ms: 6_000 });
+        engine.proposals = [];
+        engine.said = 'Still reading your inbox. How’s the dog?';
+        expect(await talk('How long will that take?', working)).toBe(
+            "Still reading your inbox. How's the dog?"
         );
-    }
-    it('prefers Core for general knowledge but not greetings or direct tool reads', async () => {
-        await route('first');
-        expect(await ask('What is the capital of France?')).toBe('A longer answer.');
-        expect(engine.requests).toHaveLength(0);
-        await ask('Where do I live?');
-        await ask('Hello!');
-        expect(reason).toHaveBeenCalledTimes(1);
-        expect(engine.requests).toHaveLength(1);
+        expect(reason).not.toHaveBeenCalled();
+        const system = JSON.stringify(engine.requests[0]);
+        expect(system).toContain('Check my email');
+        expect(system).toContain('Mail headers…');
+        expect(system).toContain('Never guess it');
     });
-    it('retries a rejected general answer through Core once', async () => {
-        engine.answer = { text: "I've sent it.", ms: 1 };
-        expect(await ask('What is the capital of France?')).toBe('A longer answer.');
-        expect(reason).toHaveBeenCalledTimes(1);
+    it.each([
+        ['a hand-off', [{ name: 'hand_off', args: {} }], ''],
+        ['an unverified claim', [], 'I checked and your calendar is empty.'],
+        ['an empty answer', [], '']
+    ])('queues the request behind current work after %s', async (_, proposals, said) => {
+        engine.proposals = proposals;
+        engine.said = said;
+        expect(await talk('And my calendar?', () => ({ text: 'Check my email', ms: 6_000 }))).toBe(
+            'A longer answer.'
+        );
+        expect(say).toHaveBeenCalledExactlyOnceWith('I’ll get to that next.');
+        expect(reason).toHaveBeenCalledOnce();
     });
-    it('never retries through Core when disabled', async () => {
-        await route('off');
+    it('gives words that follow at once to the main model, which reads both parts', async () => {
+        const working = () => ({ text: 'Can you check', ms: 900 });
+        expect(await talk('my latest mail?', working)).toBe('A longer answer.');
+        expect(engine.requests).toEqual([]);
+        expect(say).not.toHaveBeenCalled();
+    });
+    it('stops work on request, and passes "cancel it" on when there is none', async () => {
+        const stop = vi.fn(() => true);
+        expect(await talk('No, cancel it', undefined, stop)).toBe('Okay, I stopped.');
+        expect(await talk('Basta, por favor', undefined, stop)).toBe('Okay, I stopped.');
+        stop.mockReturnValue(false);
+        expect(await talk('Never mind', undefined, stop)).toBe('Okay.');
+        expect(reason).not.toHaveBeenCalled();
+        for (const text of ['Cancel it.', 'Cancela']) {
+            expect(await talk(text, undefined, stop)).toBe('A longer answer.');
+        }
+    });
+    it('does not announce a lookup the owner turned off', async () => {
+        await saveIntelligence(home, { tools: ['calendar'] });
+        await talk('Can you check my email?');
+        expect(say).not.toHaveBeenCalled();
+    });
+    it('still talks when the main model fails, but never invents an answer about the owner', async () => {
+        reason.mockRejectedValue(new Error('private failure'));
+        expect(await talk('What is the capital of France?')).toBe('Synthetic reply');
+        expect(await talk('Cancel my meeting')).toMatch(/^Something went wrong on my side/);
+        expect(JSON.stringify(trace.mock.calls)).not.toContain('private failure');
+        reason.mockResolvedValue('A longer answer.');
+    });
+    it('drops a late answer after cancellation', async () => {
+        const controller = new AbortController();
+        await expect(
+            liveReply(home, 'Cancel my meeting', controller.signal, turn, workers, {
+                ask: async () => {
+                    controller.abort();
+                    throw new Error('aborted');
+                }
+            })
+        ).rejects.toMatchObject({ name: 'AbortError' });
+    });
+    it('answers alone when the main model is off for voice', async () => {
+        await alone();
         engine.answer = { text: "I've sent it.", ms: 1 };
-        expect(await ask('What is the capital of France?')).toContain('couldn’t verify');
+        expect(await talk('What is the capital of France?')).toContain('couldn’t verify');
+        expect(await talk('Send an email to Lee')).toContain('haven’t changed anything');
         expect(reason).not.toHaveBeenCalled();
     });
 });
 
-describe('automatic Live requests', () => {
+describe('the small model alone: bounded reads', () => {
+    beforeEach(alone);
     it.each([
         'What’s on my calendar tomorrow?',
         'Check my calendar for tomorrow.',
@@ -803,36 +879,33 @@ describe('automatic Live requests', () => {
     it('separates missing detail, unsafe proposals, and broken inference without logging content', async () => {
         const q = 'What about my last one?';
         engine.proposals = [];
-        expect(await ask(q)).toContain('couldn’t process');
+        expect(await ask(q)).toBe('Synthetic reply');
         expect(trace).toHaveBeenCalledWith('live_no_call');
         engine.proposals = [{ name: 'memory', args: { irrelevant: 'private details' } }];
-        expect(await ask(q)).toContain('couldn’t process');
+        await ask(q);
         expect(trace).toHaveBeenCalledWith('live_bad_call');
-        expect(reason).not.toHaveBeenCalled();
         engine.proposals = [{ name: 'clarify', args: {} }];
-        expect(await ask(q)).toBe('A longer answer.');
+        expect(await ask(q)).toContain('Could you clarify');
         expect(trace).toHaveBeenCalledWith('live_need_detail');
         engine.proposals = [{ name: 'memory', args: { query: 'unrelated' } }];
         await ask(q);
         expect(trace).toHaveBeenCalledWith('live_scope_mismatch');
         engine.proposals = [{ name: '', args: {} }];
-        expect(await ask(q)).toContain('couldn’t process');
-        expect(trace).toHaveBeenCalledWith('live_inference_error');
+        expect(await ask(q)).toContain('went wrong');
+        expect(trace).toHaveBeenCalledWith('live_invalid');
         expect(JSON.stringify(trace.mock.calls)).not.toMatch(
             /private details|my last one|unrelated/
         );
         expect(trace).not.toHaveBeenCalledWith('tool_start', expect.anything());
-        expect(reason).toHaveBeenCalledTimes(2);
+        expect(reason).not.toHaveBeenCalled();
     });
     it('never turns a model decision into a grant or an admission receipt', async () => {
         engine.route = 'workers';
-        expect(await ask('What about those?')).toBe('A longer answer.');
+        await ask('What about those?');
         expect(workers).not.toHaveBeenCalled();
-        reason.mockClear();
         engine.route = 'chat';
         engine.answer = { text: 'I have sent your email.', ms: 22 };
         expect(await ask('Thanks')).toContain('couldn’t verify');
-        expect(reason).not.toHaveBeenCalled();
     });
     it.each(['A reminder was added.', 'It has been sent.', 'Se ha programado tu cita.'])(
         'rejects unverified outcomes from the fast model: %s',
@@ -841,40 +914,11 @@ describe('automatic Live requests', () => {
             expect(await ask('Thanks')).toContain('couldn’t verify');
         }
     );
-    it('answers casual speech itself and hands reasoning and changes to the main model', async () => {
-        expect(await ask('What is the capital of France?')).toBe('Synthetic reply');
-        expect(reason).not.toHaveBeenCalled();
-        for (const [index, text] of [
-            'Compare these approaches in depth',
-            'Send an email to Lee: Lunch at noon',
-            'Remind me in ten minutes to call home',
-            'Remember that the sky is green',
-            'Mueve mi reunión para mañana',
-            // The main model hears the whole sentence, so it can agree not to act.
-            'Do not send that email'
-        ].entries()) {
-            expect(await ask(text), text).toBe('A longer answer.');
-            expect(reason).toHaveBeenCalledTimes(index + 1);
-        }
-        expect(workers).not.toHaveBeenCalled();
-    });
-    it('reports a failed main model and drops a late answer', async () => {
-        reason.mockRejectedValueOnce(new Error('private failure'));
-        expect(await ask('Cancel my meeting')).toMatch(/^I couldn’t process/);
-        const controller = new AbortController();
-        await expect(
-            liveReply(home, 'Cancel my meeting', controller.signal, turn, workers, async () => {
-                controller.abort();
-                throw new Error('aborted');
-            })
-        ).rejects.toMatchObject({ name: 'AbortError' });
-    });
-
-    it('keeps tool failures honest and aborts without falling through to Core', async () => {
+    it('keeps tool failures honest and aborts', async () => {
         workers.mockRejectedValueOnce(new Error('secret'));
         expect(await ask('List workers')).toMatch(/couldn’t verify/);
         await expect(
-            liveReply(home, 'Why?', AbortSignal.abort(), turn, workers, reason)
+            liveReply(home, 'Why?', AbortSignal.abort(), turn, workers, main)
         ).rejects.toBeDefined();
         expect(reason).not.toHaveBeenCalled();
     });
@@ -886,7 +930,7 @@ describe('voice turns on the harness', () => {
         const record = vi.fn<Harness['record']>(async () => undefined);
         const run = companionTurn({
             home,
-            harness: { submit, record } as unknown as Harness,
+            harness: { submit, record, working: () => undefined } as unknown as Harness,
             listWorkers: workers
         });
         const voice = { transcript: text, instructions: 'ignored', live: true as const, overlap };
@@ -908,6 +952,7 @@ describe('voice turns on the harness', () => {
         expect(record).not.toHaveBeenCalled();
     });
     it('adds a fast answer to the shared conversation', async () => {
+        await alone();
         const { reply, submit, record } = await say('How many workers are running?');
         expect(submit).not.toHaveBeenCalled();
         expect(record).toHaveBeenCalledExactlyOnceWith({
@@ -927,6 +972,7 @@ describe('voice turns on the harness', () => {
         expect(spoken.record.mock.calls[0][0].reply).toBe(
             'I read the saved address aloud. It is not kept here.'
         );
+        await alone();
         const mail = await say('Check my recent emails');
         expect(mail.reply).toContain('No connected mailbox');
         expect(mail.record.mock.calls[0][0].reply).not.toContain('mailbox');
@@ -955,8 +1001,11 @@ describe('voice turns on the harness', () => {
             ])
         );
     });
-    it('never hands overlapped speech to the main model', async () => {
+    it('treats speech over a reply as a normal request that still cannot change anything', async () => {
         const { submit } = await say('Send an email to Lee: Lunch at noon', true);
-        expect(submit).not.toHaveBeenCalled();
+        expect(submit.mock.calls[0][0]).toMatchObject({ authority: 'spoken', interrupted: true });
+        expect((await say('Check my email')).submit.mock.calls[0][0]).not.toHaveProperty(
+            'interrupted'
+        );
     });
 });

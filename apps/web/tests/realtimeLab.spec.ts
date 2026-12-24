@@ -6,6 +6,8 @@ const transcript = 'Check tomorrow’s calendar';
 const partial = 'Check tomorrow';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const playback = Buffer.alloc(6400, 1).toString('base64');
+/** Samples left of `playback` at the default speaking speed. */
+const spoken = Math.round(3200 / 1.2);
 
 declare global {
     interface Window {
@@ -70,10 +72,21 @@ async function open(
             speaking?: boolean;
             skipped?: boolean;
         }[],
+        /** Answers every later frame with the same recognition result, as a talking owner does. */
+        steady: undefined as { partial?: string; speaking?: boolean } | undefined,
         speech: [] as string[],
         speechPcm: playback,
         poll: [] as string[],
-        turns: new Map<string, { id: string; text: string; state: string; activity?: string }>(),
+        turns: new Map<
+            string,
+            {
+                id: string;
+                text: string;
+                state: string;
+                activity?: string;
+                speech?: { text: string; progress?: true }[];
+            }
+        >(),
         tickets: [] as unknown[],
         admit: Promise.resolve(),
         failure: '',
@@ -132,7 +145,9 @@ async function open(
                     pcm: host.failure === 'legacy' ? playback : '',
                     ms: 51,
                     speaking: false,
-                    ...(frame.muted ? { final: 'echo must not send' } : host.replies.shift())
+                    ...(frame.muted
+                        ? { final: 'echo must not send' }
+                        : (host.replies.shift() ?? host.steady))
                 })
             );
         });
@@ -333,9 +348,13 @@ async function start(page: Page) {
     await page.getByRole('button', { name: /^Start (?:voice conversation|live audio)$/ }).click();
     await expect(page.getByText('Mic on · Live')).toBeVisible();
 }
-async function submit(page: Page, host: Awaited<ReturnType<typeof open>>) {
+async function submit(
+    page: Page,
+    host: Awaited<ReturnType<typeof open>>,
+    text: string = transcript
+) {
     await start(page);
-    host.replies.push({ final: transcript });
+    host.replies.push({ final: text });
     await expect(page.getByText('Running', { exact: true })).toBeVisible();
 }
 
@@ -378,7 +397,7 @@ test('stream 2 sends one automatic personal turn per final and reads only the ma
     await expect(receipt.getByText(host.turn.text)).toBeVisible();
     await expect.poll(() => host.historyReads).toBeGreaterThan(history);
     await expect.poll(() => host.speech).toEqual([host.turn.text]);
-    await expect.poll(() => page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    await expect.poll(() => page.evaluate(() => window.talkMic.frames)).toEqual([spoken]);
     await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
     await page.setViewportSize({ width: 320, height: 700 });
     expect(
@@ -479,13 +498,13 @@ test('seven completed replies play once each despite local noise before delivery
         );
     }
     expect(host.speech).toEqual(Array.from({ length: 7 }, (_, i) => `Answer ${i}`));
-    expect(await page.evaluate(() => window.talkMic.frames)).toEqual(Array(7).fill(3200));
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual(Array(7).fill(spoken));
     expect(host.diagnostics.filter((d) => d.event.startsWith('playback_cancel'))).toEqual([]);
     expect(JSON.stringify(host.diagnostics)).not.toMatch(/Answer|Request|pcm|transcript|caption/);
     await button(page, 'Stop audio').click();
 });
 
-test('late host speech cancels a prepared reply before its first frame without fallback or replay', async ({
+test('a prepared reply waits while the owner talks and gives way to their next request', async ({
     page
 }) => {
     const host = await open(page);
@@ -499,18 +518,26 @@ test('late host speech cancels a prepared reply before its first frame without f
     await expect
         .poll(() => host.diagnostics.map((d) => d.event), { intervals: [30] })
         .toContain('playback_wait');
-    host.replies.push({}, { speaking: true, partial: 'Correction' });
+    host.steady = { speaking: true, partial: 'Correction' };
     ack.resolve();
     await expect(page.getByText('Correction')).toBeVisible();
-    await expect
-        .poll(() => host.diagnostics)
-        .toContainEqual({ id: session, turnId, event: 'playback_cancel_speech' });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([]);
+    host.steady = undefined;
     host.replies.push({ final: 'New request' });
     await expect.poll(() => host.sends.length).toBe(2);
+    expect(host.diagnostics).toContainEqual({
+        id: session,
+        turnId,
+        event: 'playback_cancel_superseded'
+    });
+    // The host tells the model that its last answer went unheard.
+    expect(host.sends[1]).toMatchObject({ voice: { overlap: true } });
     Object.assign(host.turn, { state: 'done', text: 'Fresh reply' });
     await expect.poll(() => host.diagnostics.map((d) => d.event)).toContain('playback_drained');
-    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([spoken]);
     expect(host.speech).toEqual(['Stale reply', 'Fresh reply']);
+    expect(host.diagnostics.map((d) => d.event)).toContain('speech_to_answer');
     expect(
         host.diagnostics.some(
             (d) =>
@@ -521,18 +548,19 @@ test('late host speech cancels a prepared reply before its first frame without f
     await button(page, 'Stop audio').click();
 });
 
-test('local speech cuts playback and preserves an overlapping turn without lookup authority', async ({
+test('a sound does not stop a reply, words do, and what was said over it is a normal request', async ({
     page
 }) => {
     const host = await open(page);
-    host.speechPcm = Buffer.alloc(24000 * 2 * 5, 1).toString('base64');
+    host.speechPcm = Buffer.alloc(24000 * 2 * 12, 1).toString('base64');
     await submit(page, host);
     Object.assign(host.turn, { state: 'done', text: 'One long answer' });
-    await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
+    const speaking = page.getByRole('heading', { name: 'Speaking' });
+    await expect(speaking).toBeVisible();
     await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
     const before = host.frames.length;
     await page.evaluate(() => window.talkMic.speak(1.2));
-    // Earlier versions silenced the entire interruption. Check real non-silent PCM.
+    // Recognition hears the sound itself, not silence, and finds no words in it.
     await expect
         .poll(
             () =>
@@ -541,27 +569,101 @@ test('local speech cuts playback and preserves an overlapping turn without looku
                     .filter((f) => !f.muted && Buffer.from(f.pcm, 'base64').some(Boolean)).length
         )
         .toBeGreaterThan(3);
-    await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible({ timeout: 2500 });
-    await expect.poll(() => host.frames.at(-1)?.muted).toBe(false);
+    const events = () => host.diagnostics.map((d) => d.event);
+    await expect.poll(events).toContain('noise_ignored');
+    await expect(speaking).toBeVisible();
+    expect(events()).not.toContain('interruption');
+    // A nod and an echo of the reply are words too, but not the owner taking over.
+    await page.evaluate(() => window.talkMic.speak(0.6));
+    host.replies.push({ speaking: true, partial: 'yeah' }, { final: 'Yeah.' });
+    await expect.poll(() => host.replies.length).toBe(0);
+    await page.evaluate(() => window.talkMic.speak(0.6));
+    host.replies.push({ speaking: true, partial: 'one lo' }, { final: 'one long answer' });
+    await expect.poll(events).toContain('echo_skipped');
+    await expect(speaking).toBeVisible();
+    expect(events()).not.toContain('interruption');
+    expect(host.sends).toHaveLength(1);
+
+    await page.evaluate(() => window.talkMic.speak(1));
+    host.replies.push(
+        { speaking: true, partial: 'And' },
+        { speaking: true, partial: 'And Fri' },
+        { final: 'And Friday?' }
+    );
+    await expect.poll(() => host.sends.length).toBe(2);
+    await expect(speaking).toBeHidden();
     expect(host.diagnostics).toContainEqual({ id: session, event: 'interruption', count: 1 });
     expect(host.diagnostics).toContainEqual({
         id: session,
-        turnId: host.turn.id,
-        event: 'playback_cancel_overlap'
+        turnId: host.sends[0].id,
+        event: 'playback_cancel_speech'
     });
-    expect(host.sends).toHaveLength(1);
-    await button(page, 'Mute replies').click();
-    await page.evaluate(() => window.talkMic.speak());
-    host.replies.push({ speaking: true, partial: 'And' }, { final: 'And Friday?' });
-    await expect(page.getByText('And Friday?')).toBeVisible();
-    await expect.poll(() => host.sends.length).toBe(2);
-    Object.assign(host.turn, { state: 'done', text: 'Second answer' });
-    await expect(page.getByText('Second answer')).toBeVisible();
-    await button(page, 'Unmute replies').click();
-    await button(page, 'Stop audio').click();
-    expect(host.sends[1]).toMatchObject({ voice: { live: true, overlap: true } });
+    expect(host.sends[1]).toMatchObject({
+        text: 'And Friday?',
+        voice: { live: true, overlap: true }
+    });
     expect(host.diagnostics).toContainEqual(expect.objectContaining({ event: 'overlap' }));
+    await button(page, 'Stop audio').click();
     expect(host.speech).toEqual(['One long answer']);
+});
+
+test('speaks while it works, talks meanwhile and still brings the result of the first request', async ({
+    page
+}) => {
+    const host = await open(page);
+    await submit(page, host, 'Check my email');
+    const mail = host.turn;
+    const checking = { text: 'Checking your email.', progress: true as const };
+    Object.assign(mail, { speech: [checking] });
+    await expect.poll(() => host.speech).toEqual(['Checking your email.']);
+    await expect(page.getByRole('heading', { name: 'Speaking' })).toBeHidden();
+    host.replies.push({ final: 'How long will it take?' });
+    await expect.poll(() => host.sends.length).toBe(2);
+    Object.assign(host.turn, {
+        state: 'done',
+        text: 'A few seconds.',
+        speech: [{ text: 'A few seconds.' }]
+    });
+    await expect.poll(() => host.speech.length).toBe(2);
+    // The first sentence is read before the rest exists.
+    const first = { text: 'You have two emails.' };
+    Object.assign(mail, { speech: [checking, first] });
+    await expect.poll(() => host.speech.length).toBe(3);
+    const second = { text: 'One is from Lee.' };
+    Object.assign(mail, {
+        state: 'done',
+        text: 'You have two emails. One is from Lee.',
+        speech: [checking, first, second]
+    });
+    await expect
+        .poll(() => host.speech)
+        .toEqual([
+            'Checking your email.',
+            'A few seconds.',
+            'You have two emails.',
+            'One is from Lee.'
+        ]);
+    await button(page, 'Stop audio').click();
+});
+
+test('goes on with a reply when the words over it came to nothing', async ({ page }) => {
+    const host = await open(page);
+    await submit(page, host);
+    host.speechPcm = Buffer.alloc(24000 * 2 * 4, 1).toString('base64');
+    Object.assign(host.turn, {
+        state: 'done',
+        text: 'One long answer.',
+        speech: [{ text: 'One long answer.' }]
+    });
+    await expect(page.getByRole('heading', { name: 'Speaking' })).toBeVisible();
+    await expect.poll(() => host.frames.filter((f) => f.muted).length).toBeGreaterThan(1);
+    host.speechPcm = playback;
+    await page.evaluate(() => window.talkMic.speak(0.5));
+    host.replies.push({ speaking: true, partial: 'What' });
+    await expect.poll(() => host.speech).toEqual(['One long answer.', 'One long answer.']);
+    await expect.poll(() => host.diagnostics.map((d) => d.event)).toContain('playback_drained');
+    expect(host.sends).toHaveLength(1);
+    await button(page, 'Stop audio').click();
 });
 
 test('a correction while waiting supersedes speech without cancelling or losing the old receipt', async ({
@@ -570,11 +672,12 @@ test('a correction while waiting supersedes speech without cancelling or losing 
     const host = await open(page);
     await submit(page, host);
     const first = host.turn;
-    host.replies.push({ partial: 'Actually', speaking: true });
+    host.steady = { partial: 'Actually', speaking: true };
     await expect(page.getByText('Actually')).toBeVisible();
     Object.assign(first, { state: 'done', text: 'Superseded answer' });
     await expect(page.getByText('Superseded answer')).toBeVisible();
-    expect(host.speech).toEqual([]);
+    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([]);
+    host.steady = undefined;
     host.replies.push({ final: 'Actually check Friday.' });
     await expect.poll(() => host.sends.length).toBe(2);
     const second = host.turn;
@@ -584,7 +687,8 @@ test('a correction while waiting supersedes speech without cancelling or losing 
     Object.assign(second, { state: 'done', text: 'Friday result' });
     Object.assign(host.turn, { state: 'done', text: 'Sunday result' });
     await expect(page.getByText('Friday result')).toBeVisible();
-    await expect.poll(() => host.speech).toEqual(['Sunday result']);
+    await expect.poll(() => host.speech.at(-1)).toBe('Sunday result');
+    expect(await page.evaluate(() => window.talkMic.frames)).toHaveLength(1);
     expect(host.cancellations).toBe(0);
     await button(page, 'Stop audio').click();
 });
@@ -917,7 +1021,7 @@ test('muting mid-stream cancels Studio and discards the late chunk, never fallin
     packet.resolve();
     await expect.poll(() => cancels).toBe(1);
     await expect(page.getByRole('heading', { name: 'Listening' })).toBeVisible();
-    expect(await page.evaluate(() => window.talkMic.frames)).toEqual([3200]);
+    expect(await page.evaluate(() => window.talkMic.frames)).toHaveLength(1);
     expect(fallback).toBe(0);
     expect(host.sends).toHaveLength(1);
     await button(page, 'Stop audio').click();

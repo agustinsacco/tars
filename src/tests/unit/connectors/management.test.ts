@@ -5,6 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { liveReply } from '../../../companion/live-turn.js';
+import { smallModelOnly } from '../../live-fixture.js';
 import { configure } from '../../../companion/preferences.js';
 import { runConnectorCli } from '../../../connectors/cli.js';
 import { createConnectors, type ConnectorProvider } from '../../../connectors/index.js';
@@ -421,13 +422,14 @@ describe('account management', () => {
         const replacement = await begin('google', existing.accountId);
         await finishOAuthReturn(home, replacement.callback);
         await expect(fs.access(metadata)).rejects.toMatchObject({ code: 'ENOENT' });
+        await smallModelOnly(home);
         const answer = await liveReply(
             home,
             'Show mail from sender@example.test',
             new AbortController().signal,
             undefined,
             undefined,
-            vi.fn()
+            { ask: vi.fn() }
         );
         expect(answer).toContain('1 matching mail header');
         expect(await store.read('google')).toMatchObject({ id: replacement.attemptId });

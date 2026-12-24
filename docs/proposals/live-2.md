@@ -8,6 +8,16 @@ Keep the existing streaming pipeline. Make it understand what the user corrected
 
 Target experience: the user asks for tomorrow’s meetings. TARS starts reading the morning schedule. The user interrupts with “just the afternoon,” then asks “¿Y el viernes?” TARS stops promptly, preserves the topic and language change, and knows where it stopped. It can narrow an already authorized, still relevant result locally. If overlap may have clipped the correction, do not perform a new lookup. Ask for a complete request when needed. A fresh, unambiguous request may resolve the date under existing scope rules. Unsupported partial-day operations must not silently become broader reads.
 
+### Since this was written
+
+The first real phone conversation (24 December 2026) led to changes ahead of these phases. The rest of the spec still describes the state before them.
+
+- The main model answers voice in the shared conversation. The small model greets, keeps the owner company while the main model works, and answers alone only when the owner turns the main model off for voice.
+- The host decides what is spoken, sentence by sentence, with truthful progress lines (`src/gateway/speech.ts`).
+- A sound lowers playback. Only recognized words stop it, and a false stop resumes at the first sentence that was not fully heard. Echo is matched only against text estimated as already played. This covers the echo defect below and part of phases 1 and 4.
+- Overlapped speech gets a normal answer under the usual permission gate instead of a request to repeat. It still approves nothing.
+- Not done: confirmed chunk accounting, the sealed holdout, Smart Turn and speculative drafts.
+
 ### Baseline and evidence
 
 - `apps/web/src/{realtime,turnGate,frameClock}.ts` handle capture, post-echo-cancellation gating and ordered streaming. Android supplies native capture and playback. `services/voice/live_agent.py` accepts 24 kHz mono, 3,200 samples per frame (133⅓ ms). A 590 ms setting is not 590 ms to final: silence is observed on frame boundaries, with stability and continuation checks. Adaptive mode can add time. Only finals enter normal turn processing.

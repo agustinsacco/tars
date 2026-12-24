@@ -4,6 +4,7 @@ import { Approvals } from './Approvals';
 import type { LiveTurns } from './live';
 import { VoiceStyleReview } from './Personality';
 import { ApiError, mobile, type Turn, useConnection } from './api';
+import { useAwake } from './awake';
 import { idleAudio, RealtimeAudio, supportsDuplex } from './realtime';
 import { Icon } from './ui';
 import { ToolActivity } from './ToolActivity';
@@ -178,9 +179,11 @@ export function useRealtimeCore(personal: boolean) {
             refetchInterval: ({ state }: Query<Turn>) =>
                 state.error || terminal(state.data)
                     ? false
-                    : !index && state.dataUpdateCount < 40
-                      ? 180
-                      : 700
+                    : !index
+                      ? state.dataUpdateCount < 60
+                          ? 150
+                          : 300
+                      : 500
         }))
     });
     const receipts = requests.map((request, index) => {
@@ -290,6 +293,7 @@ export function useRealtimeTalk(
     const [audio, setAudio] = useState(idleAudio);
     const [show, setShow] = useState(false);
     const active = audio.phase !== 'stopped';
+    useAwake(active);
     const status = useRealtimeStatus(personal, active);
     const allowed = useRef(false);
     // A tap counts only until the owner leaves, opens something else or loses the connection.
@@ -382,15 +386,24 @@ export function RealtimeTalk({
     const { online } = useConnection();
     const { audio, session, active, start, status, core, setShow, barge } = talk;
     const latest = core.receipts[0];
-    const result = latest?.turn.data;
     const live = audio.phase === 'live';
     const [rating, setRating] = useState<number>();
+    // More than one request can be open: the owner may keep talking while TARS works on one.
     useEffect(() => {
-        if (!live || !online || !result || latest.request.id !== result.id) return;
-        if (result.state === 'done' && !latest.request.cancel)
-            session.current?.deliver(result.id, result.text);
-        else if (terminal(result)) session.current?.cancel(result.id);
-    }, [live, online, result, session, latest?.request]);
+        if (!live || !online) return;
+        for (const { request, turn } of core.receipts) {
+            const { data } = turn;
+            if (!data || data.id !== request.id) continue;
+            const done = data.state === 'done';
+            if (request.cancel || (terminal(data) && !done)) session.current?.cancel(data.id);
+            else if (data.speech || done)
+                session.current?.hear(
+                    data.id,
+                    data.speech ?? (data.text.trim() ? [{ text: data.text }] : []),
+                    done
+                );
+        }
+    }, [live, online, session, core.receipts]);
     const heading = !live
         ? 'Connecting…'
         : !audio.mic && !audio.playing
@@ -496,9 +509,9 @@ export function RealtimeTalk({
                                         : audio.note ||
                                           (audio.playing
                                               ? barge
-                                                  ? 'Speak to interrupt. Overlapping speech can start a conversation, not a lookup.'
+                                                  ? 'Just talk to interrupt.'
                                                   : 'Wait for the voice to stop before speaking.'
-                                              : 'Pause to send. You can ask a follow-up while waiting.')}
+                                              : 'Pause to send. You can keep talking while TARS works.')}
                                 </p>
                             )}
                             <div className="flex wrap">

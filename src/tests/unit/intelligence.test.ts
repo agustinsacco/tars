@@ -103,7 +103,6 @@ describe('Live Intelligence settings', () => {
         const { home, status, path, test } = setup();
         const response = await status();
         expect(response).toEqual({
-            coreFirst: true,
             revision: 'default',
             settings: balanced,
             presets: {

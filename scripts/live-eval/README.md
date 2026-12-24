@@ -15,11 +15,13 @@ Host times include inference and local fixtures but exclude microphones, endpoin
 
 ## Synthetic dialogue
 
+Since 1.68 the main model answers voice. The replay and dialogue scripts save `core: off` in the test home, so they test the small model on its own. Compare them with older results as regression data, not as what the owner hears.
+
 Run `node scripts/live-eval/replay.mjs dist /path/to/isolated/agent.sock dev --dialogue </dev/null` after building. The 24 turns exercise bilingual continuations, interruption, corrections and unsupported scopes. The fixture simulates settled receipts after attempted reads, not real account access. The output measures routing, not semantic quality or audible playback.
 
 ## Every surface on one harness
 
-`surfaces.mjs` runs the packaged harness with a real local model. One conversation moves between Discord (a stand-in for the channel), app Chat over HTTP, voice and a scheduled task. A fixture extension, skill and task are installed in the test home. It checks shared context, tool cards, an approval that runs once, shell denied by voice, a typed memory, and that the owner goes before a running task. It also reports how long each change took to reach the app.
+`surfaces.mjs` runs the packaged harness with a real local model. One conversation moves between Discord (a stand-in for the channel), app Chat over HTTP, voice and a scheduled task. A fixture extension, skill and task are installed in the test home. It checks shared context, tool cards, an approval that runs once, shell denied by voice, a live voice turn that says what it is doing before the answer, a typed memory, and that the owner goes before a running task. It also reports how long each change took to reach the app.
 
 1. Create an empty home with only `config.json` and `models.json` for a local model. Copy no key, account or extension from a real home.
 2. Run it in a sandbox that can't see your real home. The model gets a shell.

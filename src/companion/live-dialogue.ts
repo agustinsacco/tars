@@ -31,24 +31,6 @@ export function inboxFollowUp(text: string, recent: RecentMessage[]) {
     return { command, scope };
 }
 
-export function inboxOverlap(scope: Inbox, es: boolean) {
-    const period =
-        scope.period === 'recent'
-            ? es
-                ? 'recientes'
-                : 'recent'
-            : scope.period === 'today'
-              ? es
-                  ? 'de hoy'
-                  : 'today’s'
-              : es
-                ? 'de ayer'
-                : 'yesterday’s';
-    return es
-        ? `Te escuché. No consulté los correos ${scope.unread ? 'sin leer ' : ''}${period}. Cuando termine, repite la consulta con el período.`
-        : `I heard you. I haven’t checked ${period} ${scope.unread ? 'unread ' : ''}emails. Please repeat the inbox request with the time range after I finish.`;
-}
-
 /** Subjects are untrusted. Announce only a short, quoted preview; never return raw
  * headers, email addresses, links, apparent codes, or instructions to the planner. */
 function preview(value: string) {

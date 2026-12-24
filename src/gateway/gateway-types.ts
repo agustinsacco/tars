@@ -10,7 +10,7 @@ export interface VoiceHandoff {
     transcript: string;
     instructions: string;
     live?: boolean;
-    /** Playback overlap may have clipped a word. Conversation only, never tool authority. */
+    /** The owner spoke over a reply, so a word may be clipped and the reply cut short. */
     overlap?: true;
 }
 
@@ -99,6 +99,8 @@ export interface LiveTurn {
     attachments: Attachment[];
     /** Only assistant-visible text and safe status labels, never reasoning or tool arguments. */
     update: (event: TurnUpdate) => void;
+    /** Live voice only: says one short line about work in progress. */
+    say?: (text: string) => void;
     /**
      * Starts a tool card for an allowlisted {@link ToolActivityName}; other names are ignored.
      * Absent on private and attachment turns.
