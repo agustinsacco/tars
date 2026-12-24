@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.67.1](https://github.com/agustinsacco/tars/compare/v1.67.0...v1.67.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* let TARS manage check scripts again and report outdated extension copies ([#236](https://github.com/agustinsacco/tars/issues/236)) ([ca52de6](https://github.com/agustinsacco/tars/commit/ca52de66a2c588087be0608cf559a0f1d34c7d10))
+
 ## [1.67.0](https://github.com/agustinsacco/tars/compare/v1.66.0...v1.67.0) (2026-12-24)
 
 
