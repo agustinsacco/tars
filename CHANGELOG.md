@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.69.1](https://github.com/agustinsacco/tars/compare/v1.69.0...v1.69.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* send the local model API key from local workers ([#197](https://github.com/agustinsacco/tars/issues/197)) ([9b61e34](https://github.com/agustinsacco/tars/commit/9b61e347a612adb8b7b77c6c27e040a0ee1fbee4))
+
 ## [1.69.0](https://github.com/agustinsacco/tars/compare/v1.68.0...v1.69.0) (2026-12-26)
 
 
