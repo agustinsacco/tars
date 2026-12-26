@@ -3,6 +3,7 @@ import { type DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
+import { sharedFacts } from './grounding.js';
 import {
     CandidateId,
     type EvidenceOrigin,
@@ -182,6 +183,11 @@ export type RecallBudget = 'routine' | 'voice' | 'deep';
 export interface RecallOptions {
     readonly budget?: RecallBudget;
     readonly asOf?: Date;
+    /**
+     * Recall that nobody asked for, before each message. An imported note then has to match more of
+     * the message, so "I paid it" does not bring back every old note with the word "paid".
+     */
+    readonly unprompted?: boolean;
     /** Optional host-side narrowing, never a substitute for reader scope or validity. */
     readonly filter?: {
         readonly kinds: readonly MemoryKind[];
@@ -260,8 +266,22 @@ export interface MemoryChange {
     readonly type: 'remembered' | 'corrected' | 'forgotten' | 'candidate' | 'imported' | 'scope';
     readonly memoryId?: string;
     readonly candidateId?: string;
+    /** Who made the change, for example `owner:conversation`. */
+    readonly by?: string;
     readonly scopes: readonly string[];
     readonly generation: number;
+}
+
+/** One saved revision, for the note that offers to undo it. */
+export interface SavedNote {
+    readonly id: string;
+    readonly revision: number;
+    /** Empty once it is forgotten: nothing keeps the words. */
+    readonly text: string;
+    /** `changed`: a later edit replaced it, so there is nothing left to undo here. */
+    readonly state: 'saved' | 'undone' | 'changed';
+    /** The memory that this one replaced. Undo brings it back. */
+    readonly was?: string;
 }
 
 export interface MemoryLedgerOptions {
@@ -276,8 +296,10 @@ const RECALL_BUDGETS: Record<RecallBudget, { items: number; chars: number }> = {
     deep: { items: 20, chars: 16_000 }
 };
 const RECALL_POOL = 64;
-const PROJECTION_ITEMS = 20;
-const PROJECTION_CHARS = 2_000;
+const PROJECTION_ITEMS = 80;
+const PROJECTION_CHARS = 6_000;
+/** The owner's curated profile files from before the ledger. They were always part of the prompt. */
+const PROFILE_SOURCES = ['import:USER.md', 'import:MEMORY.md'];
 
 // ── Row schemas ───────────────────────────────────────
 
@@ -645,6 +667,7 @@ export class MemoryLedger {
             this.emit({
                 type: result.created ? 'remembered' : 'corrected',
                 memoryId: result.id,
+                by: createdBy,
                 scopes: [memory.scope]
             });
         return { memory, created: result.created, superseded: result.superseded };
@@ -685,8 +708,53 @@ export class MemoryLedger {
             return true;
         });
         const memory = this.get(memoryId);
-        if (changed) this.emit({ type: 'corrected', memoryId, scopes: [memory.scope] });
+        if (changed)
+            this.emit({
+                type: 'corrected',
+                memoryId,
+                by: actorLabel(actor),
+                scopes: [memory.scope]
+            });
         return memory;
+    }
+
+    /**
+     * Takes back one save: a new memory is forgotten and a correction returns to the earlier
+     * wording. Refused when the memory changed again since, so it never drops a later edit.
+     */
+    public undo(actor: MemoryActor, id: string, revision: number): void {
+        const { revisions, memory } = this.explain(id);
+        if (memory.revision !== revision)
+            throw new LedgerError('conflict', 'This memory changed since. Open Memory to edit it.');
+        const previous = revisions.find((item) => item.revision === revision - 1);
+        if (previous?.value)
+            this.correct(actor, id, { value: previous.value, expectedRevision: revision });
+        else this.forget(actor, id, revision);
+    }
+
+    /** What became of a revision that was saved earlier. */
+    public savedNote(id: string, revision: number): SavedNote {
+        const memory = this.loadState(this.parseId(id));
+        if (!memory || memory.status !== 'active')
+            return { id, revision, text: '', state: 'undone' };
+        const value = (at: number) =>
+            this.db
+                .prepare('SELECT value FROM memory_revision WHERE memory_id = ? AND revision = ?')
+                .get(id, at)?.value;
+        const state =
+            memory.current_revision === revision
+                ? 'saved'
+                : value(memory.current_revision) === value(revision - 1)
+                  ? 'undone'
+                  : 'changed';
+        const was = state === 'saved' && value(revision - 1);
+        return {
+            id,
+            revision,
+            text: String(value(revision) ?? ''),
+            state,
+            ...(was && { was: String(was) })
+        };
     }
 
     /**
@@ -893,83 +961,87 @@ export class MemoryLedger {
         this.assertOwnerWriter(actor);
         const candidateId = this.parseCandidateId(id);
         const createdBy = actorLabel(actor);
-        const outcome = this.transaction((): { memoryId: string } | { stale: true } => {
-            const candidate = this.requirePendingCandidate(candidateId);
-            const value = candidate.value ?? '';
-            const options = {
-                certainty: 'confirmed' as const,
-                sourceKind: 'learned' as const,
-                sourceLabel: 'learned',
-                createdBy
-            };
-            let memoryId: string;
-            let revision: number;
-            if (candidate.memory_id !== null) {
-                const state = this.loadState(candidate.memory_id);
-                if (!state || state.status !== 'active') return this.markStale(candidateId);
-                if (state.current_revision !== candidate.base_revision)
-                    return this.markStale(candidateId);
-                this.appendRevision(state, value, { ...options, pinned: state.pinned === 1 });
-                memoryId = state.id;
-                revision = state.current_revision + 1;
-            } else {
-                const exclusive =
-                    candidate.exclusive === 1 && candidate.subject && candidate.predicate
-                        ? this.findActiveExclusive(
-                              candidate.scope_id,
-                              candidate.subject,
-                              candidate.predicate
-                          )
-                        : null;
-                if (exclusive) return this.markStale(candidateId);
-                const duplicate = this.findActiveByValue(
-                    candidate.scope_id,
-                    candidate.value_digest ?? ''
-                );
-                if (duplicate) {
-                    memoryId = duplicate.id;
-                    revision = duplicate.current_revision;
+        const outcome = this.transaction(
+            (): { memoryId: string; created: boolean } | { stale: true } => {
+                const candidate = this.requirePendingCandidate(candidateId);
+                const value = candidate.value ?? '';
+                const options = {
+                    certainty: 'confirmed' as const,
+                    sourceKind: 'learned' as const,
+                    sourceLabel: 'learned',
+                    createdBy
+                };
+                let memoryId: string;
+                let revision: number;
+                let created = false;
+                if (candidate.memory_id !== null) {
+                    const state = this.loadState(candidate.memory_id);
+                    if (!state || state.status !== 'active') return this.markStale(candidateId);
+                    if (state.current_revision !== candidate.base_revision)
+                        return this.markStale(candidateId);
+                    this.appendRevision(state, value, { ...options, pinned: state.pinned === 1 });
+                    memoryId = state.id;
+                    revision = state.current_revision + 1;
                 } else {
-                    memoryId = this.insertMemory({
-                        scope: candidate.scope_id,
-                        kind: candidate.kind,
-                        subject: candidate.subject ?? undefined,
-                        predicate: candidate.predicate ?? undefined,
-                        exclusive: candidate.exclusive === 1,
-                        pinned: false,
-                        value,
-                        ...options
-                    });
-                    revision = 1;
+                    const exclusive =
+                        candidate.exclusive === 1 && candidate.subject && candidate.predicate
+                            ? this.findActiveExclusive(
+                                  candidate.scope_id,
+                                  candidate.subject,
+                                  candidate.predicate
+                              )
+                            : null;
+                    if (exclusive) return this.markStale(candidateId);
+                    const duplicate = this.findActiveByValue(
+                        candidate.scope_id,
+                        candidate.value_digest ?? ''
+                    );
+                    if (duplicate) {
+                        memoryId = duplicate.id;
+                        revision = duplicate.current_revision;
+                    } else {
+                        memoryId = this.insertMemory({
+                            scope: candidate.scope_id,
+                            kind: candidate.kind,
+                            subject: candidate.subject ?? undefined,
+                            predicate: candidate.predicate ?? undefined,
+                            exclusive: candidate.exclusive === 1,
+                            pinned: false,
+                            value,
+                            ...options
+                        });
+                        revision = 1;
+                        created = true;
+                    }
                 }
-            }
-            this.db
-                .prepare(
-                    `INSERT OR IGNORE INTO memory_evidence(memory_id, revision, evidence_id)
-                     SELECT ?, ?, evidence_id FROM candidate_evidence WHERE candidate_id = ?`
-                )
-                .run(memoryId, revision, candidateId);
-            this.db
-                .prepare(
-                    "UPDATE memory_candidate SET status = 'accepted', decided_at = ? WHERE id = ?"
-                )
-                .run(this.iso(), candidateId);
-            if (candidate.exclusive === 1)
                 this.db
                     .prepare(
-                        `UPDATE memory_candidate SET status = 'stale', decided_at = ?
+                        `INSERT OR IGNORE INTO memory_evidence(memory_id, revision, evidence_id)
+                     SELECT ?, ?, evidence_id FROM candidate_evidence WHERE candidate_id = ?`
+                    )
+                    .run(memoryId, revision, candidateId);
+                this.db
+                    .prepare(
+                        "UPDATE memory_candidate SET status = 'accepted', decided_at = ? WHERE id = ?"
+                    )
+                    .run(this.iso(), candidateId);
+                if (candidate.exclusive === 1)
+                    this.db
+                        .prepare(
+                            `UPDATE memory_candidate SET status = 'stale', decided_at = ?
                          WHERE status = 'pending' AND id <> ? AND scope_id = ? AND exclusive = 1
                            AND subject = ? AND predicate = ?`
-                    )
-                    .run(
-                        this.iso(),
-                        candidateId,
-                        candidate.scope_id,
-                        candidate.subject,
-                        candidate.predicate
-                    );
-            return { memoryId };
-        });
+                        )
+                        .run(
+                            this.iso(),
+                            candidateId,
+                            candidate.scope_id,
+                            candidate.subject,
+                            candidate.predicate
+                        );
+                return { memoryId, created };
+            }
+        );
         if ('stale' in outcome)
             throw new LedgerError(
                 'conflict',
@@ -977,9 +1049,10 @@ export class MemoryLedger {
             );
         const memory = this.get(outcome.memoryId);
         this.emit({
-            type: 'corrected',
+            type: outcome.created ? 'remembered' : 'corrected',
             memoryId: memory.id,
             candidateId,
+            by: createdBy,
             scopes: [memory.scope]
         });
         return memory;
@@ -1077,7 +1150,7 @@ export class MemoryLedger {
                 if (row.pinned === 1) score *= 1.5;
                 if (row.certainty === 'confirmed') score *= 1.25;
                 if (project !== undefined && row.scope_id === project) score *= 1.2;
-                if (row.kind === 'episode') score *= 0.8;
+                if (row.kind === 'episode') score *= row.certainty === 'confirmed' ? 0.8 : 0.5;
                 if (phrase.length > 3 && normalizeForDigest(row.value).includes(phrase))
                     score *= 1.3;
                 return { row, score };
@@ -1090,6 +1163,10 @@ export class MemoryLedger {
         let truncated = !!options.filter && rows.length === RECALL_POOL;
         for (const { row, score } of ranked) {
             if (options.filter && !options.filter.matches(row.value)) continue;
+            if (options.unprompted && row.kind === 'episode' && row.certainty === 'imported') {
+                const { asked, found } = sharedFacts(query, row.value);
+                if (found < Math.min(3, Math.max(2, Math.ceil(asked / 2)))) continue;
+            }
             if (seen.has(row.value_digest)) continue;
             seen.add(row.value_digest);
             if (items.length >= budget.items || chars + row.value.length > budget.chars) {
@@ -1120,9 +1197,10 @@ export class MemoryLedger {
     }
 
     /**
-     * Small, stable context projection: pinned memories plus confirmed preferences and
-     * constraints in the reader's scopes. Its key changes whenever a projected revision or a
-     * scope epoch changes, so a correction or forget invalidates cached prompts immediately.
+     * What TARS always knows about the owner: pinned memories, the profile that was imported from
+     * USER.md and MEMORY.md, and everything the owner confirmed except dated notes. When it does
+     * not all fit, the newest confirmed facts win. Its key changes whenever a projected revision or
+     * a scope epoch changes, so a correction or forget invalidates cached prompts immediately.
      */
     public projection(reader: MemoryReader): MemoryProjection {
         const scopes = this.scopesFor(reader);
@@ -1134,19 +1212,28 @@ export class MemoryLedger {
                       .prepare(
                           `${SUMMARY_SELECT}
                            WHERE m.status = 'active' AND m.scope_id IN (SELECT value FROM json_each(?))
-                             AND (m.pinned = 1 OR (r.certainty = 'confirmed'
-                                  AND m.kind IN ('preference', 'constraint')))
+                             AND (m.pinned = 1
+                                  OR (r.certainty = 'confirmed' AND m.kind <> 'episode')
+                                  OR r.source_label IN (SELECT value FROM json_each(?)))
                              AND (r.valid_from IS NULL OR r.valid_from <= ?)
                              AND (r.valid_to IS NULL OR r.valid_to > ?)
                              AND (r.expires_at IS NULL OR r.expires_at > ?)
-                           ORDER BY m.pinned DESC, m.created_at, m.id LIMIT ${PROJECTION_ITEMS}`
+                           ORDER BY m.pinned DESC, m.kind IN ('preference', 'constraint') DESC,
+                             r.certainty = 'imported' DESC, m.updated_at DESC, m.id
+                           LIMIT ${PROJECTION_ITEMS}`
                       )
-                      .all(JSON.stringify(scopes), asOf, asOf, asOf)
+                      .all(
+                          JSON.stringify(scopes),
+                          JSON.stringify(PROFILE_SOURCES),
+                          asOf,
+                          asOf,
+                          asOf
+                      )
                       .map((row) => toSummary(SummaryRow.parse(row)));
         const items: MemorySummary[] = [];
         let chars = 0;
         for (const item of rows) {
-            if (chars + item.value.length > PROJECTION_CHARS) break;
+            if (chars + item.value.length > PROJECTION_CHARS) continue;
             chars += item.value.length;
             items.push(item);
         }

@@ -39,7 +39,9 @@ Chat opens by default on the web and Android. Existing `/dev/` bookmarks open th
 
 **Voice** can look things up with the same tools. Speech recognition makes mistakes, so a spoken change waits: a card shows the exact action, and you approve or decline it in the app or on Discord within ten minutes. The first answer wins. A restart drops waiting cards. Shell commands are not available by voice.
 
-**Scheduled tasks and Pulse** run in the background with the same tools. They can't save memories or message you directly. The scheduler delivers their result. **Private turns** have no tools.
+**Scheduled tasks and Pulse** run in the background with the same tools. They can't save memories or message you directly. They see the last three days of the shared conversation as data, so they know what you already dealt with. **Private turns** have no tools.
+
+**Alerts** from Pulse, scheduled tasks, workers and host checks use one layout: the news in bold, up to three short lines and what to do next. The host applies it, in your saved tone and reply length. A longer report stays in Inbox. Each alert also joins the shared conversation, marked **Alert** in the app, so you can answer it on any surface. On Discord, use Reply to point at one message.
 
 Run `tars doctor --capabilities` on the host to list what each surface can do. It starts your extensions, runs no tool and reports anything that is missing.
 
@@ -59,7 +61,9 @@ Open **Settings → Advanced → Speech services** or run `tars voice setup` on 
 
 For a quicker response in one language, choose **Spoken language → English** or **Spanish**. This affects Whisper on all devices. Use **Detect automatically** to switch languages. Restart the local speech service after upgrading to apply recognition changes. Activity shows the last personal voice turn's device timings, not actual acoustic latency. A voice recipe captures settings, not a guaranteed identity or a recording.
 
-Try “Keep your replies short”, “Set humor to 75%”, “Turn on quiet mode” or “Pause my reminder to check the mail”. When you type “Remember that I prefer morning meetings” or “Forget my old address”, TARS saves or removes the fact. A preference mentioned in passing, or anything said by voice, creates an Inbox suggestion instead. Private turns skip these actions.
+Try “Keep your replies short”, “Set humor to 75%”, “Turn on quiet mode” or “Pause my reminder to check the mail”. When you type something lasting, such as “my sister moved to Lisbon”, TARS saves it and shows **Saved** with **Undo** under the reply, in the app and on Discord. It reads the message after it answers, so the note can take a few seconds. “Forget my old address” removes a fact. When a fact replaces an earlier one, the note shows both and **Undo** brings the old one back. The host checks that your own message has the words that would be saved. What you say by voice, what another agent sends, text in a mail or file, and TARS's own conclusions create an Inbox suggestion instead. Passwords and keys are never kept. Private turns skip these actions.
+
+Your confirmed facts and the imported `USER.md` and `MEMORY.md` are part of every personal conversation. Older facts and notes are looked up when a message is about them. `tars doctor --capabilities` prints both counts.
 
 The assistant uses the host's selected chat model. Change it locally with `tars model`. A subscription is not a guarantee that an account supports a model. Run `tars connect setup google` or `tars connect setup microsoft` on the host for the one-time OAuth registration instructions. Use **Tools & connections** on the paired device to [connect an account and manage grants](../src/connectors/README.md). The provider redirects to the configured private origin at `/oauth-return`. Do not log callback query strings at your proxy. Calendar access is read-only. To request recent mailbox headers, use “Show mail from sender@example.com”. Tars does not send mail from this view. The [isolated browser](../src/browser/README.md) requires a separate OS user. It is disabled by default.
 

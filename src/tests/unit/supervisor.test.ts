@@ -27,8 +27,7 @@ describe('Supervisor', () => {
                 return 'reply';
             }),
             turnContext: vi.fn().mockReturnValue('host facts'),
-            compressSession: vi.fn().mockResolvedValue(true),
-            refreshSystemInstruction: vi.fn()
+            compressSession: vi.fn().mockResolvedValue(true)
         };
         mockSessionManager = {
             load: vi.fn().mockResolvedValue('existing-session'),
@@ -104,6 +103,22 @@ describe('Supervisor', () => {
         );
     });
 
+    it('shows scheduled work the recent conversation, and searches memory for its subject', async () => {
+        mockGemini.recentConversation = vi.fn().mockResolvedValue('Owner: I paid the phone bill');
+        await supervisor.executeTask('[SYSTEM: rules] Check the bill', {
+            origin: 'pulse',
+            about: 'Check the bill'
+        });
+        expect(mockGemini.recentConversation).toHaveBeenCalledWith('existing-session');
+        expect(mockGemini.turnContext).toHaveBeenCalledWith(
+            'Check the bill',
+            expect.objectContaining({ origin: 'pulse', hints: ['Owner: I paid the phone bill'] })
+        );
+        // Unreadable history must not stop the task.
+        mockGemini.recentConversation.mockRejectedValue(new Error('broken file'));
+        expect(await supervisor.executeTask('task')).toBe('reply');
+    });
+
     it('gives scheduled work every tool except messages and memory writes', async () => {
         await supervisor.executeTask('task');
         const { gate } = mockGemini.run.mock.calls[0][5];
@@ -177,22 +192,6 @@ describe('Supervisor', () => {
         await ask('hello', vi.fn());
 
         expect(mockSessionManager.updateUsage).toHaveBeenCalledWith(usageStats);
-    });
-
-    it('should refresh system instruction on manage_facts memory mutation', async () => {
-        mockGemini.run.mockImplementation(async (content: string, onEvent: any) => {
-            await onEvent({
-                type: 'tool_call',
-                toolName: 'manage_facts',
-                toolArgs: { action: 'store', key: 'test', value: 'data' }
-            });
-            await onEvent({ type: 'done' });
-        });
-
-        await ask('store test fact', vi.fn());
-
-        expect(mockGemini.refreshSystemInstruction).toHaveBeenCalled();
-        expect(mockSessionManager.forceInvalidate).not.toHaveBeenCalled();
     });
 
     it('should trigger compression when context threshold is exceeded', async () => {

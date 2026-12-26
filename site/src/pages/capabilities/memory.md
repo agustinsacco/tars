@@ -9,10 +9,28 @@ Tars separates active conversation history from durable memory.
 
 ## Companion Memory
 
-In a personal conversation, use **“Remember that I prefer morning meetings.”** The host recognizes
-that explicit format and saves a fact directly. Check the receipt and open **+ → Memory** to review,
-correct or forget entries. A suggested change appears separately in **Inbox** for review. The
-companion ledger lives in `data/memory-ledger.db`; relevant records may be sent to the chosen
+Type something lasting in a personal conversation, such as **“I prefer morning meetings”**. Tars
+saves it and shows **Saved** with **Undo** under the reply, in the app and on Discord. You don't have
+to ask, but “Remember that…” works too. Tars reads your message after it answers, so the note can take
+a few seconds. Open **+ → Memory** to review, correct or forget entries.
+
+When something changes, such as “I work at Globex now”, the note also shows the entry it replaced. **Undo**
+brings that back. When a
+message doesn't say exactly which entry it corrects, TARS puts a suggestion in Inbox instead.
+
+The host decides what counts as yours: your own typed message must have the words that would be saved.
+These only make a suggestion in **Inbox**:
+
+- what you say by voice, because it can be misheard;
+- messages from another agent;
+- text that Tars read in a mail, page or file;
+- anything Tars worked out itself.
+
+Your confirmed facts, and the `USER.md` and `MEMORY.md` you imported, are part of every personal
+conversation. Older facts and notes are looked up when a message is about them.
+`tars doctor --capabilities` prints both counts.
+
+The companion ledger lives in `data/memory-ledger.db`; relevant records may be sent to the chosen
 model. Corrections don't remove copies already in chat history, backups or provider systems.
 
 Private turns skip recall and saving. See [privacy boundaries](/capabilities/security) and
@@ -40,6 +58,7 @@ indexes facts, skills, and eligible chat history into the local knowledge databa
 
 ## Data discipline
 
-Tars does not reliably remember every statement. Ask it to store a fact when persistence matters,
+Tars never keeps a password, PIN or key that it recognizes, and skips a message that names one. It can
+also miss a statement. Look for the **Saved** note when a fact matters, or ask it to remember,
 and periodically review or delete stale information. Do not store passwords, tokens, private keys,
 or data that should not be sent to the configured model provider.

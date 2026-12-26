@@ -21,10 +21,18 @@ import {
     type StatusUpdateHandler,
     type TarsEngine
 } from './tars-engine.js';
-import { buildTurnContext } from './turn-context.js';
+import { ExecutionBusyError } from './execution-busy-error.js';
+import { statements } from './memory-review.js';
+import { alertOpener, APPROVED_OPENER, buildTurnContext, isTyped } from './turn-context.js';
 import { TurnLog, type ToolStep, type TurnHandle, type TurnUpdate } from './turn-log.js';
 
 export const OWNER_TURN_TIMEOUT_MS = 60 * 60_000;
+/** A channel that does not answer must not keep the owner's conversation waiting. */
+const ALERT_WAIT_MS = 60_000;
+const RECORD_RETRY_MS = [1_000, 10_000, 60_000];
+/** Typed messages that wait to be read for facts. The oldest is dropped first. */
+const MAX_REVIEWS = 10;
+const REVIEW_RETRY_MS = 1_000;
 const NOT_RUN = 'Waiting for your OK';
 
 /**
@@ -51,6 +59,8 @@ export interface TurnRequest {
     readonly disabledTools?: readonly string[];
     /** The owner spoke over the last reply and may have missed its end. */
     readonly interrupted?: boolean;
+    /** The earlier message the owner replied to. Data, like anything quoted. */
+    readonly replyTo?: string;
 }
 
 /** The owner turn the main model is on, for a voice that keeps the owner company meanwhile. */
@@ -83,6 +93,16 @@ export interface FinishedExchange {
     readonly reply: string;
     readonly origin: Origin;
     readonly at?: number;
+}
+
+/** Something TARS tells the owner without being asked. */
+export interface Announcement {
+    /** Stable for the same news, so a retry is not a second message. */
+    readonly id: string;
+    readonly origin: Extract<Origin, 'pulse' | 'schedule'>;
+    readonly message: string;
+    /** The message with its full report, for the shared conversation. */
+    readonly record: string;
 }
 
 function scrubEvent(event: TarsEvent): TarsEvent {
@@ -211,10 +231,15 @@ function stillWaiting(request: string, reply: string): string {
 export class Harness {
     public readonly log: TurnLog;
     private readonly approvals: Approvals;
+    private readonly toReview: { id: string; text: string; at: Date }[] = [];
+    private reviewing = false;
     private current?: { readonly id: string; readonly text: string; readonly since: number };
 
     public constructor(
-        private readonly supervisor: Pick<Supervisor, 'run' | 'withOwnerSession' | 'warm'>,
+        private readonly supervisor: Pick<
+            Supervisor,
+            'run' | 'withOwnerSession' | 'warm' | 'reviewMessage'
+        >,
         private readonly engine: Pick<TarsEngine, 'executeApproved' | 'appendExchange'>,
         log?: TurnLog
     ) {
@@ -246,6 +271,7 @@ export class Harness {
                       cancel: () => controller.abort()
                   });
         const sink = hooks.sink ?? handle;
+        let saved = false;
         const notes = new Map<string, string>();
         const report = sink && turnReporter(sink, signal, notes);
         if (!isolated && this.log.running().some(({ id }) => id !== turn.id))
@@ -258,6 +284,7 @@ export class Harness {
                 private: turn.private,
                 instruction: turn.instruction,
                 interrupted: turn.interrupted,
+                replyTo: turn.replyTo && DLPService.scrub(turn.replyTo),
                 files: turn.files,
                 attachments: turn.attachments,
                 gate: (call) => this.gate(turn, call, notes),
@@ -277,6 +304,10 @@ export class Harness {
                     report?.(event);
                     await hooks.onEvent?.(scrubEvent(event));
                 },
+                onSaved: (memory) => {
+                    saved = true;
+                    this.log.addSaved(turn.id, { ...memory, state: 'saved' });
+                },
                 onStatus: hooks.onStatus,
                 trace: hooks.trace,
                 onMetrics: hooks.onMetrics
@@ -285,6 +316,8 @@ export class Harness {
                 ? stillWaiting(turn.text, answer)
                 : answer;
             handle?.finish('done', reply);
+            if (!isolated && !saved && turn.authority === 'owner' && isTyped(turn.origin))
+                this.review(turn.id, turn.text);
             return reply;
         } catch (error) {
             const cancelled = error instanceof RunCancelledError;
@@ -295,6 +328,42 @@ export class Harness {
             throw error;
         } finally {
             if (this.current?.id === turn.id) this.current = undefined;
+        }
+    }
+
+    /** Queues a typed message to be read for facts to keep. Its turn shows them when they are saved. */
+    private review(id: string, message: string): void {
+        const text = statements(message);
+        if (!text) return;
+        this.toReview.push({ id, text, at: new Date() });
+        if (this.toReview.length > MAX_REVIEWS) this.toReview.shift();
+        if (!this.reviewing) void this.reviewNext();
+    }
+
+    private async reviewNext(): Promise<void> {
+        this.reviewing = true;
+        try {
+            for (let message; (message = this.toReview[0]);) {
+                try {
+                    for (const memory of await this.supervisor.reviewMessage(message))
+                        this.log.addSaved(message.id, { ...memory, state: 'saved' });
+                } catch (error) {
+                    // The owner wrote again, or other work is waiting. This message keeps its place.
+                    if (error instanceof ExecutionBusyError) {
+                        await new Promise((resolve) =>
+                            setTimeout(resolve, REVIEW_RETRY_MS).unref()
+                        );
+                        continue;
+                    }
+                    logger.warn(
+                        `Message was not read for facts: ${DLPService.scrub(error instanceof Error ? error.message : String(error))}`
+                    );
+                }
+                const index = this.toReview.indexOf(message);
+                if (index >= 0) this.toReview.splice(index, 1);
+            }
+        } finally {
+            this.reviewing = false;
         }
     }
 
@@ -399,7 +468,7 @@ export class Harness {
                 handle.step({ ...step, state: outcome.failed ? 'failed' : 'done' });
                 // Record before the surfaces see it, so a quick follow-up has the result.
                 await this.engine.appendExchange(sessionId, {
-                    user: `I approved this on screen: ${name} ${DLPService.scrubTextOrJson(JSON.stringify(args)).slice(0, 2_000)}`,
+                    user: `${APPROVED_OPENER} ${name} ${DLPService.scrubTextOrJson(JSON.stringify(args)).slice(0, 2_000)}`,
                     context: buildTurnContext({ origin, at: new Date() }),
                     assistant: reply
                 });
@@ -433,7 +502,67 @@ export class Harness {
             });
     }
 
+    /**
+     * Sends an alert and makes it part of the shared conversation on every surface, so "I paid it"
+     * has something to refer to. The place in the conversation is taken before the alert goes out:
+     * a reply can only come after it. When `send` fails, nothing claims that it was sent. It resolves
+     * when the alert is out, also while a long turn still holds the conversation.
+     */
+    public async announce(alert: Announcement, send: () => Promise<void>): Promise<void> {
+        if (this.log.has(alert.id)) return;
+        let settle: (sent: boolean) => void = () => undefined;
+        const sent = new Promise<boolean>((resolve) => {
+            settle = resolve;
+        });
+        const timer = setTimeout(() => settle(false), ALERT_WAIT_MS);
+        const record = async (sessionId: string): Promise<true> => {
+            await this.engine.appendExchange(sessionId, {
+                user: alertOpener(
+                    alert.origin === 'pulse'
+                        ? 'You checked something on your own.'
+                        : 'A scheduled task or worker reported.'
+                ),
+                context: buildTurnContext({ origin: alert.origin, at: new Date() }),
+                assistant: alert.record
+            });
+            return true;
+        };
+        const recorded = this.supervisor
+            .withOwnerSession(async (sessionId) => (await sent) && record(sessionId))
+            .catch(() => false);
+        try {
+            await send();
+        } catch (error) {
+            settle(false);
+            throw error;
+        } finally {
+            clearTimeout(timer);
+        }
+        settle(true);
+        void recorded.then((done) => (done ? undefined : this.recordLater(record)));
+        const handle = this.log.open({ id: alert.id, origin: alert.origin, text: '' });
+        handle.finish('done', DLPService.scrub(alert.message));
+    }
+
+    /** The alert is out, but the conversation was full or the alert took too long to send. */
+    private async recordLater(record: (sessionId: string) => Promise<true>): Promise<void> {
+        let reason: unknown;
+        for (const delayMs of RECORD_RETRY_MS) {
+            await new Promise((resolve) => setTimeout(resolve, delayMs).unref());
+            try {
+                await this.supervisor.withOwnerSession(record);
+                return;
+            } catch (error) {
+                reason = error;
+            }
+        }
+        logger.warn(
+            `Alert was not added to the shared conversation: ${DLPService.scrub(reason instanceof Error ? reason.message : String(reason))}`
+        );
+    }
+
     public stop(): void {
+        this.toReview.length = 0;
         this.approvals.stop();
     }
 }

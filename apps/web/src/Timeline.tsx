@@ -7,6 +7,7 @@ import { ChatIcon } from './ChatIcon';
 import type { Conversation } from './conversation';
 import { CopyButton, Markdown } from './Markdown';
 import { ReplyDetails, type WithProvenance } from './ReplyDetails';
+import { SavedNotes } from './SavedNotes';
 import { ToolActivity } from './ToolActivity';
 import { isOpen, type Approval, type LiveTurn } from './turnFeed';
 import { IconButton, Loading, Problem } from './ui';
@@ -25,14 +26,14 @@ interface Page {
 const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
 
-/** Shown only for turns that were not typed in the app. */
+/** Shown for turns that were not typed in the app, and for alerts that TARS sent on its own. */
 const SURFACES: Record<string, string> = {
     discord: 'Discord',
     voice: 'Voice',
     relay: 'Relay',
     terminal: 'Terminal',
-    schedule: 'Schedule',
-    pulse: 'Pulse'
+    schedule: 'Alert',
+    pulse: 'Alert'
 };
 const ENDINGS = {
     failed: 'TARS could not complete this turn.',
@@ -86,6 +87,7 @@ const Entry = memo(function Entry({
                 <ReplyDetails provenance={message.provenance} />
             )}
             {!mine && <SettledApprovals approvals={approvals} />}
+            {!mine && <SavedNotes notes={message.saved} />}
             {!!message.files?.length && (
                 <div className="chatFiles flex wrap">
                     {message.files.map((file, index) => (
@@ -333,6 +335,7 @@ function Feed({ chat, privateMode, name, quote, query }: TimelineProps & { query
                                     <article className="chatEntry chatEnded">
                                         <ToolActivity tools={message.tools} />
                                         <p className="sub">{ENDINGS[message.outcome]}</p>
+                                        <SavedNotes notes={message.saved} />
                                     </article>
                                 )}
                             </Fragment>

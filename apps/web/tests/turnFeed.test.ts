@@ -140,3 +140,35 @@ test('backs off after failures, and stops on an older host or a revoked device',
     }
     assert.equal((await follow([{}])).asked.length, 1);
 });
+
+test('an alert is a reply without a question, and saved memories come with the reply', () => {
+    const saved = [{ id: 'mem_1', revision: 1, text: 'Lives in Rome', state: 'saved' as const }];
+    const rows = withLiveTurns(
+        [],
+        [
+            turn('p', { origin: 'pulse', text: '', state: 'done', reply: '**The bill**' }),
+            turn('d', { state: 'done', reply: 'Nice.', saved }),
+            turn('x', { state: 'cancelled', saved })
+        ],
+        []
+    );
+    assert.deepEqual(
+        rows.map(({ id, origin, saved }) => [id, origin, saved?.length]),
+        [
+            ['p.assistant', 'pulse', undefined],
+            ['d.user', 'discord', undefined],
+            ['d.assistant', undefined, 1],
+            ['x.user', 'discord', 1]
+        ]
+    );
+    // The note arrives after history already has the reply.
+    const history = [{ id: 'd.assistant', role: 'assistant' as const, text: 'Nice.', at }];
+    const live = [turn('d', { state: 'done', reply: 'Nice.', saved })];
+    assert.deepEqual(
+        withLiveTurns(history, live, []).find((row) => row.id === 'd.assistant'),
+        {
+            ...history[0],
+            saved
+        }
+    );
+});

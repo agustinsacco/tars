@@ -16,6 +16,7 @@ import {
  *   GET    /v2/memory/:id  -> { versions: MemoryVersion[] } (newest first)
  *   PATCH  /v2/memory/:id  { value, revision } -> MemorySummary
  *   DELETE /v2/memory/:id  { revision } -> { id, forgotten: true }
+ *   POST   /v2/memory/:id/undo { revision } -> { id, undone: true }
  *
  * Throws LedgerError: `invalid` (400), `not_found` (404), `conflict` (409, stale revision),
  * `forbidden` (403). Use `memoryErrorStatus` to map any thrown error to an HTTP status.
@@ -55,6 +56,7 @@ export async function handleMemory(
     | { versions: MemoryVersion[] }
     | MemorySummary
     | { id: string; forgotten: true }
+    | { id: string; undone: true }
 > {
     const segments = path.replace(/\/+$/, '').split('/');
     if (
@@ -64,10 +66,18 @@ export async function handleMemory(
         segments[2] !== 'memory'
     )
         throw new LedgerError('not_found', 'Unknown memory endpoint');
-    if (segments.length > 4) throw new LedgerError('not_found', 'Unknown memory endpoint');
-    const id = segments.length === 4 ? decodeSegment(segments[3]) : null;
+    const undo = segments.length === 5 && segments[4] === 'undo';
+    if (segments.length > 4 && !undo) throw new LedgerError('not_found', 'Unknown memory endpoint');
+    const id = segments.length > 3 ? decodeSegment(segments[3]) : null;
     const verb = method.toUpperCase();
     const ledger = openMemoryLedger(home);
+
+    if (undo && id !== null) {
+        if (verb !== 'POST')
+            throw new LedgerError('invalid', `Method ${verb} is not supported on undo`);
+        ledger.undo(OWNER, id, parseBody(DeleteBody, body).revision);
+        return { id, undone: true };
+    }
 
     if (id === null) {
         if (verb === 'GET') return { memories: ledger.list() };

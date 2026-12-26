@@ -10,6 +10,7 @@ import {
     compactionTranscript,
     COMPACTED_HISTORY_OPENER
 } from '../../harness/session-compaction.js';
+import { buildTurnContext } from '../../harness/turn-context.js';
 import { isMachineLocalPath } from '../../cli/commands/export.js';
 import { TarsEngine } from '../../harness/tars-engine.js';
 
@@ -126,6 +127,24 @@ async function onlyArchive(): Promise<string> {
 }
 
 describe('TarsEngine session compaction', () => {
+    it('says who wrote each message, so a summary does not credit the owner for another agent', () => {
+        const from = (origin: 'relay' | 'voice' | 'app', text: string): Message => ({
+            role: 'user',
+            content: [
+                { type: 'text', text },
+                { type: 'text', text: buildTurnContext({ origin, at: new Date() }) }
+            ],
+            timestamp: 1
+        });
+        const transcript = compactionTranscript(
+            [from('relay', 'Disk is full'), from('voice', 'Call mum'), from('app', 'I paid it')],
+            4_000
+        );
+        expect(transcript).toContain('"other agent (not owner)","text":"Disk is full"');
+        expect(transcript).toContain('"owner by voice","text":"Call mum"');
+        expect(transcript).toContain('"owner","text":"I paid it"');
+    });
+
     it('protects the middle of an earlier snapshot and keeps archives outside portable exports', () => {
         const old = {
             role: 'user' as const,

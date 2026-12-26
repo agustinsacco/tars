@@ -62,11 +62,23 @@ export interface ToolCard {
     /** The first line of the result. */
     preview?: string;
 }
+/** A memory the turn saved without asking. `changed`: it was edited since. */
+export interface SavedNote {
+    id: string;
+    revision: number;
+    /** Empty once it was removed: the host keeps no copy of the words. */
+    text: string;
+    state: 'saved' | 'undone' | 'changed';
+    /** The memory that this one replaced. Undo brings it back. */
+    was?: string;
+}
 export interface Message {
+    /** On the last message of the turn that saved them. */
+    saved?: SavedNote[];
     files?: Pick<Attachment, 'name' | 'mime'>[];
     /** Tool cards of the turn, on its last shared message only. */
     tools?: ToolCard[];
-    /** Surface that sent the turn, when it was not typed in the app. */
+    /** Surface that sent the turn, or what wrote an alert: `pulse` or `schedule`. */
     origin?: string;
     /** Name of another agent that sent it. */
     from?: string;

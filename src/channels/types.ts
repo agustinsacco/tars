@@ -7,6 +7,8 @@ export interface ChannelMessage {
     /** ID on the platform, when it has one. */
     id?: string;
     content: string;
+    /** Text of the earlier message the sender replied to, with the platform's Reply. */
+    replyTo?: string;
     senderId: string;
     senderName: string;
     channelId: string;

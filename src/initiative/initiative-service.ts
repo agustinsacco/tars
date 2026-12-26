@@ -4,7 +4,9 @@ import path from 'node:path';
 
 import { z } from 'zod';
 
-import { type ChannelManager } from '../channels/channel-manager.js';
+import { buildAlert, MAX_POINTS } from '../attention/alert.js';
+import { withAttentionStore } from '../attention/attention-store.js';
+import { alertNotice } from '../attention/delivery-outbox.js';
 import { type Config } from '../config/config.js';
 import { TarsDoctor, type DoctorFinding } from '../maintenance/doctor.js';
 import { RepairRegistry } from '../maintenance/repair-registry.js';
@@ -46,10 +48,7 @@ export class InitiativeService {
     private readonly repairs: RepairRegistry;
     private readonly statePath: string;
 
-    public constructor(
-        private readonly config: Config,
-        private readonly channelManager: ChannelManager
-    ) {
+    public constructor(private readonly config: Config) {
         this.doctor = new TarsDoctor(config);
         this.objectives = new ObjectiveStore(path.join(config.homeDir, 'data', 'objectives.json'));
         this.repairs = new RepairRegistry(config);
@@ -78,7 +77,7 @@ export class InitiativeService {
 
         state.lastRunAt = now.toISOString();
         if (policy.mode !== 'observe' && candidates.length > 0) {
-            const delivered = await this.notifyCandidates(candidates, state, now);
+            const delivered = this.notifyCandidates(candidates, state, now);
             for (const candidate of delivered) {
                 state.fingerprints[candidate.fingerprint] = now.toISOString();
             }
@@ -100,7 +99,7 @@ export class InitiativeService {
             return [
                 {
                     fingerprint: fingerprint(`${finding.id}:${finding.summary}`),
-                    message: `**${finding.title}** — ${finding.summary}`,
+                    message: `${finding.title}: ${finding.summary}`,
                     severity: finding.severity
                 }
             ];
@@ -110,7 +109,7 @@ export class InitiativeService {
     private createObjectiveCandidates(objectives: readonly Objective[]): InitiativeCandidate[] {
         return objectives.map((objective) => ({
             fingerprint: fingerprint(`objective:${objective.id}:${objective.reviewAt}`),
-            message: `**Objective ready for review: ${objective.title}** — ${objective.desiredOutcome}`,
+            message: `Objective to review: ${objective.title}. ${objective.desiredOutcome}`,
             severity: 'warning'
         }));
     }
@@ -124,20 +123,38 @@ export class InitiativeService {
         );
     }
 
-    private async notifyCandidates(
+    private notifyCandidates(
         candidates: readonly InitiativeCandidate[],
         state: InitiativeState,
         now: Date
-    ): Promise<readonly InitiativeCandidate[]> {
+    ): readonly InitiativeCandidate[] {
         if (this.isQuietHour(now)) return [];
         if (state.notificationsToday >= this.config.initiative.maxNotificationsPerDay) return [];
         const selected = [...candidates]
             .sort((left, right) =>
                 left.severity === right.severity ? 0 : left.severity === 'critical' ? -1 : 1
             )
-            .slice(0, 5);
-        await this.channelManager.notify(
-            `## Tars initiative check\n\n${selected.map(({ message }) => `- ${message}`).join('\n')}\n\nAsk me to diagnose or repair any of these.`
+            .slice(0, MAX_POINTS);
+        const alert = buildAlert({
+            headline:
+                selected.length === 1
+                    ? 'One thing on this host needs a look'
+                    : `${selected.length} things on this host need a look`,
+            points: selected.map(({ message }) => message),
+            action: 'Ask me to diagnose or repair any of these.'
+        });
+        // The same path as Pulse and tasks: Inbox, the layout, quiet hours and the conversation.
+        withAttentionStore(this.config.homeDir, (store) =>
+            store.transaction(() =>
+                store.addNotice(
+                    alertNotice(
+                        `initiative:${fingerprint(JSON.stringify([now, selected]))}`,
+                        alert,
+                        this.config,
+                        now
+                    )
+                )
+            )
         );
         state.notificationsToday++;
         return selected;

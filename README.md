@@ -89,10 +89,11 @@ For a terminal-only session, stop the daemon and run
 
 ### Memory
 
-- The companion stores reviewed facts in a scoped SQLite ledger. Corrections keep source and revision history.
+- Type a lasting fact and Tars saves it, with an **Undo** under the reply. What it hears by voice,
+  reads in a mail or works out itself becomes a suggestion that you review.
+- Facts live in a scoped SQLite ledger. Corrections keep source and revision history.
 - Preview legacy facts, workspace files and daily notes with `tars companion migrate`. Read the
   [migration guide](docs/companion.md) before applying the import.
-- Dream reviews recent evidence and proposes changes. It does not rewrite your preferences silently.
 
 ### Autonomy
 
@@ -101,6 +102,8 @@ For a terminal-only session, stop the daemon and run
 - **Pulse wakes** driven by `~/.tars/workspace/HEARTBEAT.md`. An empty checklist makes no API
   calls, unchanged results back off exponentially, quiet wakes stay silent, and daily budgets and
   quiet hours apply.
+- **Alerts you can answer.** Every alert uses one short layout and joins the shared conversation, so
+  “I paid it” makes sense on any surface. Scheduled work sees what you said since.
 - **Initiative modes** from observe to safe-auto, limited to registered reversible repairs.
 - A maintenance heartbeat handles cleanup and index sync while you are away.
 

@@ -6,6 +6,7 @@ import { type Config } from '../config/config.js';
 import type { ExtensionStatus } from '../harness/mcp-bridge.js';
 import { isReviewedTool, POLICY, type Effect, type Verdict } from '../harness/policy.js';
 import { TarsEngine } from '../harness/tars-engine.js';
+import { MemoryBridge } from '../memory/ledger-bridge.js';
 import { equipEngine, isManagedBundledExtension } from '../supervisor/bootstrap.js';
 import { TaskFileStore } from '../supervisor/task-file-store.js';
 import { BrokerClient } from '../workers/broker-client.js';
@@ -41,6 +42,8 @@ export interface CapabilityReport {
     /** Not in the reviewed list, so a spoken request asks for an OK before it runs. */
     readonly unreviewed: readonly string[];
     readonly tasks: { readonly enabled: number; readonly failing: number };
+    /** Facts about the owner, and how many of them every conversation starts with. */
+    readonly memory: { readonly remembered: number; readonly inPrompt: number } | null;
     readonly problems: readonly string[];
 }
 
@@ -106,6 +109,7 @@ export async function inspectCapabilities(
         if (!all.includes('memory') && !all.includes('manage_facts')) missing.push('memory');
         const silent = extensions.filter((extension) => !extension.tools.length);
         const unloaded = skillsNotLoaded(config.homeDir, skills.length);
+        const memory = MemoryBridge.open(config.homeDir).inspectProfile();
         return {
             surfaces: [
                 { surfaces: 'Discord, app Chat, terminal, relay', access: POLICY.owner },
@@ -118,6 +122,7 @@ export async function inspectCapabilities(
             skills: [...skills].sort(),
             unreviewed: all.filter((name) => !isReviewedTool(name)),
             tasks: { enabled: tasks.length, failing },
+            memory,
             problems: [
                 ...missing.map((name) => `Missing tool: ${name}.`),
                 ...silent.map(
@@ -130,6 +135,11 @@ export async function inspectCapabilities(
                 ),
                 ...(unloaded
                     ? [`${unloaded} skill folder(s) did not load. Check their SKILL.md header.`]
+                    : []),
+                ...(memory?.remembered && !memory.inPrompt
+                    ? [
+                          `TARS remembers ${memory.remembered} fact(s) but starts every conversation without them.`
+                      ]
                     : []),
                 ...(failing ? [`${failing} enabled task(s) failed on their last run.`] : [])
             ]

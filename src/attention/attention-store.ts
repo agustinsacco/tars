@@ -20,7 +20,7 @@ export interface AttentionItem {
 }
 
 export interface AttentionNotice extends AttentionItem {
-    destination?: 'discord';
+    destination?: Delivery['destination'];
     availableAt?: string;
     digest?: boolean;
     task?: { id: string; revision: string };
@@ -30,7 +30,8 @@ export interface Delivery {
     id: string;
     title: string;
     detail: string;
-    destination: 'discord';
+    /** `chat` is the shared conversation alone. `discord` is that and the owner's DM. */
+    destination: 'discord' | 'chat';
     digest: number;
     expiresAt: string | null;
     taskId: string | null;
@@ -58,14 +59,6 @@ interface InboxRow extends Omit<InboxItem, 'actions' | 'reminder'> {
 export interface AttentionQuietHours {
     enabled: boolean;
     zone?: string;
-}
-
-export interface DreamEvidence {
-    id: string;
-    at: string;
-    source: string;
-    principal: 'owner' | 'assistant' | 'relay' | 'worker' | 'unknown';
-    text: string;
 }
 
 interface Occurrence {
@@ -103,6 +96,7 @@ export function withAttentionStore<T>(home: string, run: (store: AttentionStore)
                     CREATE TABLE IF NOT EXISTS occurrence (
                         id TEXT PRIMARY KEY, state TEXT NOT NULL, projection TEXT
                     );
+                    -- Dreaming is gone. The table stays, because TARS 1.68 needs it after a rollback.
                     CREATE TABLE IF NOT EXISTS dream_evidence (
                         id TEXT PRIMARY KEY, at TEXT NOT NULL, source TEXT NOT NULL,
                         principal TEXT NOT NULL, text TEXT NOT NULL, processed INTEGER NOT NULL DEFAULT 0
@@ -352,28 +346,20 @@ export class AttentionStore {
         }
     }
 
-    public addDreamEvidence(evidence: DreamEvidence): void {
-        this.db
-            .prepare(
-                `INSERT INTO dream_evidence (id, at, source, principal, text)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`
-            )
-            .run(evidence.id, evidence.at, evidence.source, evidence.principal, evidence.text);
-    }
-
-    public pendingDreamEvidence(now: Date): DreamEvidence[] {
+    /** Headlines that the owner has or will get, newest first. One that never went out is still news. */
+    public recentNotices(
+        prefix: string,
+        since: Date,
+        limit: number
+    ): { at: string; title: string }[] {
         return this.db
             .prepare(
-                `SELECT id, at, source, principal, text FROM dream_evidence
-            WHERE processed = 0 AND at <= ? ORDER BY at, id LIMIT 100`
+                `SELECT i.at, i.title FROM inbox i LEFT JOIN delivery d ON d.id = i.id
+            WHERE substr(i.id, 1, ?) = ? AND i.at >= ?
+              AND (i.state <> 'delivered' OR d.state IS NULL OR d.state NOT IN ('failed', 'suppressed'))
+            ORDER BY i.at DESC, i.id DESC LIMIT ?`
             )
-            .all(now.toISOString()) as unknown as DreamEvidence[];
-    }
-
-    public markDreamProcessed(ids: readonly string[]): void {
-        const mark = this.db.prepare(
-            "UPDATE dream_evidence SET processed = 1, text = '' WHERE id = ?"
-        );
-        for (const id of ids) mark.run(id);
+            .all(prefix.length, prefix, since.toISOString(), limit)
+            .map((row) => ({ at: String(row.at), title: String(row.title) }));
     }
 }

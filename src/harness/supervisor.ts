@@ -12,8 +12,15 @@ import type { Attachment, CoreMetrics } from '../gateway/gateway-types.js';
 import type { CoreStage } from '../gateway/diagnostics.js';
 import { type TarsOutputHandler, type AttachmentContext } from '../types/index.js';
 import { describeTool, verdictFor, type Authority, type Origin } from './policy.js';
-import { asksForThought, FILE_HINT, INTERRUPTED_HINT, VOICE_HINT } from './turn-context.js';
-import { memoryRequest } from './tools/ledger-memory-tools.js';
+import {
+    asksForThought,
+    FILE_HINT,
+    INTERRUPTED_HINT,
+    isTyped,
+    replyHint,
+    VOICE_HINT
+} from './turn-context.js';
+import { memoryRequest, onMemorySaved, type SavedMemory } from './tools/ledger-memory-tools.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
 import { MemoryManager } from '../memory/memory-manager.js';
@@ -29,6 +36,7 @@ const BACKGROUND_QUEUE_LIMIT = 4;
 const BACKGROUND_QUEUE_WAIT_MS = 10 * 60 * 1000;
 const BACKGROUND_DEADLINE_MS = 60 * 60 * 1000;
 const WORKER_EVENT_DEADLINE_MS = 5 * 60 * 1000;
+const REVIEW_DEADLINE_MS = 60_000;
 /** Opening the app checks voice often. One warm-up covers all of those checks. */
 const WARM_INTERVAL_MS = 60_000;
 const WARM_DEADLINE_MS = 60_000;
@@ -46,6 +54,8 @@ export interface OwnerTurn {
     readonly instruction?: string;
     /** The owner spoke over the last reply. */
     readonly interrupted?: boolean;
+    /** The earlier message this one answers, when the owner used Reply. */
+    readonly replyTo?: string;
     /** Files the channel saved on disk. */
     readonly attachments?: readonly AttachmentContext[];
     /** Files held in memory. Their contents are never stored. */
@@ -57,6 +67,8 @@ export interface OwnerTurn {
     readonly onStatus?: StatusUpdateHandler;
     /** Fires when the turn gets the lane. */
     readonly onStart?: () => void;
+    /** Fires for each memory that was saved without asking. */
+    readonly onSaved?: (memory: SavedMemory) => void;
     readonly trace?: (stage: CoreStage, tool?: string) => void;
     readonly onMetrics?: (metrics: CoreMetrics) => void;
 }
@@ -71,6 +83,10 @@ export interface BackgroundTaskOptions {
     readonly signal?: AbortSignal;
     /** Execution deadline once the run starts. Defaults to 60 minutes. */
     readonly timeoutMs?: number;
+    /** What memory is searched for: the owner's directive, without the host's instructions. */
+    readonly about?: string;
+    /** Hears the name of each tool that the run calls. */
+    readonly onTool?: (name: string) => void;
 }
 
 interface ActiveRun {
@@ -89,12 +105,6 @@ interface QueuedRun {
 
 function getErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
-}
-
-function getStringProperty(value: unknown, property: string): string | undefined {
-    if (typeof value !== 'object' || value === null) return undefined;
-    const candidate = Reflect.get(value, property);
-    return typeof candidate === 'string' ? candidate : undefined;
 }
 
 /** Scheduled work reads and acts, but the scheduler alone reports to the owner. */
@@ -146,9 +156,11 @@ export class Supervisor extends EventEmitter {
             if (!isolated) turn.trace?.('waiting');
             const reply = await this.withRunSlot('owner', turn.signal, false, (run) => {
                 turn.onStart?.();
-                return isolated
-                    ? this.executeIsolated(turn, run)
-                    : this.executeOwnerTurn(turn, run);
+                if (isolated) return this.executeIsolated(turn, run);
+                return onMemorySaved(
+                    (memory) => turn.onSaved?.(memory),
+                    () => this.executeOwnerTurn(turn, run)
+                );
             });
             return DLPService.scrub(reply);
         } catch (error: unknown) {
@@ -161,18 +173,25 @@ export class Supervisor extends EventEmitter {
 
     /**
      * Does host work on the shared session in the owner lane: records an exchange another part of
-     * TARS already finished, or runs a call the owner approved.
+     * TARS already finished, or runs a call the owner approved. It needs no model, so background
+     * work goes on beside it.
      */
     public withOwnerSession<T>(
         work: (sessionId: string, signal: AbortSignal) => Promise<T>,
         signal?: AbortSignal
     ): Promise<T> {
-        return this.withRunSlot('owner', signal, false, async (run) => {
-            const known = await this.sessionManager.load();
-            const sessionId = known ?? randomUUID();
-            if (!known) await this.sessionManager.save(sessionId);
-            return work(sessionId, run.controller.signal);
-        });
+        return this.withRunSlot(
+            'owner',
+            signal,
+            false,
+            async (run) => {
+                const known = await this.sessionManager.load();
+                const sessionId = known ?? randomUUID();
+                if (!known) await this.sessionManager.save(sessionId);
+                return work(sessionId, run.controller.signal);
+            },
+            false
+        );
     }
 
     /**
@@ -198,26 +217,30 @@ export class Supervisor extends EventEmitter {
 
     /**
      * Runs scheduled work with the owner's tools, skills and memory, in the background lane. The
-     * policy gate keeps it from messaging the owner or saving memories. It reads and stores no
-     * conversation history. Refused with ExecutionBusyError when the background queue is full or
-     * the run cannot start in time.
+     * policy gate keeps it from messaging the owner or saving memories. It sees the end of the
+     * shared conversation as data, so it does not contradict what the owner said, and stores
+     * nothing in it. Refused with ExecutionBusyError when the background queue is full or the run
+     * cannot start in time.
      */
     public async executeTask(prompt: string, options: BackgroundTaskOptions = {}): Promise<string> {
         logger.info(`⚙️ Executing background task...`);
+        const recent = await this.recentConversation();
         try {
             return await this.executeBackground(
                 prompt,
                 {
                     gate: automationGate,
-                    context: this.tarsEngine.turnContext(prompt, {
+                    context: this.tarsEngine.turnContext(options.about ?? prompt, {
                         origin: options.origin ?? 'schedule',
-                        at: new Date()
+                        at: new Date(),
+                        hints: recent ? [recent] : []
                     })
                 },
                 {
                     signal: options.signal,
                     preemptible: options.preemptible ?? false,
-                    timeoutMs: options.timeoutMs ?? BACKGROUND_DEADLINE_MS
+                    timeoutMs: options.timeoutMs ?? BACKGROUND_DEADLINE_MS,
+                    onTool: options.onTool
                 }
             );
         } catch (error: unknown) {
@@ -231,8 +254,46 @@ export class Supervisor extends EventEmitter {
         }
     }
 
+    private async recentConversation(): Promise<string> {
+        try {
+            const sessionId = await this.sessionManager.load();
+            return sessionId ? await this.tarsEngine.recentConversation(sessionId) : '';
+        } catch (error: unknown) {
+            logger.warn(
+                `⚠️ Recent conversation not available to background work: ${DLPService.scrub(getErrorMessage(error))}`
+            );
+            return '';
+        }
+    }
+
     /**
-     * Worker messages and Dream evidence are not owner instructions. Plan-only, no tools.
+     * Saves the lasting facts of a message the owner typed, in the background lane. An owner turn
+     * goes first: the review then rejects with ExecutionBusyError and the caller tries again.
+     */
+    public reviewMessage(message: {
+        readonly id: string;
+        readonly text: string;
+        readonly at: Date;
+    }): Promise<SavedMemory[]> {
+        return this.withRunSlot('background', undefined, true, async (run) => {
+            try {
+                await this.ownerIdle(run.controller.signal);
+                return await this.tarsEngine.reviewMessage(
+                    message,
+                    AbortSignal.any([
+                        run.controller.signal,
+                        AbortSignal.timeout(REVIEW_DEADLINE_MS)
+                    ])
+                );
+            } catch (error: unknown) {
+                if (run.preempted) throw new ExecutionBusyError();
+                throw error;
+            }
+        });
+    }
+
+    /**
+     * Worker messages are not owner instructions. Plan-only, no tools.
      * An arriving owner turn preempts it; the preempted or unstartable event
      * rejects with ExecutionBusyError so the caller defers it.
      */
@@ -250,9 +311,6 @@ export class Supervisor extends EventEmitter {
         const started = performance.now();
         let firstTextMs: number | undefined;
         turn.trace?.('acquired');
-
-        // Track whether memory-mutating tools were used this turn
-        let memoryMutated = false;
 
         // Get or create session asynchronously
         let sessionIdToUse: string | null = await this.sessionManager.load();
@@ -273,6 +331,7 @@ export class Supervisor extends EventEmitter {
             hints: [
                 ...(turn.origin === 'voice' ? [VOICE_HINT] : []),
                 ...(turn.interrupted ? [INTERRUPTED_HINT] : []),
+                ...(turn.replyTo ? [replyHint(turn.replyTo)] : []),
                 ...(turn.files?.length || turn.attachments?.length ? [FILE_HINT] : [])
             ]
         });
@@ -322,13 +381,6 @@ export class Supervisor extends EventEmitter {
                                         : argsPreview;
                                 logger.info(`   📥 Input: ${truncatedArgs}`);
                             }
-
-                            const action = getStringProperty(event.toolArgs, 'action');
-                            if (
-                                event.toolName === 'manage_facts' &&
-                                (action === 'store' || action === 'delete')
-                            )
-                                memoryMutated = true;
                         }
 
                         // Log tool responses
@@ -405,7 +457,7 @@ export class Supervisor extends EventEmitter {
                         // Only the owner's typed words save a memory at once. Speech can be
                         // misheard and another agent writes relay messages: both only suggest.
                         memoryRequest:
-                            turn.authority === 'owner' && turn.origin !== 'relay'
+                            turn.authority === 'owner' && isTyped(turn.origin)
                                 ? memoryRequest(turn.text)
                                 : undefined
                     }
@@ -446,12 +498,6 @@ export class Supervisor extends EventEmitter {
             }
         }
 
-        // If a memory-mutating tool was used, refresh system instruction in-place
-        // instead of destroying the session
-        if (memoryMutated) {
-            logger.info('[Supervisor] Memory mutated — refreshing system instruction in-place');
-            this.tarsEngine.refreshSystemInstruction();
-        }
         return reply;
     }
 
@@ -485,7 +531,12 @@ export class Supervisor extends EventEmitter {
             EngineRunOptions,
             'gate' | 'context' | 'allowedToolNames' | 'recallWorkspace'
         >,
-        runOptions: { signal?: AbortSignal; preemptible: boolean; timeoutMs: number }
+        runOptions: {
+            signal?: AbortSignal;
+            preemptible: boolean;
+            timeoutMs: number;
+            onTool?: (name: string) => void;
+        }
     ): Promise<string> {
         return this.withRunSlot(
             'background',
@@ -499,10 +550,10 @@ export class Supervisor extends EventEmitter {
                         (event) => {
                             if (event.type !== 'tool_call') return;
                             run.effectStarted = true;
+                            const { name } = describeTool(event.toolName ?? '', event.toolArgs);
+                            runOptions.onTool?.(name);
                             // The name only. Nobody is watching this run, so the log shows its steps.
-                            logger.info(
-                                `🛠️  [Background] ${describeTool(event.toolName ?? '', event.toolArgs).name}`
-                            );
+                            logger.info(`🛠️  [Background] ${name}`);
                         },
                         BACKGROUND_SESSION_ID,
                         undefined,
@@ -537,7 +588,8 @@ export class Supervisor extends EventEmitter {
         priority: RunPriority,
         signal: AbortSignal | undefined,
         preemptible: boolean,
-        work: (run: ActiveRun) => Promise<T>
+        work: (run: ActiveRun) => Promise<T>,
+        usesModel = true
     ): Promise<T> {
         if (signal?.aborted) throw new RunCancelledError();
         const run: ActiveRun = {
@@ -548,7 +600,7 @@ export class Supervisor extends EventEmitter {
             preempted: false
         };
         // Queues are only non-empty while their lane is active, so an idle lane is free.
-        if (priority === 'owner') this.preemptBackground();
+        if (priority === 'owner' && usesModel) this.preemptBackground();
         if ((priority === 'owner' ? this.active : this.background) === null) this.activate(run);
         else await this.enqueue(run, signal);
 

@@ -9,7 +9,8 @@ export interface WorkerSupervisor extends EventEmitter {
     executeWorkerEvent(prompt: string): Promise<string>;
 }
 export interface WorkerNotifier {
-    notifyTo(channelId: string, content: string): Promise<void>;
+    /** `id` is the same when a report is sent again because its receipt was lost. */
+    notifyTo(channelId: string, content: string, id: string): Promise<void>;
 }
 
 /** Push-driven: broker changes, supervisor idle and bounded failure backoff only. */
@@ -55,7 +56,7 @@ export class WorkerEventDispatcher {
                     .array(Delivery)
                     .parse(await this.client.request({ op: 'deliveries' }));
                 for (const delivery of deliveries) {
-                    await this.notifier.notifyTo('discord', delivery.content);
+                    await this.notifier.notifyTo('discord', delivery.content, delivery.id);
                     await this.client.request({ op: 'delivered', id: delivery.id });
                 }
                 if (this.supervisor.isBusy()) break;

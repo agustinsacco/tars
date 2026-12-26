@@ -76,8 +76,9 @@ tars memory search relevant terms
 tars memory sync
 ```
 
-Memory sync indexes durable facts, skills, and eligible chat history. Prefer the native
-`manage_facts` and `manage_notes` tools when they are available in the current agent session.
+Memory sync indexes durable facts, skills, and eligible chat history. In an agent session, use the
+native `memory`, `manage_facts` and `manage_notes` tools. `tars doctor --capabilities` prints how many
+facts exist and how many are known in every conversation.
 
 ## Backup and refresh
 

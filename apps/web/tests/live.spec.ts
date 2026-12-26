@@ -139,6 +139,61 @@ test('a Discord turn appears live, with its thinking, every tool and its reply',
     expect(errors).toEqual([]);
 });
 
+test('an alert stands on its own, and a saved fact can be undone under the reply', async ({
+    page
+}) => {
+    const { put, state, posts, errors } = await boot(page);
+    const chat = page.getByRole('region', { name: 'Conversation' });
+    put({
+        id: 'alert_1',
+        origin: 'pulse',
+        text: '',
+        state: 'done',
+        reply: '**Acme Phone rejected your payment**\n\n- The bill is 40 dollars.\n\n**Next:** Pay it on their site.'
+    });
+    const alert = chat.locator('article').first();
+    await expect(alert.locator('.chatSurface')).toHaveText('Alert');
+    await expect(alert.locator('strong').first()).toHaveText('Acme Phone rejected your payment');
+    await expect(alert.getByRole('listitem')).toHaveText('The bill is 40 dollars.');
+    await expect(chat.locator('.chatMine')).toHaveCount(0);
+
+    const id = 'mem_3f0c9f43-9a55-4c1e-8c1f-0123456789ab';
+    const was = 'Lives in Paris';
+    const note = { id, revision: 2, text: 'Moved to Rome', state: 'saved', was };
+    const turn = { id: 'discord_7', text: 'I moved to Rome', state: 'done', reply: 'Nice.' };
+    put({ ...turn, saved: [note] });
+    const list = chat.getByRole('list', { name: 'Saved to memory' });
+    await expect(list).toContainText('Saved Moved to Rome');
+    await expect(list).toContainText('Before: Lives in Paris');
+    const undo = list.getByRole('button', { name: 'Undo: Moved to Rome' });
+    const box = await undo.boundingBox();
+    expect(Math.min(box!.width, box!.height)).toBeGreaterThanOrEqual(44);
+    await undo.click();
+    await expect(list).toHaveText('Undone Not kept in memory');
+    expect(posts).toContainEqual({ path: `memory/${id}/undo`, body: { revision: 2 } });
+    await expect(undo).toHaveCount(0);
+
+    // The host says the same after a reload, also when it was undone in Discord.
+    const undone = [{ id, revision: 2, text: '', state: 'undone' }];
+    put({ ...turn, saved: undone });
+    state.history = [
+        { id: 'alert_1.assistant', role: 'assistant', text: '**The bill**', at, origin: 'pulse' },
+        { id: 'discord_7.user', role: 'user', text: 'I moved to Rome', at, origin: 'discord' },
+        {
+            id: 'discord_7.assistant',
+            role: 'assistant',
+            text: 'Nice.',
+            at,
+            saved: undone
+        }
+    ];
+    await page.reload();
+    await expect(list).toHaveText('Undone Not kept in memory');
+    await expect(chat.locator('article')).toHaveCount(3);
+    await expect(chat.locator('article').first().locator('.chatSurface')).toHaveText('Alert');
+    expect(errors).toEqual([]);
+});
+
 test('any device can stop a turn, and the conversation says it was stopped', async ({ page }) => {
     const { put, posts } = await boot(page);
     put({

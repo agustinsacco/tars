@@ -54,7 +54,19 @@ Task creation requires an explicit mode. Modes control result delivery:
 - `digest` batches routine results for daily delivery;
 - `silent` records execution without sending the result.
 
-Inbox is local. If Discord is enabled and primary, eligible notices can also go to the owner by DM.
+## Alerts
+
+Every alert has one layout: the news in bold, up to three short lines and what to do next. Tars uses
+the tone and reply length from your profile. A longer report stays in Inbox.
+
+An alert is also a message in your shared conversation, marked **Alert** in the app. Answer it like
+any other message: “I paid it” works. Scheduled tasks and Pulse see the last three days of that
+conversation as data, so they don't chase what you already did.
+
+Pulse has to look before it reports. If the model answers without using a tool, Tars asks it once more
+and never keeps “all fine” as a note for the next check.
+
+If Discord is enabled and primary, alerts also go to your DM.
 Quiet hours can delay external delivery without hiding a local reminder. Inbox approval records a
 review decision; it is not a general command to send email or run an external operation.
 

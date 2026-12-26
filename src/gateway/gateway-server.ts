@@ -1,6 +1,7 @@
 import type { Diagnostics } from './diagnostics.js';
 import { ApprovalError } from '../harness/approvals.js';
 import type { TurnLog } from '../harness/turn-log.js';
+import type { SavedNote } from '../memory/ledger.js';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import os from 'node:os';
 import type { Duplex } from 'node:stream';
@@ -59,7 +60,8 @@ export interface GatewayServerOptions {
     /** Tars home; gateway state lives in `<home>/data/gateway/`. */
     home: string;
     run: GatewayRun;
-    onCommitted?: (id: string, text: string, reply: string) => void;
+    /** Reads what became of a memory that a turn saved. */
+    savedNote?: (id: string, revision: number) => SavedNote;
     handle: GatewayHandle;
     /** Serves the realtime WebSocket. Without it every upgrade is handled as a plain request. */
     stream?: GatewayStream;
@@ -303,7 +305,7 @@ export class GatewayServer {
             log: options.turnLog,
             deviceName: (id) => this.store.listDevices().find((device) => device.id === id)?.name,
             timeoutMs: options.turnTimeoutMs,
-            onCommitted: options.onCommitted,
+            savedNote: options.savedNote,
             onError: (turnId, error, isPrivate) =>
                 this.log(
                     isPrivate

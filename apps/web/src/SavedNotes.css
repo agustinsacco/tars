@@ -1,0 +1,45 @@
+.savedNotes {
+    display: grid;
+    gap: 6px;
+    margin: 10px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.savedNote {
+    padding: 4px 4px 4px 11px;
+    border: 1px solid var(--edge);
+    border-radius: 10px;
+    background: #0f0f12;
+    font-size: 13px;
+    line-height: 1.45;
+    color: #d4d4d8;
+    overflow-wrap: anywhere;
+}
+.savedNote > .flex {
+    min-height: 44px;
+    gap: 9px;
+}
+.savedNote svg {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--signal);
+}
+.savedNote b {
+    margin-right: 4px;
+    font-weight: 600;
+    color: #f4f4f5;
+}
+.savedNote small {
+    display: block;
+    color: var(--muted, #a1a1aa);
+}
+.savedNote .chip {
+    flex: none;
+    min-width: 58px;
+    min-height: 44px;
+}
+.savedNote[data-state='undone'] svg,
+.savedNote[data-state='undone'] b {
+    color: var(--muted, #a1a1aa);
+}

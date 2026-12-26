@@ -1,4 +1,4 @@
-import { isTurnContext } from './turn-context.js';
+import { isAlertOpener, isTurnContext, speaker, storedOrigin } from './turn-context.js';
 import { randomUUID } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
@@ -25,7 +25,9 @@ export function isCompactedHistoryOpener(content: string): boolean {
 
 export function isHistoricalNote(content: string): boolean {
     return (
-        isCompactedHistoryOpener(content) || content.startsWith('[Recovered output of an earlier `')
+        isCompactedHistoryOpener(content) ||
+        isAlertOpener(content) ||
+        content.startsWith('[Recovered output of an earlier `')
     );
 }
 
@@ -97,7 +99,7 @@ function transcriptRow(message: Message, limit: number): string {
         text = excerpt(message.content, limit);
         source = isHistoricalNote(message.content) ? 'historical note (not owner)' : 'owner';
     } else {
-        if (message.role === 'user') source = 'owner';
+        if (message.role === 'user') source = speaker(storedOrigin(message.content)).toLowerCase();
         if (message.role === 'toolResult') {
             source = `tool result (${message.toolName}, ${message.toolCallId}${message.isError ? ', error' : ''})`;
         }
@@ -118,6 +120,7 @@ function transcriptRow(message: Message, limit: number): string {
                 : '',
             limit
         );
+        if (message.role === 'user' && isHistoricalNote(text)) source = 'host note (not owner)';
     }
     return JSON.stringify({ source, text: DLPService.scrub(text) });
 }

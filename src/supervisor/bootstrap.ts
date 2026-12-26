@@ -19,6 +19,8 @@ import { DLPService } from '../utils/dlp-service.js';
 import { writePrivateFileAtomic } from '../utils/private-file.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
 import { MemoryBridge } from '../memory/ledger-bridge.js';
+import { LedgerError } from '../memory/ledger.js';
+import type { WorkerNotifier } from '../workers/event-dispatcher.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
 import { createLaneRelayChannel } from '../relay/relay-channel.js';
 import { pkg } from '../utils/version.js';
@@ -41,6 +43,8 @@ import {
     profile,
     updateProfile
 } from '../companion/preferences.js';
+import { alertFromText, alertMessage, alertRecord } from '../attention/alert.js';
+import { withAttentionStore } from '../attention/attention-store.js';
 import { getAttentionQuietHours, setAttentionQuietHours } from '../attention/attention-service.js';
 import { SessionManager } from '../harness/session-manager.js';
 import { Supervisor } from '../harness/supervisor.js';
@@ -816,23 +820,32 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
         if (relayChannel) channelManager.registerChannel(relayChannel);
     }
 
-    const workers = new WorkerRuntime(config.homeDir, supervisor, channelManager, (message) =>
-        logger.warn(message)
+    const workers = new WorkerRuntime(
+        config.homeDir,
+        supervisor,
+        createWorkerNotifier(config.homeDir, harness, channelManager),
+        (message) => logger.warn(message)
     );
     tarsEngine.setWorkerClient(workers.client, workers.lifecycle);
-    const mirror = createDiscordMirror(harness, channelManager, config);
+    const mirror = createDiscordMirror(harness, channelManager, config, memory);
 
     // 5. Inject Interface into Engine
     tarsEngine.setChannelManager(channelManager);
     tarsEngine.setSessionManager(sessionManager);
     tarsEngine.setMemoryBridge(memory);
+    const { ledger } = memory;
+    memory.onChange(({ memoryId }) => {
+        // Undo in one place shows everywhere.
+        if (ledger && memoryId)
+            harness.log.updateSaved(memoryId, (revision) => ledger.savedNote(memoryId, revision));
+    });
     await tarsEngine.initialize();
 
     // 6. Initialize Background Services
-    const initiative = new InitiativeService(config, channelManager);
+    const initiative = new InitiativeService(config);
     const heartbeat = new HeartbeatService(supervisor, config, sessionManager, initiative);
     const pulse = new PulseService(supervisor, config);
-    const cron = new CronService(supervisor, config, channelManager);
+    const cron = new CronService(supervisor, config, channelManager, harness);
     const dashboard = new DashboardService(config);
 
     return {
@@ -882,10 +895,41 @@ function settingsTool(config: Config) {
     });
 }
 
+/** A worker's report is an alert like any other. Its whole text stays in Inbox. */
+export function createWorkerNotifier(
+    home: string,
+    harness: Pick<Harness, 'announce'>,
+    channels: Pick<ChannelManager, 'notifyTo'>
+): WorkerNotifier {
+    return {
+        notifyTo: async (channelId, content, id) => {
+            const [title, ...report] = content.split('\n');
+            const alert = alertFromText(report.join('\n'), title);
+            const message = alertMessage(alert);
+            await harness.announce(
+                {
+                    id: `worker_${createHash('sha256').update(id).digest('hex').slice(0, 40)}`,
+                    origin: 'schedule',
+                    message,
+                    record: alertRecord(alert)
+                },
+                () => channels.notifyTo(channelId, message)
+            );
+            // Inbox shows it as delivered, so it is added only after that is true.
+            withAttentionStore(home, (store) =>
+                store.transaction(() =>
+                    store.addNotice({ id: `worker:${id}`, ...alert, at: new Date().toISOString() })
+                )
+            );
+        }
+    };
+}
+
 function createDiscordMirror(
     harness: Harness,
     channelManager: ChannelManager,
-    config: Config
+    config: Config,
+    memory: MemoryBridge
 ): DiscordTurnMirror | undefined {
     const discord = channelManager.getChannel('discord');
     if (!(discord instanceof DiscordChannel)) return undefined;
@@ -896,6 +940,16 @@ function createDiscordMirror(
         } catch (error) {
             if (error instanceof ApprovalError) return error.message;
             throw error;
+        }
+    });
+    discord.onUndo((id, revision) => {
+        try {
+            if (!memory.ledger) return 'Memory is not available.';
+            memory.ledger.undo({ principal: 'owner', label: 'discord' }, id, revision);
+            return 'Undone. It is not kept in memory.';
+        } catch (error) {
+            if (!(error instanceof LedgerError)) throw error;
+            return error.code === 'not_found' ? 'It is already gone.' : error.message;
         }
     });
     const mirror = new DiscordTurnMirror(harness.log, discord.ownerThread(), {
@@ -924,6 +978,19 @@ export function wireMessageRouting(
     config: Config,
     tuiChannel?: TuiChannel
 ): void {
+    if (tuiChannel) {
+        // Discord and the app show these with Undo. Most arrive after the reply.
+        const shown = new Set<string>();
+        harness.log.subscribe(({ origin, saved = [] }) => {
+            if (origin !== 'terminal') return;
+            for (const { id, revision, text, state, was } of saved) {
+                const key = `${id}:${revision}`;
+                if (state !== 'saved' || shown.has(key)) continue;
+                shown.add(key);
+                tuiChannel.streamText(`💾 Saved: ${text}${was ? ` (before: ${was})` : ''}\n`);
+            }
+        });
+    }
     channelManager.onMessage(async (message: ChannelMessage) => {
         const rawPrompt = message.content.trim();
         // Relay text is written by an agent: it never runs slash commands, never edits the owner's
@@ -940,8 +1007,8 @@ export function wireMessageRouting(
                 try {
                     const stats = sessionManager.getStats();
                     if (stats) {
-                        // Flush durable facts into the workspace before the
-                        // transcript is discarded. Failures never block the reset.
+                        // Keep durable facts before the transcript is discarded.
+                        // Failures never block the reset.
                         await tarsEngine.flushSessionMemory(stats.sessionId);
                         const chatFile = path.join(
                             config.homeDir,
@@ -1086,6 +1153,7 @@ export function wireMessageRouting(
                         shown: message.content.slice(message.content.indexOf('\n\n') + 2)
                     }),
                     attachments: message.attachments,
+                    ...(!isGuest && !isLaneRelay && { replyTo: message.replyTo }),
                     instruction: isGuest
                         ? 'This is a shared request. No owner context, tools or external effects are available.'
                         : undefined

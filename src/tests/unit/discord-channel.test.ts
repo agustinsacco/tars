@@ -387,6 +387,33 @@ describe('DiscordChannel trust boundary', () => {
         expect(reply).toHaveBeenCalledWith({ content: 'Approved.', flags: 64 });
     });
 
+    it('undoes a saved memory only for the owner', async () => {
+        const undo = vi.fn(() => 'Removed from memory.');
+        channel.onUndo(undo);
+        const { handleInteraction } = channel as unknown as {
+            handleInteraction(interaction: unknown): Promise<void>;
+        };
+        const id = '3f0c9f43-9a55-4c1e-8c1f-0123456789ab';
+        const reply = vi.fn().mockResolvedValue(undefined);
+        const tap = (customId: string, user = 'owner-id') =>
+            handleInteraction.call(channel, {
+                isButton: () => true,
+                customId,
+                user: { id: user },
+                reply
+            });
+        await tap(`undo:${id}:2`, 'intruder-id');
+        await tap(`undo:${id}:`);
+        await tap(`undo:mem_${id}:2`);
+        expect(undo).not.toHaveBeenCalled();
+        await tap(`undo:${id}:2`);
+        expect(undo).toHaveBeenCalledExactlyOnceWith(`mem_${id}`, 2);
+        expect(reply).toHaveBeenCalledExactlyOnceWith({
+            content: 'Removed from memory.',
+            flags: 64
+        });
+    });
+
     it('reports notification failure when no owner is configured', async () => {
         // ARRANGE
         config.discordOwnerId = null;

@@ -190,7 +190,12 @@ describe('importLegacyMemory', () => {
                 .map((candidate) => candidate.value)
                 .sort()
         ).toEqual(['timezone: America/Toronto', 'timezone: Europe/Madrid']);
-        expect(ledger.projection({ principal: 'owner' }).items).toEqual([]);
+        // Only the curated profile files reach every conversation. Facts and notes are recalled.
+        const known = ledger.projection({ principal: 'owner' }).items;
+        expect(known.length).toBeGreaterThan(0);
+        expect(new Set(known.map(({ source }) => source))).toEqual(
+            new Set(['import:USER.md', 'import:MEMORY.md'])
+        );
     });
 
     it('quarantines a changed source instead of overwriting an owner correction', () => {

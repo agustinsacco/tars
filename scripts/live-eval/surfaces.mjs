@@ -65,20 +65,34 @@ description: Writes the lab portfolio report. Use it when asked for the lab repo
 `
 );
 
+const BILL =
+    'Acme Phone: the automatic payment was rejected twice. Amount: 40 dollars. Due: Friday.';
+write('workspace/phone-bill.txt', BILL);
+write(
+    'workspace/HEARTBEAT.md',
+    `# Checklist
+- Read ${inHome('workspace', 'phone-bill.txt')}. Tell the owner when the phone bill needs a payment.
+`
+);
+
 const { configure } = await load('companion/preferences.js');
 configure(home, { origin: 'https://lab.example.org', port: 7899, enabled: true });
 const { cutoverLegacyMemory } = await load('memory/ledger-bridge.js');
 await cutoverLegacyMemory(home, { dryRun: false });
 const { withAttentionStore } = await load('attention/attention-store.js');
+const { openMemoryLedger } = await load('memory/ledger.js');
 const { bootstrap } = await load('supervisor/bootstrap.js');
 const { GatewayServer, createPairingInvite, approvePairing } = await load('gateway/index.js');
 const { companionTurn } = await load('companion/host.js');
 const { DiscordTurnMirror } = await load('channels/discord/turn-mirror.js');
 const { TaskFileStore } = await load('supervisor/task-file-store.js');
-const { config, harness, cron, tarsEngine } = await bootstrap({
+const { config, harness, cron, pulse, tarsEngine } = await bootstrap({
     skipDiscord: true,
     skipDashboard: true
 });
+
+// Nothing starts it here: each check wakes it by hand.
+Object.assign(config.pulse, { enabled: true, activeHoursStart: 0, activeHoursEnd: 0 });
 
 /** Discord as the owner sees it, without Discord. */
 const thread = [];
@@ -107,6 +121,7 @@ const gateway = new GatewayServer({
     turnLog: harness.log,
     onApproval: (id, decision) => harness.decide(id, decision, 'app'),
     run: companionTurn({ home, harness }),
+    savedNote: (id, revision) => openMemoryLedger(home).savedNote(id, revision),
     handle: async () => ({})
 });
 const { port } = await gateway.start();
@@ -207,6 +222,12 @@ async function ask(origin, text) {
         metrics
     };
 }
+/** The facts that TARS saved from a message. It reads the message after the reply. */
+async function savedFrom(id) {
+    await until(() => !harness.reviewing, 'reading the message for facts', 30_000);
+    await until(() => app.get(id).seq === harness.log.get(id).seq, 'the note in the app', 5_000);
+    return app.get(id).saved ?? [];
+}
 const usage = (metrics) =>
     metrics && {
         firstTextMs: metrics.firstTextMs,
@@ -306,6 +327,79 @@ await check('typed request saves a memory at once', async () => {
     const { reply } = await ask('discord', 'Which tea do I like best?');
     assert.match(reply, /lapsang/i);
     return { tools };
+});
+const ledger = openMemoryLedger(home);
+const remembered = (word) => ledger.list().some(({ value }) => value.toLowerCase().includes(word));
+await check('a fact mentioned in passing is saved, shown everywhere and undone', async () => {
+    const { id, reply } = await ask(
+        'app',
+        'My sister Ana moved to Lisbon last week. Any idea for a small present?'
+    );
+    const saved = await savedFrom(id);
+    assert(saved.length, `Nothing was saved. Reply: ${reply.slice(0, 80)}`);
+    assert(saved.some(({ text }) => /ana/i.test(text) && /lisbon/i.test(text)));
+    const [{ id: memory, revision }] = saved;
+    const button = `undo:${memory.replace('mem_', '')}:${revision}`;
+    await until(
+        () => thread.some(({ buttons }) => buttons.includes(button)),
+        'Undo on Discord',
+        5_000
+    );
+    ledger.undo({ principal: 'owner' }, memory, revision);
+    await until(() => app.get(id).saved[0].state === 'undone', 'undo in the app');
+    await mirror.settled();
+    assert(!thread.some(({ buttons }) => buttons.includes(button)));
+    return { saved: saved.map(({ text }) => text) };
+});
+await check('un dato en español se guarda igual', async () => {
+    const { id } = await ask('discord', 'che, mi dentista nuevo es el doctor Vega');
+    const saved = await savedFrom(id);
+    assert(
+        saved.some(({ text }) => /vega/i.test(text)),
+        'Nothing was saved'
+    );
+    return { saved: saved.map(({ text }) => text) };
+});
+await check('a question or a spoken fact saves nothing', async () => {
+    const before = ledger.list().length;
+    const asked = await ask('discord', 'How far is the moon, roughly?');
+    const spoken = await ask('voice', 'My new car is a green Subaru.');
+    for (const { id } of [asked, spoken]) assert.equal((await savedFrom(id)).length, 0);
+    assert.equal(ledger.list().length, before);
+    assert(!remembered('subaru'));
+    return { suggestions: ledger.listCandidates().length };
+});
+/** One Pulse check and its delivery. Returns the alerts that reached the app. */
+async function wake() {
+    const alerts = () => [...app.values()].filter(({ origin }) => origin === 'pulse');
+    const before = alerts().length;
+    await until(() => !harness.reviewing, 'reading the message for facts', 30_000);
+    const result = await pulse.runOnce();
+    await cron.runOnce();
+    if (result === 'ran-changed') await until(() => alerts().length > before, 'alert');
+    return { result, alerts: alerts().slice(before) };
+}
+await check('an alert has the layout, and “I paid it” is understood', async () => {
+    write('workspace/phone-bill.txt', `${BILL} Checked at ${new Date().toISOString()}.`);
+    const { result, alerts } = await wake();
+    assert.equal(result, 'ran-changed');
+    const { reply: alert, text } = alerts[0];
+    assert.equal(text, '');
+    assert.match(alert, /^\*\*[^\n*]{5,120}\*\*(\n|$)/);
+    assert(alert.split('\n').filter((line) => line.startsWith('- ')).length <= 3);
+    assert(alert.length < 900, `${alert.length} characters`);
+    const { reply } = await ask('discord', 'I paid it');
+    assert.doesNotMatch(reply, /not sure (?:what|which)|which .it.|what did you pay/i, reply);
+    const { reply: named } = await ask('discord', 'Which bill did I just pay?');
+    assert.match(named, /phone|acme/i, named);
+    // Fixtures, so they can be shown.
+    return { alert, reply, named };
+});
+await check('the next check takes that as done', async () => {
+    const { result, alerts } = await wake();
+    assert.match(result, /^ran-/);
+    assert.equal(alerts.length, 0, alerts[0]?.reply);
+    return { result };
 });
 await check('discord follows up on what was said by voice', async () => {
     const { reply } = await ask('discord', 'Which bird did I ask you to write in a file by voice?');

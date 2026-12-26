@@ -3,6 +3,7 @@ import type { Attachment } from '../../gateway/gateway-types.js';
 import { Harness, type TurnRequest, type TurnSink } from '../../harness/harness.js';
 import { Supervisor } from '../../harness/supervisor.js';
 import { RunCancelledError, type EngineRunOptions } from '../../harness/tars-engine.js';
+import type { SavedMemory } from '../../harness/tools/ledger-memory-tools.js';
 import type { TurnSnapshot } from '../../harness/turn-log.js';
 import type { TarsEvent } from '../../types/index.js';
 import { DLPService } from '../../utils/dlp-service.js';
@@ -35,12 +36,15 @@ describe('Harness', () => {
         run: vi.fn<EngineRun>(),
         turnContext: vi.fn(() => '<turn_context>\nhost facts\n</turn_context>'),
         compressSession: vi.fn(async () => false),
-        refreshSystemInstruction: vi.fn(),
         executeApproved: vi.fn(async (_name: string, _args: unknown, _signal: AbortSignal) => ({
             text: 'Task created.',
             failed: false
         })),
         warm: vi.fn(async () => true),
+        reviewMessage: vi.fn(
+            async (_message: { id: string; text: string }, _signal: AbortSignal) =>
+                [] as SavedMemory[]
+        ),
         appendExchange: vi.fn(
             async (_id: string, _exchange: { user: string; assistant: string }) => undefined
         )
@@ -388,6 +392,147 @@ describe('Harness', () => {
         expect(harness.log.get('turn-0001')).toMatchObject({
             state: 'failed',
             reply: 'TARS could not complete this turn.'
+        });
+    });
+
+    describe('an alert that TARS sends on its own', () => {
+        const alert = {
+            id: 'alert_1',
+            origin: 'pulse' as const,
+            message: '**Acme Phone rejected your payment**',
+            record: '**Acme Phone rejected your payment**\n\nFull report.'
+        };
+
+        it('is in the conversation before the owner can answer it', async () => {
+            const order: string[] = [];
+            engine.appendExchange.mockImplementation(async (_id, { user }) => {
+                order.push(user.startsWith('[Tars note') ? 'alert' : user);
+            });
+            engine.run.mockImplementation(async (text, onEvent) => {
+                order.push(text);
+                await onEvent({ type: 'done' });
+                return 'Great.';
+            });
+            let answer: Promise<string> | undefined;
+            await harness.announce(alert, async () => {
+                // The owner reads it and replies while Discord still confirms the message.
+                answer = harness.submit(request({ text: 'I paid it' }));
+                await new Promise((resolve) => setTimeout(resolve, 5));
+            });
+            await answer;
+            expect(order).toEqual(['alert', 'I paid it']);
+            const [session, exchange] = engine.appendExchange.mock.calls[0];
+            expect(session).toBe('owner-session');
+            expect(exchange).toMatchObject({
+                user: expect.stringContaining('the owner did not write this'),
+                context: expect.stringContaining('from: the scheduler'),
+                assistant: alert.record
+            });
+            // Other surfaces get the message, without a request in front of it.
+            expect(harness.log.get('alert_1')).toMatchObject({
+                origin: 'pulse',
+                text: '',
+                state: 'done',
+                reply: alert.message
+            });
+        });
+
+        it('claims nothing when it could not be sent, and a retry is one message', async () => {
+            const offline = async () => Promise.reject(new Error('offline'));
+            await expect(harness.announce(alert, offline)).rejects.toThrow('offline');
+            await harness.submit(request());
+            expect(engine.appendExchange).not.toHaveBeenCalled();
+            expect(harness.log.get('alert_1')).toBeUndefined();
+            await harness.announce(alert, async () => undefined);
+            await harness.submit(request({ id: 'turn-0002' }));
+            expect(engine.appendExchange).toHaveBeenCalledOnce();
+        });
+
+        it('joins the conversation later when that failed the first time', async () => {
+            engine.appendExchange.mockRejectedValueOnce(new Error('disk full'));
+            const send = vi.fn(async () => undefined);
+            await harness.announce(alert, send);
+            await vi.waitFor(() => expect(engine.appendExchange).toHaveBeenCalledTimes(2), 5_000);
+            // The same news again, for example after a lost receipt, is not a second message.
+            await harness.announce(alert, send);
+            expect(send).toHaveBeenCalledOnce();
+        });
+
+        it('is delivered while a long turn holds the conversation', async () => {
+            let finish: () => void = () => undefined;
+            engine.run.mockImplementationOnce(
+                () => new Promise((resolve) => (finish = () => resolve('reply')))
+            );
+            const turn = harness.submit(request());
+            await vi.waitFor(() => expect(engine.run).toHaveBeenCalled());
+            await harness.announce(alert, async () => undefined);
+            expect(harness.log.get('alert_1')?.state).toBe('done');
+            expect(engine.appendExchange).not.toHaveBeenCalled();
+            finish();
+            await turn;
+            await vi.waitFor(() => expect(engine.appendExchange).toHaveBeenCalledOnce());
+        });
+    });
+
+    it('tells the model which earlier message the owner replied to', async () => {
+        await harness.submit(request({ replyTo: 'Your dentist called.' }));
+        expect(engine.turnContext).toHaveBeenLastCalledWith(
+            'hello',
+            expect.objectContaining({
+                hints: [expect.stringContaining(JSON.stringify('Your dentist called.'))]
+            })
+        );
+    });
+
+    describe('facts in a typed message', () => {
+        const fact = { id: 'mem_1', revision: 1, text: 'Sister Ana moved to Lisbon' };
+        const text = 'My sister Ana moved to Lisbon';
+
+        it('are found after the reply and shown on the turn', async () => {
+            engine.reviewMessage.mockResolvedValueOnce([fact]);
+            expect(await harness.submit(request({ text }))).toBe('reply');
+            await vi.waitFor(() =>
+                expect(harness.log.get('turn-0001')?.saved).toEqual([{ ...fact, state: 'saved' }])
+            );
+            expect(engine.reviewMessage.mock.calls[0][0]).toMatchObject({ id: 'turn-0001', text });
+        });
+
+        it('are looked for only in what the owner typed', async () => {
+            await harness.submit(request({ id: 'by-relay', text, origin: 'relay' }));
+            await harness.submit(
+                request({ id: 'by-voice', text, origin: 'voice', authority: 'spoken' })
+            );
+            await harness.submit(request({ id: 'private1', text, private: true }));
+            await harness.submit(request({ id: 'guest-01', text, authority: 'guest' }));
+            await harness.submit(request({ id: 'question', text: 'Where does my sister live?' }));
+            await harness.submit(request({ id: 'forget-1', text: 'Forget that my sister moved' }));
+            expect(engine.reviewMessage).not.toHaveBeenCalled();
+        });
+
+        it('wait while the owner writes again, and none is lost', async () => {
+            engine.reviewMessage.mockImplementationOnce(
+                (_message, signal) =>
+                    new Promise((_resolve, reject) =>
+                        signal.addEventListener('abort', () => reject(signal.reason))
+                    )
+            );
+            await harness.submit(request({ text }));
+            await vi.waitFor(() => expect(engine.reviewMessage).toHaveBeenCalledOnce());
+            await harness.submit(request({ id: 'turn-0002', text: 'I start at Globex in March' }));
+            await vi.waitFor(() => expect(engine.reviewMessage).toHaveBeenCalledTimes(3), 5_000);
+            expect(engine.reviewMessage.mock.calls.map(([{ id }]) => id)).toEqual([
+                'turn-0001',
+                'turn-0001',
+                'turn-0002'
+            ]);
+        });
+
+        it('never fail the turn', async () => {
+            engine.reviewMessage.mockRejectedValueOnce(new Error('model offline'));
+            await harness.submit(request({ text }));
+            await vi.waitFor(() => expect(engine.reviewMessage).toHaveBeenCalledOnce());
+            await harness.submit(request({ id: 'turn-0002', text: 'I start at Globex in March' }));
+            await vi.waitFor(() => expect(engine.reviewMessage).toHaveBeenCalledTimes(2));
         });
     });
 

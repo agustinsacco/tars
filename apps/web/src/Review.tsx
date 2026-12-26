@@ -9,6 +9,7 @@ import {
     type Memory,
     type Version
 } from './api';
+import { Markdown } from './Markdown';
 import { IconButton, Loading, Problem, Row, Select } from './ui';
 
 export function isOpen(item: Item) {
@@ -103,7 +104,16 @@ export function Review({ item, close }: { item: Item; close: () => void }) {
                 {item.kind} · {item.state.replace(/[-_]/g, ' ')} ·{' '}
                 {new Date(item.at).toLocaleString()}
             </div>
-            <div className="card pre">{item.detail}</div>
+            {/* An approval shows its exact words. An alert is written to be read. */}
+            {item.kind === 'approval' ? (
+                <div className="card pre">{item.detail}</div>
+            ) : (
+                item.detail && (
+                    <div className="card">
+                        <Markdown text={item.detail} />
+                    </div>
+                )
+            )}
             <Problem error={act.error} />
             {isOpen(item) &&
                 (item.kind !== 'approval' ? (

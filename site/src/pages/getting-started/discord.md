@@ -24,6 +24,8 @@ directions:
   scrolls away. Very long turns say how many calls are only in the app.
 - A change asked for by voice shows **Approve** and **Decline**. The first answer wins on any surface.
   A change too long for one Discord message must be approved in the app.
+- A fact that Tars saves shows **Saved** with **Undo** under the reply.
+- An alert is a message you can answer. Use Discord's **Reply** to point at an older one.
 - Answers about your mail, calendar, health or money are copied like any other reply. Use a private
   turn in the app to keep one off Discord.
 - A reply that contains your saved home address stays in the app.

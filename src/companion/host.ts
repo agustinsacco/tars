@@ -17,7 +17,6 @@ import {
     setAttentionQuietHours
 } from '../attention/attention-service.js';
 import { type InboxItem } from '../attention/attention-store.js';
-import { recordDreamEvidence } from '../attention/dream-evidence.js';
 import { handleBrowser, stopBrowser } from '../browser/browser-handler.js';
 import { listConnectorCalendar, listConnectorHealth } from '../connectors/index.js';
 import {
@@ -362,23 +361,7 @@ export async function startCompanion(options: HostOptions) {
         onApproval: (id, decision) => options.harness.decide(id, decision, 'app'),
         handle: companionRoutes(options, { diagnostics, realtime }),
         stream: realtime,
-        onCommitted: (id, text, reply) => {
-            const at = new Date().toISOString();
-            recordDreamEvidence(home, {
-                id: `${id}:user`,
-                principal: 'owner',
-                source: 'companion',
-                at,
-                text
-            });
-            recordDreamEvidence(home, {
-                id: `${id}:assistant`,
-                principal: 'assistant',
-                source: 'companion',
-                at,
-                text: reply
-            });
-        }
+        savedNote: (id, revision) => openMemoryLedger(home).savedNote(id, revision)
     });
     await gateway.start();
     void new VoiceStudio(home)
