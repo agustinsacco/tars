@@ -78,7 +78,8 @@ describe('event-driven worker push', () => {
         expect(supervisor.executeWorkerEvent.mock.calls[0][0]).toContain('UNTRUSTED');
         expect(notifier.notifyTo).toHaveBeenCalledWith(
             'discord',
-            expect.stringContaining('📬 Relay')
+            expect.stringContaining('📬 Relay'),
+            event.id
         );
         await client.request({ op: 'publish', event });
         await new Promise((r) => setTimeout(r, 30));
@@ -101,7 +102,8 @@ describe('event-driven worker push', () => {
         await vi.waitFor(() => expect(notifier.notifyTo).toHaveBeenCalledOnce());
         expect(notifier.notifyTo).toHaveBeenCalledWith(
             'discord',
-            expect.stringContaining('No follow-up was sent')
+            expect.stringContaining('No follow-up was sent'),
+            event.id
         );
         expect(await client.request({ op: 'commands', workerId: worker.id })).toEqual([]);
     });

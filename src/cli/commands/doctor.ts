@@ -43,6 +43,11 @@ export function describeCapabilities(report: CapabilityReport): string {
             : []),
         '',
         `Scheduled tasks: ${report.tasks.enabled} on, ${report.tasks.failing} failing`,
+        ...(report.memory
+            ? [
+                  `Memory: ${report.memory.remembered} facts, ${report.memory.inPrompt} known in every conversation`
+              ]
+            : []),
         '',
         ...(report.problems.length
             ? report.problems.map((problem) => `[PROBLEM] ${problem}`)

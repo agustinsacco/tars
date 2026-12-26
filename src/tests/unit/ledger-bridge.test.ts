@@ -154,7 +154,7 @@ describe('MemoryBridge', () => {
         expect(sections.join('\n')).toContain('keep MEMORY and USER PROFILE current');
     });
 
-    it('replaces frozen legacy entries with the ledger projection after cutover', async () => {
+    it('keeps the imported profile in the prompt and follows later changes in the ledger', async () => {
         const home = await createLegacyHome();
         cutoverLegacyMemory(home, { dryRun: false });
         const bridge = MemoryBridge.open(home);
@@ -176,11 +176,20 @@ describe('MemoryBridge', () => {
 
         expect(before).toContain('## Identity (workspace/SOUL.md)');
         expect(before).toContain('Reply in Spanish');
-        expect(before).not.toContain('Owner prefers metric units');
-        expect(before).not.toContain('Nightly backup');
+        // USER.md and MEMORY.md were always in the prompt. Moving them must not make TARS forget.
+        expect(before).toContain('Owner prefers metric units');
+        expect(before).toContain('Nightly backup runs at 02:00');
+        expect(before).not.toContain('FIRST RUN');
         expect(after).toContain('Reply in Portuguese');
         expect(after).not.toContain('Reply in Spanish');
-        expect(changes.map((change) => change.type)).toEqual(['remembered', 'corrected']);
+        const profile = ledger.list().find(({ value }) => value.includes('metric units'))!;
+        ledger.forget(OWNER, profile.id, profile.revision);
+        expect((await bridge.promptSections()).join('\n')).not.toContain('metric units');
+        expect(changes.map((change) => change.type)).toEqual([
+            'remembered',
+            'corrected',
+            'forgotten'
+        ]);
     });
 
     it('recalls scoped evidence per message and nothing for private turns', async () => {

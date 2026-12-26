@@ -125,9 +125,7 @@ export const RuntimeConfigSchema = z.object({
             ceilingSec: z.coerce.number().int().min(60).max(86_400).default(3_600),
             activeHoursStart: z.coerce.number().int().min(0).max(23).default(7),
             activeHoursEnd: z.coerce.number().int().min(0).max(23).default(23),
-            maxWakesPerDay: z.coerce.number().int().min(1).max(1_000).default(60),
-            dreamEnabled: BooleanLikeSchema.default(true),
-            dreamHour: z.coerce.number().int().min(0).max(23).default(3)
+            maxWakesPerDay: z.coerce.number().int().min(1).max(1_000).default(60)
         })
         .default({
             enabled: true,
@@ -135,9 +133,7 @@ export const RuntimeConfigSchema = z.object({
             ceilingSec: 3_600,
             activeHoursStart: 7,
             activeHoursEnd: 23,
-            maxWakesPerDay: 60,
-            dreamEnabled: true,
-            dreamHour: 3
+            maxWakesPerDay: 60
         }),
     initiative: z
         .object({

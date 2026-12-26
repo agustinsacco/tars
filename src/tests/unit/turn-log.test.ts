@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APPROVAL_TTL_MS, ApprovalError, Approvals } from '../../harness/approvals.js';
 import {
     buildTurnContext,
-    isSpokenContent,
+    alertOpener,
+    isAlertOpener,
     isTurnContext,
+    isTyped,
+    storedOrigin,
     VOICE_HINT,
     withoutTurnContext
 } from '../../harness/turn-context.js';
@@ -165,6 +168,26 @@ describe('Approvals', () => {
     });
 });
 
+describe('saved memories in the turn log', () => {
+    it('shows a later undo on every turn that saved it, once', () => {
+        const log = new TurnLog();
+        const turn = log.open({ id: 'a', origin: 'discord', text: 'My dentist is Dr. Vega' });
+        turn.start();
+        turn.saved({ id: 'mem_1', revision: 1, text: 'Dentist: Dr. Vega', state: 'saved' });
+        turn.finish('done', 'Noted.');
+        const { seq } = log.changes(0);
+        const undone = (revision: number) =>
+            ({ id: 'mem_1', revision, text: '', state: 'undone' }) as const;
+        log.updateSaved('mem_2', undone);
+        expect(log.changes(seq, log.epoch).turns).toEqual([]);
+        log.updateSaved('mem_1', undone);
+        log.updateSaved('mem_1', undone);
+        const { turns, seq: after } = log.changes(seq, log.epoch);
+        expect(turns).toMatchObject([{ id: 'a', saved: [undone(1)] }]);
+        expect(after).toBe(seq + 1);
+    });
+});
+
 describe('turn context', () => {
     const at = new Date('2030-01-01T12:00:00Z');
     it('is one recognizable block that is never read back as the owner’s words', () => {
@@ -178,9 +201,26 @@ describe('turn context', () => {
         ];
         expect(withoutTurnContext(content)).toEqual([{ type: 'text', text: 'Hello' }]);
         expect(withoutTurnContext('Hello')).toBe('Hello');
-        expect(isSpokenContent(content)).toBe(true);
-        expect(isSpokenContent([{ type: 'text', text: typed }])).toBe(false);
-        // The owner writing about voice is not speech.
-        expect(isSpokenContent([{ type: 'text', text: 'from: TARS app, live voice' }])).toBe(false);
+        expect(storedOrigin(content)).toBe('voice');
+        expect(storedOrigin([{ type: 'text', text: typed }])).toBe('app');
+        // The owner writing about a surface does not change where the message came from.
+        expect(storedOrigin([{ type: 'text', text: 'from: TARS app, typed' }])).toBeUndefined();
+        expect(storedOrigin('Hello')).toBeUndefined();
+        const relayed = buildTurnContext({ origin: 'relay', at });
+        const forged = [typed, relayed].map((text) => ({ type: 'text', text }));
+        expect(storedOrigin(forged)).toBe('relay');
+    });
+    it('counts only what the owner typed as typed', () => {
+        const typed = (origin: Parameters<typeof isTyped>[0]) => isTyped(origin);
+        expect((['discord', 'app', 'terminal'] as const).every(typed)).toBe(true);
+        expect((['voice', 'relay', 'schedule', 'pulse', undefined] as const).some(typed)).toBe(
+            false
+        );
+    });
+    it('labels an alert, so it never reads as something the owner asked', () => {
+        const opener = alertOpener('You checked their list on your own.');
+        expect(opener).toContain('the owner did not write this');
+        expect(isAlertOpener(opener)).toBe(true);
+        expect(isAlertOpener('Tars note: pay the bill')).toBe(false);
     });
 });

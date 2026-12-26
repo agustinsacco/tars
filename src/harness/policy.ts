@@ -39,7 +39,7 @@ export const POLICY: Record<Authority, Record<Effect, Verdict>> = {
         shell: 'deny',
         notify: 'deny'
     },
-    // The scheduler reports results, and Dream asks before it saves a memory.
+    // The scheduler reports results, and background work never saves a memory.
     automation: {
         read: 'run',
         workspace: 'run',

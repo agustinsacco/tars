@@ -55,14 +55,23 @@ from how the turn arrived, never from a client field, a transcript or model outp
 "Asks" holds the exact call for ten minutes. The owner approves or declines it in the app or on
 Discord, and the first answer wins. A tool that nobody has reviewed counts as an account change.
 A change too long to show in full can't be approved: Tars asks for it in Chat instead. By voice, files
-that can hold a login stay closed. Memory saves at once only when the owner's own typed message asks for it, not a relay or voice message. Anything else becomes a
-suggestion in Inbox. `tars doctor --capabilities` prints this table with the real tools, extensions
+that can hold a login stay closed. Memory saves at once only what the owner's own typed message says
+or asks to keep, never a relay or voice message (`src/memory/grounding.ts`). After the reply, one short
+request without tools or history lists the lasting facts in that message
+(`src/harness/memory-review.ts`), so saving does not depend on the main model calling a tool. A new
+owner turn goes first. The owner sees each save with Undo. Anything else becomes a suggestion in Inbox. `tars doctor --capabilities` prints this table with the real tools, extensions
 and skills of an installation, and fails if something is missing.
 
 **Sync.** Shared turns are written to one in-memory turn log: text, thinking, every tool call,
 partial reply, approvals and the result. The Discord mirror and the app read the same log, so a turn
 that starts on one surface is visible on the others while it runs. Private turns never enter it.
 Reasoning text, raw arguments and personal results don't either.
+
+**Alerts.** Pulse, tasks, workers and the initiative service write a notice to the attention outbox.
+`src/attention/alert.ts` gives each one the same layout. The scheduler sends it through
+`Harness.announce()`, which keeps a place in the shared conversation, sends the message, and then
+records it as a labelled host note and a reply. An answer from the owner always comes after it. When
+sending fails, nothing is recorded. Background work gets the end of the shared conversation as data.
 
 **Cache.** Facts that change (time, origin, recalled memories) go after the owner's words in the same
 message. The system prompt and tool list stay the same across surfaces, so the model server can reuse

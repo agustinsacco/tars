@@ -133,6 +133,43 @@ describe('DiscordTurnMirror', () => {
         expect(shown()).toEqual(['💬 **You, by voice**\n> Any news?', 'None.']);
     });
 
+    it('offers Undo under the reply and follows what became of the memory', async () => {
+        const id = 'mem_3f0c9f43-9a55-4c1e-8c1f-0123456789ab';
+        const turn = log.open({ id: 'a', origin: 'app', from: 'Pixel', text: 'I moved to Rome' });
+        turn.start();
+        turn.finish('done', 'Nice.');
+        await flush(3_000);
+        log.addSaved('a', { id, revision: 2, text: 'Lives in *Rome*', state: 'saved' });
+        await flush();
+        expect(shown().slice(1)).toEqual(['Nice.', '💾 **Saved:** Lives in Rome']);
+        expect(thread.messages[2].buttons).toEqual([`undo:${id.slice(4)}:2`]);
+        // Undone in the app, an hour later.
+        await flush(60 * 60_000);
+        log.updateSaved(id, (revision) => ({ id, revision, text: '', state: 'undone' }));
+        await flush();
+        expect(shown()[2]).toBe('↩️ **Undone.** Not kept in memory.');
+        expect(thread.messages[2].buttons).toEqual([]);
+        expect(thread.messages).toHaveLength(3);
+    });
+
+    it('puts a Saved note under the reply that the Discord channel sends itself', async () => {
+        const turn = log.open({ id: 'd', origin: 'discord', text: 'Remember that I like tea' });
+        turn.start();
+        turn.saved({ id: 'mem_1', revision: 1, text: 'Owner likes tea', state: 'saved' });
+        turn.finish('done', 'Kept.');
+        await flush(1_000);
+        expect(shown()).toEqual([]);
+        await flush(1_000);
+        expect(shown()).toEqual(['💾 **Saved:** Owner likes tea']);
+    });
+
+    it('does not post an alert again: the scheduler already sent it here', async () => {
+        for (const origin of ['pulse', 'schedule'] as const)
+            log.open({ id: origin, origin, text: '' }).finish('done', '**The bill**');
+        await flush();
+        expect(shown()).toEqual([]);
+    });
+
     it('keeps the saved address out of Discord', async () => {
         log.open({ id: 'a', origin: 'voice', text: 'Where do I live?' }).finish(
             'done',

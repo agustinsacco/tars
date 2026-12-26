@@ -81,7 +81,7 @@ export function setAttentionQuietHours(home: string, settings: AttentionQuietHou
     withAttentionStore(home, (store) => store.setState('quietHours', parsed));
 }
 
-/** Records a host-produced item. Approving it is a receipt, except that Dream items are saved. */
+/** Records a host-produced item. Approving it is a receipt, except for a waiting Dream item. */
 export function putAttentionItem(home: string, item: AttentionItem): void {
     const parsed = AttentionItemInput.parse(item);
     withAttentionStore(home, (store) => store.transaction(() => store.addNotice(parsed)));
@@ -95,7 +95,10 @@ function decodeId(segment: string): string {
 
 const DreamTitle = /^Dream (fact|decision|lesson|skill|commitment): (.+)$/su;
 
-/** Dream asks before it saves. The owner's approval is what makes it a memory. */
+/**
+ * Dreaming ended in favor of saving what the owner types. Its suggestions still wait in Inbox, and
+ * approving one makes it a memory.
+ */
 function saveDreamMemory(home: string, id: string, now: Date): void {
     const item = withAttentionStore(home, (store) => store.listInbox(now)).find(
         (candidate) => candidate.id === id

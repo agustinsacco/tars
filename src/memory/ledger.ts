@@ -10,8 +10,8 @@
  *   `key`), `ledger.recall(reader, query, { budget })` for the bounded evidence packet. Build the
  *   reader from the verified principal and the explicitly selected project; set `private` for
  *   private sessions. Non-owner principals get nothing unless given `grantedScopes`.
- * - Owner tools: `remember`, `correct`, `forget`, `explain` ("why do you remember this?").
- * - Learning (Dream, workers, relay): `propose` only; owners review with `listCandidates`,
+ * - Owner tools: `remember`, `correct`, `forget`, `undo`, `explain` ("why do you remember this?").
+ * - Learning (speech, workers, relay, the model's own guesses): `propose` only; owners review with `listCandidates`,
  *   `acceptCandidate`, `declineCandidate` (for example from the inbox).
  * - Invalidation: `ledger.onChange(listener)` fires after every commit with the affected scopes
  *   and new generation; rebuild projections and notify devices from it.
@@ -56,7 +56,8 @@ export {
     type RecallOptions,
     type RecallPacket,
     type RememberInput,
-    type RememberResult
+    type RememberResult,
+    type SavedNote
 } from './ledger-service.js';
 export { handleMemory, memoryErrorStatus } from './ledger-http.js';
 export {

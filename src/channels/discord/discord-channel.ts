@@ -50,6 +50,7 @@ export class DiscordChannel implements CommunicationChannel {
     private processedMessages: Set<string> = new Set();
 
     private approvalHandler?: (id: string, decision: 'approve' | 'decline') => string;
+    private undoHandler?: (id: string, revision: number) => string;
 
     constructor() {
         this.config = Config.getInstance();
@@ -114,6 +115,11 @@ export class DiscordChannel implements CommunicationChannel {
         this.approvalHandler = handler;
     }
 
+    /** Answers a tap on Undo under a saved memory. Returns the text for the owner. */
+    public onUndo(handler: (id: string, revision: number) => string): void {
+        this.undoHandler = handler;
+    }
+
     /** The owner's direct message, for the turn mirror. */
     public ownerThread(): OwnerThread {
         const send = async (content: string, buttons?: readonly MirrorButton[]) => {
@@ -174,6 +180,12 @@ export class DiscordChannel implements CommunicationChannel {
 
     private async handleInteraction(interaction: Interaction): Promise<void> {
         if (!interaction.isButton()) return;
+        const undo = /^undo:([0-9a-f-]{36}):(\d{1,9})$/.exec(interaction.customId);
+        if (undo && this.undoHandler && this.isAuthorizedSender(interaction.user.id)) {
+            const content = this.undoHandler(`mem_${undo[1]}`, Number(undo[2]));
+            await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+            return;
+        }
         const match = /^approval:([0-9a-f-]{36}):(approve|decline)$/.exec(interaction.customId);
         if (!match || !this.isAuthorizedSender(interaction.user.id) || !this.approvalHandler)
             return;
@@ -333,6 +345,7 @@ export class DiscordChannel implements CommunicationChannel {
             const channelMessage: ChannelMessage = {
                 id: message.id,
                 content: userPrompt,
+                replyTo: await this.repliedText(message),
                 senderId: message.author.id,
                 metadata: { guild: Boolean(message.guildId) },
                 senderName: message.author.username,
@@ -382,6 +395,18 @@ export class DiscordChannel implements CommunicationChannel {
             await this.messageHandler(channelMessage);
         } catch (error: unknown) {
             logger.error(`❌ Discord message handler error: ${getSafeErrorMessage(error)}`);
+        }
+    }
+
+    /** What the owner used Reply on. Missing when Discord no longer has the message. */
+    private async repliedText(message: Message): Promise<string | undefined> {
+        if (!message.reference?.messageId) return undefined;
+        try {
+            const { content } = await message.fetchReference();
+            return content.trim() || undefined;
+        } catch (error: unknown) {
+            logger.debug(`[Discord] Replied message not available: ${getSafeErrorMessage(error)}`);
+            return undefined;
         }
     }
 

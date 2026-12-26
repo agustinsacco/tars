@@ -28,3 +28,5 @@ Run `node scripts/live-eval/replay.mjs dist /path/to/isolated/agent.sock dev --d
 3. `TARS_HOME=/path/to/empty/home node scripts/live-eval/surfaces.mjs /path/to/package/dist`
 
 A check can use up to three tries, because a small model doesn't follow every instruction. `tries` and `errors` show what happened. A pass shows that the harness works. It doesn't measure the model.
+
+`memory.mjs` takes the same home and measures the model. It types made-up facts and small talk in English and Spanish, and counts the facts that TARS saved, what it saved by mistake and the replies that claim a save that did not happen.

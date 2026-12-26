@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { crc32 } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CoreStage } from '../../gateway/diagnostics.js';
+import { TurnLog } from '../../harness/turn-log.js';
 import { hmacHex } from '../../gateway/gateway-secrets.js';
 import { GatewayStore, gatewayDatabasePath } from '../../gateway/gateway-store.js';
 import {
@@ -124,6 +125,59 @@ function capture(fn: () => unknown): unknown {
 afterEach(async () => {
     for (const cleanup of cleanups.splice(0)) await cleanup();
     for (const home of homes.splice(0)) fs.rmSync(home, { recursive: true, force: true });
+});
+
+describe('GatewayTurns alerts', () => {
+    it('stores an alert as a reply without a request, with its origin', async () => {
+        const log = new TurnLog();
+        const { run } = controllableRun();
+        const { turns, phone } = setup(run, { log });
+        log.open({ id: 'alert_1234', origin: 'pulse', text: '' }).finish('done', '**The bill**');
+        log.open({ id: 'discord_1', origin: 'discord', text: 'I paid it' }).finish('done', 'Good.');
+        const history = turns.history(phone, 10);
+        expect(history.map(({ id, role, text, origin }) => [id, role, text, origin])).toEqual([
+            ['alert_1234.assistant', 'assistant', '**The bill**', 'pulse'],
+            ['discord_1.user', 'user', 'I paid it', 'discord'],
+            ['discord_1.assistant', 'assistant', 'Good.', undefined]
+        ]);
+        expect(turns.history(phone, 10, { query: 'bill' })).toHaveLength(1);
+    });
+
+    it('keeps references to saved memories and reads their words from the ledger', async () => {
+        const log = new TurnLog();
+        const { run } = controllableRun();
+        let words = 'Dentist: Dr. Vega';
+        const savedNote = vi.fn((id: string, revision: number) => ({
+            id,
+            revision,
+            text: words,
+            state: words ? ('saved' as const) : ('undone' as const)
+        }));
+        const { home, turns, phone } = setup(run, { log, savedNote });
+        const turn = log.open({ id: 'discord_1', origin: 'discord', text: 'my dentist changed' });
+        turn.finish('done', 'Noted.');
+        // Facts are found after the reply.
+        log.addSaved('discord_1', { id: 'mem_1', revision: 3, text: words, state: 'saved' });
+        const saved = () => turns.history(phone, 10).map((message) => message.saved);
+        expect(saved()).toEqual([
+            undefined,
+            [{ id: 'mem_1', revision: 3, text: words, state: 'saved' }]
+        ]);
+        expect(gatewayBytes(home)).not.toContain(words);
+        words = '';
+        expect(saved()[1]).toMatchObject([{ text: '', state: 'undone' }]);
+        savedNote.mockImplementation(() => {
+            throw new Error('Memory is not available');
+        });
+        expect(saved()).toEqual([undefined, undefined]);
+        // A row that cannot be read loses its notes, not the conversation.
+        savedNote.mockReset();
+        const db = new DatabaseSync(gatewayDatabasePath(home));
+        db.exec("UPDATE turn_saved SET memories='[{}]'");
+        db.close();
+        expect(saved()).toEqual([undefined, undefined]);
+        expect(savedNote).not.toHaveBeenCalled();
+    });
 });
 
 describe('GatewayTurns', () => {

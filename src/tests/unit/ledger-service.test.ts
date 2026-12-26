@@ -53,6 +53,89 @@ afterEach(() => {
         fs.rmSync(directory, { recursive: true, force: true });
 });
 
+describe('MemoryLedger.undo', () => {
+    it('forgets a new memory and restores the earlier words of a correction', () => {
+        const { ledger } = createLedger();
+        const first = ledger.remember(OWNER, { kind: 'fact', value: 'Works at Acme' }).memory;
+        const next = ledger.correct(OWNER, first.id, {
+            value: 'Works at Globex',
+            expectedRevision: first.revision
+        });
+        expect(ledger.savedNote(first.id, next.revision)).toEqual({
+            id: first.id,
+            revision: 2,
+            text: 'Works at Globex',
+            state: 'saved',
+            was: 'Works at Acme'
+        });
+        // The first save was replaced, so its Undo must not drop the newer words.
+        expect(ledger.savedNote(first.id, 1).state).toBe('changed');
+        expect(codeOf(() => ledger.undo(OWNER, first.id, 1))).toBe('conflict');
+        ledger.undo(OWNER, first.id, 2);
+        expect(ledger.get(first.id).value).toBe('Works at Acme');
+        expect(ledger.savedNote(first.id, 2).state).toBe('undone');
+        expect(codeOf(() => ledger.undo(OWNER, first.id, 2))).toBe('conflict');
+
+        const other = ledger.remember(OWNER, { kind: 'fact', value: 'Has a red bike' }).memory;
+        ledger.undo(OWNER, other.id, other.revision);
+        expect(ledger.list().map(({ value }) => value)).toEqual(['Works at Acme']);
+        // Nothing keeps the words after that.
+        expect(ledger.savedNote(other.id, 1)).toMatchObject({ text: '', state: 'undone' });
+        expect(codeOf(() => ledger.undo(OWNER, other.id, 1))).toBe('not_found');
+    });
+
+    it('names who made a change', () => {
+        const { ledger } = createLedger();
+        const changes: MemoryChange[] = [];
+        ledger.onChange((change) => changes.push(change));
+        const { candidate } = ledger.propose(
+            { principal: 'owner', label: 'assistant' },
+            {
+                scope: 'personal',
+                kind: 'fact',
+                value: 'Has a red bike',
+                reason: 'test',
+                extractor: 'memory',
+                evidence: [{ origin: 'conversation', locator: 'tool:memory:1' }]
+            }
+        );
+        ledger.acceptCandidate({ principal: 'owner', label: 'conversation' }, candidate!.id);
+        expect(changes.map(({ type, by }) => [type, by])).toEqual([
+            ['candidate', undefined],
+            ['remembered', 'owner:conversation']
+        ]);
+    });
+});
+
+describe('MemoryLedger.projection', () => {
+    it('holds every confirmed fact, but no dated notes, and prefers standing rules', () => {
+        const { ledger } = createLedger();
+        for (const [kind, value] of [
+            ['fact', 'Has a red bike'],
+            ['episode', 'Called the plumber'],
+            ['preference', 'Reports in CAD']
+        ] as const)
+            ledger.remember(OWNER, { kind, value });
+        expect(ledger.projection({ principal: 'owner' }).items.map(({ value }) => value)).toEqual([
+            'Reports in CAD',
+            'Has a red bike'
+        ]);
+        expect(ledger.projection({ principal: 'owner', private: true }).items).toEqual([]);
+    });
+
+    it('stays bounded, and one long entry does not hide the rest', () => {
+        const { ledger } = createLedger();
+        ledger.remember(OWNER, { kind: 'preference', value: 'Short one' });
+        for (let i = 0; i < 4; i++)
+            ledger.remember(OWNER, { kind: 'preference', value: `${i} ${'long '.repeat(380)}` });
+        ledger.remember(OWNER, { kind: 'fact', value: 'Another short one' });
+        const { items } = ledger.projection({ principal: 'owner' });
+        expect(items.reduce((sum, { value }) => sum + value.length, 0)).toBeLessThanOrEqual(6_000);
+        const values = items.map(({ value }) => value);
+        expect(values).toEqual(expect.arrayContaining(['Short one', 'Another short one']));
+    });
+});
+
 describe('MemoryLedger.remember', () => {
     it('stores an owner memory with a receipt and is idempotent for the same value', () => {
         // ARRANGE

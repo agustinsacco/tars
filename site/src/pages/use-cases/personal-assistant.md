@@ -17,11 +17,10 @@ notice to **Inbox**; don't rely on a phone alarm or background push.
 
 ## Correct a preference
 
-“Remember that I prefer morning meetings.” Open **+ → Memory** to check the saved wording, history
-and source. Correct it there if the preference changes. In **Inbox**, inspect a proposed memory
+“I prefer morning meetings.” Tars shows **Saved** with **Undo** under the reply. Open **+ → Memory** to
+check the wording, history and source. Correct it there if the preference changes. In **Inbox**, inspect a proposed memory
 before approving or declining it. A memory approval is about that entry, not permission to send a
-message. TARS saves a fact at once only when you type a clear request such as “Remember that…”. Anything
-you say by voice or mention in passing waits in Inbox. A private conversation skips memory and reminders.
+message. Only what you type is saved at once. Anything you say by voice waits in Inbox. A private conversation skips memory and reminders.
 
 ## Ask about an account
 

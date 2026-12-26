@@ -9,13 +9,14 @@ import {
     type TurnLog,
     type TurnSnapshot
 } from '../../harness/turn-log.js';
+import type { SavedNote } from '../../memory/ledger.js';
 import { DLPService } from '../../utils/dlp-service.js';
 import { writePrivateFileAtomic } from '../../utils/private-file.js';
 
 export interface MirrorButton {
     readonly id: string;
     readonly label: string;
-    readonly style: 'approve' | 'decline';
+    readonly style: 'approve' | 'decline' | 'undo';
 }
 
 /** The owner's direct message. The mirror decides what to say; the channel knows how. */
@@ -46,6 +47,7 @@ interface Mirrored {
     replied: boolean;
     pages: { id: string; text: string }[];
     approvals: Map<string, { id: string; state: ApprovalView['state'] }>;
+    saved: Map<string, { id: string; state: SavedNote['state'] }>;
     editedAt: number;
     failures: number;
     retrying?: boolean;
@@ -57,6 +59,10 @@ const MAX_PAGES = 5;
 const APPROVAL_CHARS = 1_500;
 const TYPING_MS = 8_000;
 const MAX_FAILURES = 20;
+/** Finished turns that can still get a Saved note, or an Undo from the app. */
+const KEEP_SAVED = 40;
+/** The channel sends its own reply when the turn ends. A Saved note goes under it. */
+const REPLY_FIRST_MS = 1_500;
 const WITHHELD = '🔒 Open the app to see this reply.';
 const MIRRORED: ReadonlySet<Origin> = new Set(['app', 'voice']);
 const State = z.record(z.string(), z.array(z.string()));
@@ -142,6 +148,7 @@ export function activityPages(turn: TurnSnapshot, now: number): string[] {
  */
 export class DiscordTurnMirror {
     private readonly turns = new Map<string, Mirrored>();
+    private readonly settledTurns = new Map<string, Mirrored>();
     private queue: Promise<void> = Promise.resolve();
     private unsubscribe?: () => void;
     private typingTimer?: NodeJS.Timeout;
@@ -178,18 +185,22 @@ export class DiscordTurnMirror {
     }
 
     private receive(turn: TurnSnapshot): void {
-        const known = this.turns.get(turn.id);
+        const known = this.turns.get(turn.id) ?? this.settledTurns.get(turn.id);
+        // Every turn is seen when it opens. A finished one without a record was given up on.
+        if (!known && isFinished(turn.state)) return;
         const entry: Mirrored = known ?? {
             snapshot: turn,
             quoted: !MIRRORED.has(turn.origin),
             replied: !MIRRORED.has(turn.origin),
             pages: [],
             approvals: new Map(),
+            saved: new Map(),
             editedAt: 0,
             failures: 0
         };
         entry.snapshot = turn;
-        if (!known) this.turns.set(turn.id, entry);
+        this.turns.set(turn.id, entry);
+        this.settledTurns.delete(turn.id);
         this.updateTyping();
         if (entry.retrying) return; // The retry sends the latest state.
         // A finished turn, a new page or a confirmation goes out now. Other edits are combined.
@@ -200,7 +211,9 @@ export class DiscordTurnMirror {
             (turn.approvals ?? []).some(
                 ({ id, state }) => entry.approvals.get(id)?.state !== state
             );
-        if (urgent) this.schedule(entry, 0);
+        const underReply =
+            isFinished(turn.state) && turn.origin === 'discord' && turn.saved && !entry.saved.size;
+        if (urgent) this.schedule(entry, underReply ? REPLY_FIRST_MS : 0);
         else if (turn.steps.length) this.schedule(entry, this.editDelay(entry));
     }
 
@@ -246,10 +259,16 @@ export class DiscordTurnMirror {
                 await this.thread.post(this.replyText(turn));
                 entry.replied = true;
             }
+            // Under the reply, so it does not break up the answer.
+            if (isFinished(turn.state))
+                for (const note of turn.saved ?? []) await this.syncSaved(entry, note);
             entry.failures = 0;
             const waiting = (turn.approvals ?? []).some(({ state }) => state === 'pending');
             if (isFinished(turn.state) && !waiting && entry.snapshot === turn) {
                 this.turns.delete(turn.id);
+                this.settledTurns.set(turn.id, entry);
+                if (this.settledTurns.size > KEEP_SAVED)
+                    this.settledTurns.delete(this.settledTurns.keys().next().value!);
                 this.saveState();
             }
         } catch (error) {
@@ -329,6 +348,25 @@ export class DiscordTurnMirror {
         }[approval.state];
         if (sent) await this.thread.edit(sent.id, `${outcome}\n${detail}`, []);
         entry.approvals.set(approval.id, { id: sent?.id ?? '', state: approval.state });
+    }
+
+    private async syncSaved(entry: Mirrored, note: SavedNote): Promise<void> {
+        const key = `${note.id}:${note.revision}`;
+        const sent = entry.saved.get(key);
+        if (sent?.state === note.state) return;
+        if (!sent && note.state !== 'saved') return;
+        const text = {
+            saved: `💾 **Saved:** ${plain(note.text)}${note.was ? `\n-# Before: ${plain(note.was)}` : ''}`,
+            undone: '↩️ **Undone.** Not kept in memory.',
+            changed: `💾 **Saved, then edited:** ${plain(note.text)}`
+        }[note.state];
+        const buttons: MirrorButton[] =
+            note.state === 'saved'
+                ? [{ id: `undo:${key.replace(/^mem_/u, '')}`, label: 'Undo', style: 'undo' }]
+                : [];
+        if (sent) await this.thread.edit(sent.id, text, buttons);
+        const id = sent?.id ?? (await this.thread.post(text, buttons));
+        entry.saved.set(key, { id, state: note.state });
     }
 
     private updateTyping(): void {

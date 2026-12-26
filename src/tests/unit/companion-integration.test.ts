@@ -20,6 +20,8 @@ import { configure } from '../../companion/preferences.js';
 import type { TarsEvent } from '../../types/index.js';
 import { companionRoutes, companionTurn } from '../../companion/host.js';
 import { closeMemoryLedgers, openMemoryLedger } from '../../memory/ledger.js';
+import { saveReviewed, type ReviewedFact } from '../../harness/memory-review.js';
+import type { SavedMemory } from '../../harness/tools/ledger-memory-tools.js';
 import { smallModelOnly } from '../live-fixture.js';
 import { putAttentionItem } from '../../attention/attention-service.js';
 
@@ -47,12 +49,20 @@ async function paired() {
     });
     const exchanges: { user: string; assistant: string }[] = [];
     const executeApproved = vi.fn(async () => ({ text: 'Task created.', failed: false }));
+    const reviewMessage = vi.fn(
+        async (message: { id: string; text: string; at: Date }): Promise<SavedMemory[]> => {
+            const { ledger } = MemoryBridge.open(home);
+            return ledger ? saveReviewed(ledger, message, [], reviewed(message.text)) : [];
+        }
+    );
+    /** What the model would point at. The tests set it. */
+    const reviewed = vi.fn((_text: string): ReviewedFact[] => []);
     const engine = {
         run: model,
+        reviewMessage,
         turnContext: (prompt: string, { hints }: { hints: readonly string[] }) =>
             [MemoryBridge.open(home).recallBlock(prompt), ...hints].join('\n'),
         compressSession: async () => false,
-        refreshSystemInstruction: () => undefined,
         executeApproved,
         appendExchange: async (_id: string, exchange: { user: string; assistant: string }) =>
             void exchanges.push(exchange)
@@ -86,7 +96,6 @@ async function paired() {
             }
         ]
     };
-    const committed = vi.fn();
     const diagnostics = new Diagnostics(home);
     const realtime = new RealtimeSessions(
         home,
@@ -101,7 +110,7 @@ async function paired() {
         turnLog: harness.log,
         onApproval: (id, decision) => harness.decide(id, decision, 'app'),
         handle: companionRoutes(options, { diagnostics, realtime }),
-        onCommitted: committed
+        savedNote: (id, revision) => openMemoryLedger(home).savedNote(id, revision)
     });
     disposers.push(async () => {
         realtime.stop();
@@ -166,16 +175,16 @@ async function paired() {
         harness,
         exchanges,
         executeApproved,
+        reviewed,
         turn,
         say,
-        committed,
         deviceId: claim.deviceId
     };
 }
 
 describe('companion over a paired HTTP session', () => {
     it('round-trips versioned intelligence over a paired connection without submitting a turn', async () => {
-        const { api, committed, model } = await paired();
+        const { api, model } = await paired();
         const path = 'realtime/intelligence';
         const { settings, revision } = await api(path);
         expect(settings.preset).toBe('Balanced');
@@ -199,17 +208,15 @@ describe('companion over a paired HTTP session', () => {
         });
         expect(restored.settings).toEqual(settings);
         expect(JSON.stringify(await api('diagnostics'))).not.toContain('Synthetic style token.');
-        expect(committed).not.toHaveBeenCalled();
         expect(model).not.toHaveBeenCalled();
     });
-    it('shares automatic Live speech with every surface without attributing it to Dream', async () => {
-        const { home, api, committed, say, turn, model, exchanges } = await paired();
+    it('shares automatic Live speech with every surface', async () => {
+        const { home, api, say, turn, model, exchanges } = await paired();
         await smallModelOnly(home);
         await say('List workers');
         expect((await api('history')).messages.map((m: { text: string }) => m.text)).toContain(
             'List workers'
         );
-        expect(committed).not.toHaveBeenCalled();
         await turn('What about those?');
         // The fast answer reached the shared conversation before the next turn ran.
         expect(exchanges).toMatchObject([
@@ -509,7 +516,7 @@ describe('companion over a paired HTTP session', () => {
         );
     });
     it('keeps private requests out of history, memory, tools and the shared log', async () => {
-        const { api, home, turn, model, committed } = await paired();
+        const { api, home, turn, model } = await paired();
         await new WorkspaceStore(home).ensure();
         cutoverLegacyMemory(home, { dryRun: false });
         openMemoryLedger(home).remember(
@@ -528,10 +535,45 @@ describe('companion over a paired HTTP session', () => {
             allowedToolNames: []
         });
         expect(JSON.stringify(options)).not.toContain('jasper');
-        expect(committed).toHaveBeenCalledOnce();
         for (const seen of [await api('history'), await api('events', { after: 0 })])
             expect(JSON.stringify(seen)).not.toContain('jade');
         expect((await api('memory')).memories).toEqual(memories);
+    });
+    it('saves what the owner typed, shows it with the reply and undoes it from there', async () => {
+        const { api, home, turn, say, reviewed } = await paired();
+        await new WorkspaceStore(home).ensure();
+        cutoverLegacyMemory(home, { dryRun: false });
+        const fact = 'Dentist is Dr. Vega';
+        reviewed.mockReturnValue([
+            { text: fact, replaces: undefined },
+            { text: 'Owner has a cavity', replaces: undefined }
+        ]);
+        const last = async () => (await api('history')).messages.at(-1);
+        // The same words by voice can be misheard, and a private turn is never kept.
+        await say('my dentist is Dr. Vega');
+        await turn('my dentist is Dr. Vega', true);
+        await turn('What is a good name for a cat?');
+        expect(reviewed).not.toHaveBeenCalled();
+        await turn('my dentist is Dr. Vega');
+        await vi.waitFor(async () => expect((await last()).saved).toHaveLength(1));
+        const [note] = (await last()).saved;
+        expect(note).toMatchObject({ text: fact, state: 'saved' });
+        expect((await api('events', { after: 0 })).turns.at(-1).saved).toEqual([note]);
+        // What the model made up is neither saved nor suggested.
+        expect((await api('memory')).memories.map((m: { value: string }) => m.value)).toEqual([
+            fact
+        ]);
+        expect((await api('inbox')).items).toEqual([]);
+        await api(`memory/${note.id}/undo`, { revision: note.revision });
+        expect((await last()).saved).toEqual([{ ...note, text: '', state: 'undone' }]);
+        expect((await api('memory')).memories).toEqual([]);
+        await api(`memory/${note.id}/undo`, { revision: note.revision }, 'POST', 404);
+        // It stays out after Undo, until the owner asks to keep it.
+        await turn('my dentist is Dr. Vega');
+        await vi.waitFor(() => expect(reviewed).toHaveBeenCalledTimes(2));
+        expect((await api('memory')).memories).toEqual([]);
+        await turn('remember that my dentist is Dr. Vega');
+        await vi.waitFor(async () => expect((await api('memory')).memories).toHaveLength(1));
     });
     it('links preferences and approval state to the owner stores, and masks invalid input', async () => {
         const { api, home } = await paired();

@@ -55,8 +55,7 @@ describe('Supervisor scheduler', () => {
                 return `reply to ${prompt}`;
             }),
             turnContext: vi.fn().mockReturnValue('host facts'),
-            compressSession: vi.fn().mockResolvedValue(false),
-            refreshSystemInstruction: vi.fn()
+            compressSession: vi.fn().mockResolvedValue(false)
         };
         sessionManager = {
             load: vi.fn().mockResolvedValue('owner-session'),

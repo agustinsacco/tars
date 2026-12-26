@@ -26,10 +26,11 @@ let config: Pick<Config, 'homeDir' | 'taskFilePath' | 'primaryChannel' | 'channe
 const executeTask = vi.fn();
 const notifyTo = vi.fn();
 const hasChannel = vi.fn();
+const announce = vi.fn();
 let service: CronService;
 
 function newService(): CronService {
-    return new CronService({ executeTask }, config, { notifyTo, hasChannel });
+    return new CronService({ executeTask }, config, { notifyTo, hasChannel }, { announce });
 }
 
 function later(ms: number): Date {
@@ -68,6 +69,7 @@ beforeEach(async () => {
     executeTask.mockResolvedValue(ok);
     hasChannel.mockReturnValue(true);
     notifyTo.mockResolvedValue(undefined);
+    announce.mockImplementation((_alert, send) => send());
     service = newService();
 });
 
@@ -91,7 +93,10 @@ describe('CronService occurrences', () => {
         await tasks.addTask(task({ kind: 'reminder' }));
         await service.runOnce(later(100));
         await vi.waitFor(() =>
-            expect(notifyTo).toHaveBeenCalledWith('discord', 'Call the supplier.')
+            expect(notifyTo).toHaveBeenCalledWith(
+                'discord',
+                '**Reminder: Call**\n\n- Call the supplier.'
+            )
         );
         expect(withAttentionStore(home, (store) => store.listInbox(later(1000)))).toMatchObject([
             { reminder: true }
@@ -99,6 +104,45 @@ describe('CronService occurrences', () => {
         complete(ok);
         await vi.waitFor(async () =>
             expect((await tasks.loadTasks()).every((entry) => !entry.enabled)).toBe(true)
+        );
+    });
+
+    it('sends the shared layout through the conversation, with the report only in Inbox', async () => {
+        executeTask.mockResolvedValue(
+            JSON.stringify({
+                status: 'ok',
+                changed: true,
+                requiresAttention: false,
+                headline: 'Portfolio is up 2 percent',
+                points: ['Fund A gained the most.'],
+                details: '| Fund | Change |\n|---|---|\n| A | 4% |'
+            })
+        );
+        await tasks.addTask(task({ title: 'Weekly review' }));
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(announce).toHaveBeenCalledOnce());
+        const message =
+            '**Portfolio is up 2 percent**\n\n- Fund A gained the most.\n\n_Weekly review · Full report in Inbox_';
+        expect(announce.mock.calls[0][0]).toEqual({
+            id: expect.stringMatching(/^alert_/),
+            origin: 'schedule',
+            message,
+            record: expect.stringContaining('| A | 4% |')
+        });
+        expect(notifyTo).toHaveBeenCalledExactlyOnceWith('discord', message);
+        expect(executeTask.mock.calls[0][0]).toMatch(/usual tone, reply length and language/);
+    });
+
+    it('reaches the app when Discord is off', async () => {
+        config.primaryChannel = 'terminal' as never;
+        await tasks.addTask(task({ kind: 'reminder' }));
+        await service.runOnce(at);
+        await vi.waitFor(() => expect(announce).toHaveBeenCalledOnce());
+        expect(notifyTo).not.toHaveBeenCalled();
+        await vi.waitFor(() =>
+            expect(
+                withAttentionStore(home, (store) => store.listInbox(later(1_000)))
+            ).toMatchObject([{ state: 'delivered' }])
         );
     });
 
@@ -136,7 +180,9 @@ describe('CronService occurrences', () => {
         service = newService();
         hasChannel.mockReturnValue(true);
         await service.runOnce(later(120_000));
-        await vi.waitFor(() => expect(notifyTo).toHaveBeenCalledWith('discord', 'Finished.'));
+        await vi.waitFor(() =>
+            expect(notifyTo).toHaveBeenCalledWith('discord', '**Call**\n\n- Finished.')
+        );
         expect(executeTask).toHaveBeenCalledTimes(1);
     });
 
@@ -266,7 +312,8 @@ describe('CronService occurrences', () => {
         await vi.waitFor(() => expect(executeTask).toHaveBeenCalledOnce());
         expect(executeTask).toHaveBeenCalledWith(expect.stringContaining('Call the supplier.'), {
             origin: 'schedule',
-            preemptible: true
+            preemptible: true,
+            about: 'Call the supplier.'
         });
         expect((await tasks.loadTasks())[0].failedCount).toBe(0);
         await service.runOnce(later(120_000));

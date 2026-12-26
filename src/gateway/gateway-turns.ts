@@ -1,6 +1,12 @@
 import type { Diagnostics, CoreStage } from './diagnostics.js';
 import { isUtf8 } from 'node:buffer';
-import type { TurnHandle, TurnLog, TurnSnapshot } from '../harness/turn-log.js';
+import type { SavedNote } from '../memory/ledger.js';
+import {
+    isFinished,
+    type TurnHandle,
+    type TurnLog,
+    type TurnSnapshot
+} from '../harness/turn-log.js';
 import { asksForSilence } from '../utils/language.js';
 import { hmacHex, sha256Hex } from './gateway-secrets.js';
 import { SpeechTrack, type SpokenPart } from './speech.js';
@@ -9,7 +15,8 @@ import {
     type GatewayStore,
     type HistoryMessage,
     type StoredToolActivity,
-    type TurnState
+    type TurnState,
+    type SavedRef
 } from './gateway-store.js';
 import {
     GatewayError,
@@ -149,7 +156,8 @@ export interface GatewayTurnsOptions {
     deviceName?: (deviceId: string) => string | undefined;
     timeoutMs?: number;
     privateRetentionMs?: number;
-    onCommitted?: (id: string, text: string, reply: string) => void;
+    /** Reads what became of a memory that a turn saved. Without it, history shows no notes. */
+    savedNote?: (id: string, revision: number) => SavedNote;
     /** Receives run failures. For private turns, do not record anything derived from the text. */
     onError?: (turnId: string, error: unknown, isPrivate: boolean) => void;
 }
@@ -321,6 +329,9 @@ export class GatewayTurns {
         store.failInterruptedTurns(INTERRUPTED_NOTICE);
         this.unsubscribe = options.log?.subscribe((turn, change, stored) => {
             if (!stored) this.storeExternal(turn, change);
+            // Also for the gateway's own turns: facts are found after the reply.
+            if (turn.saved && isFinished(turn.state) && !this.stopped)
+                this.store.setSaved(turn.id, turn.saved);
         });
     }
 
@@ -469,12 +480,28 @@ export class GatewayTurns {
         deviceId: string,
         limit: number,
         filters?: { before?: string; query?: string }
-    ): Array<HistoryMessage & { provenance?: TurnProvenance }> {
-        return this.store.listHistory(limit, filters).map((message) => {
+    ): Array<Omit<HistoryMessage, 'saved'> & { provenance?: TurnProvenance; saved?: SavedNote[] }> {
+        return this.store.listHistory(limit, filters).map(({ saved, ...message }) => {
             const provenance =
                 message.role === 'assistant' && this.provenanceFor(deviceId, message.id);
-            return provenance ? { ...message, provenance } : message;
+            const notes = this.savedNotes(saved);
+            return {
+                ...message,
+                ...(provenance && { provenance }),
+                ...(notes.length && { saved: notes })
+            };
         });
+    }
+
+    private savedNotes(saved: readonly SavedRef[] = []): SavedNote[] {
+        const read = this.options.savedNote;
+        if (!read) return [];
+        try {
+            return saved.map(({ id, revision }) => read(id, revision));
+        } catch {
+            // Memory is unavailable. The conversation is still readable.
+            return [];
+        }
     }
 
     private speechFor(deviceId: string, id: string): { speech?: readonly SpokenPart[] } {
@@ -620,7 +647,9 @@ export class GatewayTurns {
             turnId: live.id,
             from: this.options.deviceName?.(live.deviceId),
             attachments: live.attachments,
-            ...(!live.isPrivate && { step: (step) => this.setStep(live, step) }),
+            ...(!live.isPrivate && {
+                step: (step) => this.setStep(live, step)
+            }),
             ...(live.speech && { say: (text: string) => live.speech?.say(text) }),
             ...(shared && {
                 tool: (name: string) => this.startTool(live, name),
@@ -804,9 +833,6 @@ export class GatewayTurns {
         try {
             const tools = live.isPrivate ? undefined : settledTools(live.tools, performance.now());
             this.store.updateTurn(live.id, state, text, tools);
-            // Automatic speech is timeline context, not confirmed owner evidence for Dream.
-            if (state === 'done' && !live.isPrivate && !live.voice?.live)
-                this.options.onCommitted?.(live.id, live.text, text);
         } catch (error) {
             // The store is closing; recovery on the next start marks the turn failed.
             this.reportError(live, error);

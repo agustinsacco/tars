@@ -24,6 +24,25 @@ describe('parseTaskOutcome', () => {
         });
     });
 
+    it('accepts the alert fields and fills in what a model left out', () => {
+        const response = JSON.stringify({
+            status: 'warning',
+            changed: true,
+            requiresAttention: true,
+            headline: 'Card expires soon',
+            points: 'It ends in March.',
+            action: null
+        });
+        expect(parseTaskOutcome(response)).toEqual({
+            status: 'warning',
+            changed: true,
+            requiresAttention: true,
+            headline: 'Card expires soon',
+            points: ['It ends in March.'],
+            action: null
+        });
+    });
+
     it.each([
         ['prose around the result', (json: string) => `All checked.\n\n${json}\nThat is all.`],
         ['a code fence', (json: string) => `\`\`\`json\n${json}\n\`\`\``],

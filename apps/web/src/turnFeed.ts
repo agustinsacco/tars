@@ -1,4 +1,4 @@
-import type { Message, ToolCard, Turn } from './api';
+import type { Message, SavedNote, ToolCard, Turn } from './api';
 
 /** An exact change that waits for the owner. The first answer from any surface wins. */
 export interface Approval {
@@ -24,6 +24,7 @@ export interface LiveTurn {
     partial?: string;
     steps: (ToolCard & { id: string })[];
     approvals?: Approval[];
+    saved?: SavedNote[];
     reply?: string;
     finishedAt?: string;
 }
@@ -76,9 +77,13 @@ const user = (turn: LiveTurn): Message => ({
     ...(turn.files?.length && { files: turn.files }),
     ...((turn.state === 'failed' || turn.state === 'cancelled') && {
         outcome: turn.state,
-        ...(turn.steps.length && { tools: turn.steps })
+        ...(turn.steps.length && { tools: turn.steps }),
+        ...(turn.saved && { saved: turn.saved })
     })
 });
+
+/** TARS spoke first: a Pulse check, a scheduled task or a worker. */
+const isAlert = ({ origin }: LiveTurn) => origin === 'pulse' || origin === 'schedule';
 
 /**
  * Saved history, plus what the live view knows and history doesn't yet: a message sent from another
@@ -89,16 +94,22 @@ export function withLiveTurns(saved: Message[], turns: LiveTurn[], recent: Messa
     for (const turn of turns) {
         const mine = user(turn);
         const known = rows.get(mine.id);
-        if (!known) rows.set(mine.id, mine);
-        else if (mine.outcome && !known.outcome) rows.set(mine.id, { ...mine, ...known });
+        if (!known) {
+            if (!isAlert(turn)) rows.set(mine.id, mine);
+        } else if (mine.outcome && !known.outcome) rows.set(mine.id, { ...mine, ...known });
         const id = `${turn.id}.assistant`;
-        if (turn.state === 'done' && !rows.has(id))
+        const answer = rows.get(id);
+        // Facts are found after the reply, so a saved message can be older than its notes.
+        if (answer && turn.saved) rows.set(id, { ...answer, saved: turn.saved });
+        if (turn.state === 'done' && !answer)
             rows.set(id, {
                 id,
                 role: 'assistant',
                 text: turn.reply ?? '',
                 at: turn.finishedAt ?? turn.at,
-                ...(turn.steps.length && { tools: turn.steps })
+                ...(isAlert(turn) && { origin: turn.origin }),
+                ...(turn.steps.length && { tools: turn.steps }),
+                ...(turn.saved && { saved: turn.saved })
             });
     }
     for (const message of recent) if (!rows.has(message.id)) rows.set(message.id, message);

@@ -24,9 +24,9 @@ Autonomous **agent wakes** are separate: the Pulse Service reads
 \`~/.tars/workspace/HEARTBEAT.md\` and runs your checklist as an agent turn. An
 empty checklist (only \`#\` comment lines) costs zero API calls. Wakes pace
 themselves: while the result is unchanged the delay doubles up to \`ceilingSec\`;
-any change snaps back to \`floorSec\`. Quiet wakes reply \`[SILENT]\` and never
-message you; the agent uses \`send_notification\` only for genuinely important
-findings.
+any change snaps back to \`floorSec\`. A wake never messages you itself. It returns
+a decision, and the host sends anything new as one short alert, in Discord, in the
+app and in the conversation, so you can answer it.
 
 ## Configuration
 
@@ -40,13 +40,13 @@ findings.
 | \`SYNC_INTERVAL_MS\` | 1 hour | Minimum time between memory syncs |
 
 **Edit:** \`~/.tars/config.json\` → \`heartbeatIntervalSec\`, \`pulse.*\`
-(Env overrides: \`HEARTBEAT_INTERVAL_SEC\`, \`TARS_PULSE_ENABLED\`, \`TARS_PULSE_FLOOR_SEC\`, \`TARS_PULSE_CEILING_SEC\`, \`TARS_PULSE_ACTIVE_START\`, \`TARS_PULSE_ACTIVE_END\`, \`TARS_PULSE_MAX_WAKES\`, \`TARS_PULSE_DREAM_ENABLED\`, \`TARS_PULSE_DREAM_HOUR\`)
+(Env overrides: \`HEARTBEAT_INTERVAL_SEC\`, \`TARS_PULSE_ENABLED\`, \`TARS_PULSE_FLOOR_SEC\`, \`TARS_PULSE_CEILING_SEC\`, \`TARS_PULSE_ACTIVE_START\`, \`TARS_PULSE_ACTIVE_END\`, \`TARS_PULSE_MAX_WAKES\`)
 The legacy \`heartbeatRunAgent: false\` setting is honored as \`pulse.enabled: false\`.
 
 **Guardrails:** wakes stop after \`pulse.maxWakesPerDay\` (default 60) agent turns per day, and
 5 consecutive wake errors park the loop until the next day (the owner is notified once).
-**Dream:** once per day at/after \`pulse.dreamHour\` (default 3), a silent background turn
-consolidates MEMORY/USER entries and flushes durable facts from the last 24h of chats.
+**Memory:** there is no nightly dreaming. What you type is remembered as you say it, with an
+Undo under the reply.
 
 ## Tick Execution Flow
 
@@ -55,7 +55,7 @@ heartbeat.tick()                       pulse wake (self-paced)
   ├── Already executing? → Skip         ├── HEARTBEAT.md empty? → Skip (no API call)
   ├── Busy >10min? → Log advisory       ├── Outside active hours? → Skip
   ├── Cleanup temp files                ├── Supervisor busy? → Skip (owner wins)
-  ├── Memory re-index + session GC      ├── Run checklist + previous-wake marker
+  ├── Memory re-index + session GC      ├── Run checklist + notes, alerts, recent chat
   └── Initiative doctor pass            └── [SILENT]/unchanged → back off; changed → floor
 \`\`\`
 

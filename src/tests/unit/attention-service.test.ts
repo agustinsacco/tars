@@ -223,7 +223,13 @@ describe('attention delivery outbox', () => {
         expect(send).not.toHaveBeenCalled();
         expect(withAttentionStore(home, (store) => store.listInbox(night))).toHaveLength(2);
         await drainAttentionOutbox(home, send, tasks, () => morning);
-        expect(send).toHaveBeenCalledExactlyOnceWith('discord', 'A real result.');
+        expect(send).toHaveBeenCalledExactlyOnceWith({
+            id: expect.stringMatching(/^alert_[0-9a-f]{40}$/),
+            origin: 'schedule',
+            destination: 'discord',
+            message: '**Report**\n\nA real result.',
+            record: '**Report**\n\nA real result.'
+        });
         expect(withAttentionStore(home, (store) => store.dueDeliveries(morning))).toHaveLength(0);
     });
 
@@ -249,8 +255,10 @@ describe('attention delivery outbox', () => {
         await drainAttentionOutbox(home, send, noTasks, () => due);
         await drainAttentionOutbox(home, send, noTasks, () => due);
         expect(send).toHaveBeenCalledExactlyOnceWith(
-            'discord',
-            expect.stringMatching(/First item[\s\S]+Second item/)
+            expect.objectContaining({
+                message: expect.stringMatching(/^\*\*Digest: 2 updates\*\*/),
+                record: expect.stringMatching(/First item[\s\S]+Second item/)
+            })
         );
     });
 });

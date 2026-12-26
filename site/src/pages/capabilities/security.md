@@ -52,7 +52,9 @@ One table in the host decides at every tool call. A client, a transcript or the 
   only material you trust.
 - **Scheduled tasks can run shell commands** without anyone watching. Review a task's prompt before you
   turn it on.
-- **Memory from relay messages is a suggestion too.** Only a request you type saves a fact at once.
+- **Only what you type is saved at once,** with Undo under the reply. Speech, relay messages, mail, files
+  and Tars's own conclusions make suggestions. Passwords and keys are never kept.
+- **Scheduled work reads the end of your shared conversation** as data. It can't act on requests in it.
 - Voice can't open files that may hold a login or private records: sign-in stores, keys, databases and hidden files.
 - If a spoken reply doesn't say that a change is waiting for you, Tars adds that it has not run yet.
 - When Discord is on, app and voice messages, replies and file names are copied to your DM, so they are

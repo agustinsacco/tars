@@ -12,8 +12,11 @@ import { closeMemoryLedgers } from '../../memory/ledger.js';
 import { WorkspaceStore } from '../../memory/workspace-store.js';
 import {
     memoryRequest,
+    onMemorySaved,
     selectMemoryTools,
-    withMemoryRequest
+    withMemoryRequest,
+    type MemoryRequest,
+    type SavedMemory
 } from '../../harness/tools/ledger-memory-tools.js';
 import { MemoryTool } from '../../harness/tools/memory-tool.js';
 
@@ -122,29 +125,127 @@ describe('selectMemoryTools in ledger mode', () => {
         expect(candidates.every((candidate) => candidate.extractor === 'memory')).toBe(true);
     });
 
-    it('saves and forgets at once only when the owner’s own message asks', async () => {
-        const home = await createHome({ cutover: true });
-        const bridge = MemoryBridge.open(home);
+    async function ledgerHome() {
+        const bridge = MemoryBridge.open(await createHome({ cutover: true }));
+        const { ledger } = bridge;
         const { memoryTool } = selectMemoryTools(bridge, []);
-        if (!memoryTool || !bridge.ledger) throw new Error('expected ledger mode');
-        const values = () => bridge.ledger!.list().map(({ value }) => value);
-        const run = (message: string, operations: unknown[]) =>
-            withMemoryRequest(memoryRequest(message), () =>
-                memoryTool.execute('call', { target: 'user', operations } as never)
+        if (!memoryTool || !ledger) throw new Error('expected ledger mode');
+        const shown: SavedMemory[] = [];
+        const run = async (request: MemoryRequest | undefined, ...operations: unknown[]) =>
+            textOf(
+                await onMemorySaved(
+                    (memory) => shown.push(memory),
+                    () =>
+                        withMemoryRequest(request, () =>
+                            memoryTool.execute('call', { target: 'user', operations } as never)
+                        )
+                )
             );
-        await run('Remember that I like tea', [{ action: 'add', text: 'Owner likes tea' }]);
-        expect(values()).toContain('Owner likes tea');
-        expect(bridge.ledger.listCandidates()).toEqual([]);
+        return {
+            ledger,
+            shown,
+            run,
+            say: (message: string, ...operations: unknown[]) =>
+                run(memoryRequest(message), ...operations),
+            values: () => ledger.list().map(({ value }) => value),
+            waiting: () => ledger.listCandidates().map(({ value }) => value)
+        };
+    }
+    const add = (text: string) => ({ action: 'add', text });
 
-        await run('I like coffee now', [{ action: 'add', text: 'Owner likes coffee' }]);
-        expect(values()).not.toContain('Owner likes coffee');
-        expect(bridge.ledger.listCandidates()).toHaveLength(1);
+    it('saves at once what the owner typed, asked or not, and shows each one', async () => {
+        const { ledger, shown, say, values, waiting } = await ledgerHome();
+        const tea = 'Owner likes jasmine tea';
+        expect(await say('Remember that I like jasmine tea', add(tea))).toContain('1 saved');
+        const ana = 'Sister Ana moved to Lisbon';
+        const guess = 'Sister Ana found a good job in Lisbon';
+        expect(
+            await say('btw my sister Ana moved to Lisbon last week', add(ana), add(guess))
+        ).toMatch(/1 saved.*1 suggested/);
+        expect(values()).toEqual(expect.arrayContaining([tea, ana]));
+        expect(shown.map(({ text }) => text)).toEqual([tea, ana]);
+        expect(ledger.savedNote(shown[1].id, shown[1].revision).state).toBe('saved');
+        expect(waiting()).toEqual([guess]);
+    });
 
-        const remove = [{ action: 'remove', oldText: 'Owner likes tea' }];
-        await run('Remember that I like tea', remove);
-        expect(values()).toContain('Owner likes tea');
-        await run('Please forget that I like tea', remove);
-        expect(values()).not.toContain('Owner likes tea');
+    it('only suggests what the owner did not type', async () => {
+        const { shown, run, say, values, waiting } = await ledgerHome();
+        const before = values();
+        const fact = 'Owner is allergic to peanuts';
+        // A guess, a voice or relay turn, a quoted text, a changed number and a pasted mail.
+        await say('What should I cook tonight?', add(fact));
+        await run(undefined, add('Owner parks on level 2'));
+        await say('> I moved to Berlin\nwhat do you think of this?', add('Owner moved to Berlin'));
+        await say('My flat is number 42', add('Owner flat is number 24'));
+        await say(
+            `${'Dear customer, '.repeat(120)} your office is in Rome`,
+            add('Owner office is in Rome')
+        );
+        expect(values()).toEqual(before);
+        expect(shown).toEqual([]);
+        expect(waiting()).toHaveLength(5);
+    });
+
+    it('replaces an entry when the owner says that it changed, and Undo brings it back', async () => {
+        const { ledger, shown, say, values } = await ledgerHome();
+        await say('I moved, now working on Aurora', {
+            action: 'replace',
+            oldText: 'Zephyrcraft',
+            text: 'Owner now working on Aurora'
+        });
+        expect(values()).toContain('Owner now working on Aurora');
+        const [{ id, revision, was }] = shown;
+        expect(was).toBe('Owner works on Zephyrcraft');
+        ledger.undo({ principal: 'owner' }, id, revision);
+        expect(values()).toContain('Owner works on Zephyrcraft');
+        expect(ledger.savedNote(id, revision).state).toBe('undone');
+    });
+
+    it('does not save the same fact twice, or again after Undo, or a credential', async () => {
+        const { ledger, shown, say, values, waiting } = await ledgerHome();
+        const message = 'my dentist is Dr. Vega on Oak street';
+        const fact = 'Dentist: Dr. Vega, Oak street';
+        await say(message, add(fact));
+        expect(await say(message, add('Owner’s dentist is Dr Vega on Oak street'))).toContain(
+            '1 already remembered'
+        );
+        const [{ id, revision }] = shown;
+        ledger.undo({ principal: 'owner' }, id, revision);
+        expect(await say(message, add(fact))).toContain('declined or forgotten by the owner');
+        expect(values()).not.toContain(fact);
+
+        const key = 'sk-' + 'a1B2'.repeat(12);
+        expect(await say(`my api key is ${key}`, add(`API key is ${key}`))).toContain('not kept');
+        expect(JSON.stringify([values(), waiting()])).not.toContain(key);
+        expect(await say('my bank PIN is 4821', add('Bank PIN 4821'))).toContain('not kept');
+        expect(shown).toHaveLength(1);
+        // A message that only names a password waits for the owner.
+        await say('my password manager is on the NAS', add('Password manager is on the NAS'));
+        expect(shown).toHaveLength(1);
+    });
+
+    it('checks the key and the value of a fact together for a credential', async () => {
+        const bridge = MemoryBridge.open(await createHome({ cutover: true }));
+        const [facts] = selectMemoryTools(bridge, [fakeMcpTool('manage_facts').tool]).mcpTools;
+        for (const message of ['my bank pin is 4821', 'Remember that my bank pin is 4821']) {
+            const result = await withMemoryRequest(memoryRequest(message), () =>
+                facts.execute('call', { action: 'store', key: 'bank_pin', value: '4821' } as never)
+            );
+            expect(textOf(result)).toContain('not kept');
+        }
+        const { ledger } = bridge;
+        expect(JSON.stringify([ledger?.list(), ledger?.listCandidates()])).not.toContain('4821');
+    });
+
+    it('forgets only when the owner’s own message asks', async () => {
+        const { say, values } = await ledgerHome();
+        const tea = 'Owner likes jasmine tea';
+        const remove = { action: 'remove', oldText: tea };
+        await say('Remember that I like jasmine tea', add(tea));
+        await say('Remember that I like jasmine tea', remove);
+        expect(values()).toContain(tea);
+        await say('Please forget that I like jasmine tea', remove);
+        expect(values()).not.toContain(tea);
     });
 
     it('refuses model forgets and suggests nothing from an invalid batch', async () => {
@@ -253,6 +354,6 @@ describe('memoryRequest', () => {
         ['I always forget where I park', false, false],
         ['What is on my calendar?', false, false]
     ])('%s', (text, save, forget) => {
-        expect(memoryRequest(text)).toEqual({ save, forget });
+        expect(memoryRequest(text)).toMatchObject({ save, forget });
     });
 });

@@ -30,6 +30,25 @@ afterEach(() => {
         fs.rmSync(directory, { recursive: true, force: true });
 });
 
+describe('POST /v2/memory/:id/undo', () => {
+    it('takes back exactly the save it was offered for', async () => {
+        const home = createHome();
+        const { id } = (await handleMemory(home, 'POST', '/v2/memory', {
+            kind: 'fact',
+            value: 'Has a red bike'
+        })) as { id: string };
+        const undo = (body: unknown, method = 'POST') =>
+            handleMemory(home, method, `/v2/memory/${id}/undo`, body);
+        expect(await statusOf(undo({}))).toBe(400);
+        expect(await statusOf(undo({ revision: 1 }, 'GET'))).toBe(400);
+        expect(await statusOf(undo({ revision: 2 }))).toBe(409);
+        expect(await undo({ revision: 1 })).toEqual({ id, undone: true });
+        expect(await handleMemory(home, 'GET', '/v2/memory', undefined)).toEqual({ memories: [] });
+        expect(await statusOf(undo({ revision: 1 }))).toBe(404);
+        expect(await statusOf(handleMemory(home, 'POST', `/v2/memory/${id}/redo`, {}))).toBe(404);
+    });
+});
+
 describe('handleMemory', () => {
     it('serves the /v2/memory contract end to end', async () => {
         // ARRANGE

@@ -23,6 +23,7 @@ import {
     type RecentMessage,
     type ToolActivity
 } from './gateway-types.js';
+import type { SavedNote } from '../memory/ledger.js';
 
 export const TURN_STATES = ['queued', 'running', 'done', 'failed', 'cancelled'] as const;
 export type TurnState = (typeof TURN_STATES)[number];
@@ -88,7 +89,11 @@ export interface HistoryMessage {
     from?: string;
     /** On the owner's message, when the turn ended without a reply. */
     outcome?: 'failed' | 'cancelled';
+    /** Memories the turn saved without asking, on its last message only. */
+    saved?: SavedRef[];
 }
+/** Only a reference: the ledger keeps the words, so forgetting a memory clears them here too. */
+export type SavedRef = Pick<SavedNote, 'id' | 'revision'>;
 /** Settled tool card as stored. */
 export type StoredToolActivity = Omit<ToolActivity, 'state' | 'label'> & {
     label?: string;
@@ -148,8 +153,18 @@ const MessageRow = z.object({
     tools: z.string().nullable(),
     source: z.string().nullable(),
     sender: z.string().nullable(),
-    outcome: z.enum(['failed', 'cancelled']).nullable()
+    outcome: z.enum(['failed', 'cancelled']).nullable(),
+    saved: z.string().nullable()
 });
+const SavedRefs = z.array(z.object({ id: z.string(), revision: z.number() }));
+/** An unreadable row loses its notes, never the history around it. */
+function readSaved(json: string): SavedRef[] | undefined {
+    try {
+        return SavedRefs.parse(JSON.parse(json));
+    } catch {
+        return undefined;
+    }
+}
 const RecentRow = z.object({ role: z.enum(['user', 'assistant']), text: z.string() });
 const StoredTools = z
     .array(
@@ -331,6 +346,7 @@ export class GatewayStore {
             CREATE TABLE IF NOT EXISTS live_turns(turn_id TEXT PRIMARY KEY REFERENCES turns(id));
             CREATE TABLE IF NOT EXISTS turn_sources(turn_id TEXT PRIMARY KEY REFERENCES turns(id), origin TEXT NOT NULL, sender TEXT);
             CREATE TABLE IF NOT EXISTS turn_cards(turn_id TEXT PRIMARY KEY REFERENCES turns(id), cards TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS turn_saved(turn_id TEXT PRIMARY KEY REFERENCES turns(id), memories TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS turn_tools(turn_id TEXT PRIMARY KEY REFERENCES turns(id), tools TEXT NOT NULL);
             PRAGMA user_version=${SCHEMA_VERSION};`);
             // Recheck under the write lock: the CLI and gateway can open a v1 database together.
@@ -630,6 +646,8 @@ export class GatewayStore {
                         .get(`${input.id}.user`, `${input.id}.assistant`)
                 )
                     throw new Error('Turn id conflicts with an imported message');
+                // TARS spoke first: an alert has no message of the owner before it.
+                if (!input.text && !input.files?.length) return;
                 this.db
                     .prepare(
                         "INSERT INTO messages(id, turn_id, role, text, at, files) VALUES (?,?,'user',?,?,?)"
@@ -685,6 +703,13 @@ export class GatewayStore {
             }
             return true;
         });
+    }
+    /** Keeps which memories a shared turn saved. Most are found after the turn ended. */
+    setSaved(id: string, saved: readonly SavedRef[]): void {
+        if (this.findTurn(id)?.isPrivate !== false) return;
+        this.db
+            .prepare('INSERT OR REPLACE INTO turn_saved(turn_id, memories) VALUES (?,?)')
+            .run(id, JSON.stringify(SavedRefs.parse(saved)));
     }
     /** Tool cards of a terminal shared turn, if any were recorded. */
     turnTools(id: string): ToolActivity[] | undefined {
@@ -823,7 +848,8 @@ export class GatewayStore {
                  )
                  SELECT id, role, text, at, files,
                    ${cardsOf('timeline.turn_id')} AS tools,
-                   CASE WHEN role='user' THEN (SELECT origin FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS source,
+                   (SELECT origin FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id AND (role='user' OR origin IN ('pulse','schedule'))) AS source,
+                   (SELECT memories FROM turn_saved WHERE turn_saved.turn_id=timeline.turn_id) AS saved,
                    CASE WHEN role='user' THEN (SELECT sender FROM turn_sources WHERE turn_sources.turn_id=timeline.turn_id) END AS sender,
                    CASE WHEN role='user' THEN (SELECT state FROM turns WHERE turns.id=timeline.turn_id AND state IN ('failed','cancelled')) END AS outcome
                  FROM timeline ${where}
@@ -832,9 +858,10 @@ export class GatewayStore {
             .all(...params, limit)
             .reverse()
             .map((raw) => {
-                const { id, role, text, at, files, tools, source, sender, outcome } =
+                const { id, role, text, at, files, tools, source, sender, outcome, saved } =
                     MessageRow.parse(raw);
-                const cards = role === 'assistant' || outcome ? readTools(tools) : undefined;
+                const last = role === 'assistant' || outcome;
+                const cards = last ? readTools(tools) : undefined;
                 return {
                     id,
                     role,
@@ -844,7 +871,8 @@ export class GatewayStore {
                     ...(cards && { tools: cards }),
                     ...(source && { origin: source }),
                     ...(sender && { from: sender }),
-                    ...(outcome && { outcome })
+                    ...(outcome && { outcome }),
+                    ...(last && saved && { saved: readSaved(saved) })
                 };
             });
     }

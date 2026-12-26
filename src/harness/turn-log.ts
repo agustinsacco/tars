@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SavedNote } from '../memory/ledger.js';
 import type { Origin } from './policy.js';
 
 export type TurnState = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -43,6 +44,8 @@ export interface TurnSnapshot {
     readonly partial?: string;
     readonly steps: readonly ToolStep[];
     readonly approvals?: readonly ApprovalView[];
+    /** Memories this turn saved without asking, so the owner can undo them. */
+    readonly saved?: readonly SavedNote[];
     readonly reply?: string;
     readonly finishedAt?: string;
 }
@@ -73,6 +76,7 @@ export interface TurnHandle {
     update(event: TurnUpdate): void;
     step(step: Omit<ToolStep, 'elapsedMs'> & { elapsedMs?: number }): void;
     approval(view: ApprovalView): void;
+    saved(note: SavedNote): void;
     finish(state: Exclude<TurnState, 'queued' | 'running'>, reply: string): void;
 }
 
@@ -89,6 +93,7 @@ interface Entry {
     partial: string;
     readonly steps: (ToolStep & { startedAt: number })[];
     readonly approvals: ApprovalView[];
+    readonly saved: SavedNote[];
     reply?: string;
     finishedAt?: number;
 }
@@ -171,7 +176,8 @@ export class TurnLog {
             thinking: false,
             partial: '',
             steps: [],
-            approvals: []
+            approvals: [],
+            saved: []
         };
         this.entries.set(input.id, entry);
         this.changed(entry, 'opened');
@@ -209,6 +215,7 @@ export class TurnLog {
                     }
                 }),
             approval: (view) => this.setApproval(input.id, view),
+            saved: (note) => this.addSaved(input.id, note),
             finish: (state, reply) =>
                 whileOpen(() => {
                     for (const step of entry.steps) {
@@ -234,6 +241,29 @@ export class TurnLog {
         if (index < 0) entry.approvals.push({ ...view });
         else entry.approvals[index] = { ...view };
         this.changed(entry, 'updated');
+    }
+
+    /** Most facts are found in a message after its reply went out. */
+    public addSaved(turnId: string, note: SavedNote): void {
+        const entry = this.entries.get(turnId);
+        if (!entry) return;
+        entry.saved.push(note);
+        this.changed(entry, 'updated');
+    }
+
+    /** A saved memory can be undone or edited anywhere, long after its turn finished. */
+    public updateSaved(id: string, read: (revision: number) => SavedNote): void {
+        for (const entry of this.entries.values()) {
+            let changed = false;
+            for (const [index, note] of entry.saved.entries()) {
+                if (note.id !== id) continue;
+                const next = read(note.revision);
+                if (next.state === note.state) continue;
+                entry.saved[index] = next;
+                changed = true;
+            }
+            if (changed) this.changed(entry, 'updated');
+        }
     }
 
     public changes(after: number, epoch?: string): TurnChanges {
@@ -289,6 +319,7 @@ export class TurnLog {
                 elapsedMs: step.state === 'running' ? this.now() - startedAt : step.elapsedMs
             })),
             ...(entry.approvals.length && { approvals: entry.approvals.map((a) => ({ ...a })) }),
+            ...(entry.saved.length && { saved: entry.saved.map((note) => ({ ...note })) }),
             ...(entry.reply !== undefined && { reply: entry.reply }),
             ...(entry.finishedAt && { finishedAt: new Date(entry.finishedAt).toISOString() })
         };

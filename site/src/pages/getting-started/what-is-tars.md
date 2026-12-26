@@ -14,7 +14,7 @@ bot, public gateway or separate dashboard to use the companion.
 Try **“Remind me in ten minutes to pick up the prints.”** Check the time in **Calendar**, then look
 in **Inbox** when it's due. This is a host reminder, not a phone alarm. Leave the host running.
 
-Try **“Remember that I prefer morning meetings.”** Open **+ → Memory** to check the wording.
+Try **“I prefer morning meetings.”** Tars saves it with an **Undo**. Open **+ → Memory** to check the wording.
 A later model answer can use relevant memories. Use **Private conversation** for a fresh turn
 without recall, tools, or a shared transcript. The model provider's own retention still applies.
 
