@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.69.0](https://github.com/agustinsacco/tars/compare/v1.68.0...v1.69.0) (2026-12-26)
+
+
+### Features
+
+* keep alerts and typed facts in the shared conversation ([#244](https://github.com/agustinsacco/tars/issues/244)) ([6adc241](https://github.com/agustinsacco/tars/commit/6adc2419f6d366730c72270e31b13e1ed1e89069))
+
 ## [1.68.0](https://github.com/agustinsacco/tars/compare/v1.67.3...v1.68.0) (2026-12-24)
 
 
