@@ -38,9 +38,7 @@ Ask the operator to run secret entry in their own interactive shell. Do not requ
 chat or execute secret entry through a model-visible tool call.
 
 ```bash
-read -rs TARS_SECRET_VALUE
-printf '%s' "$TARS_SECRET_VALUE" | tars secret set KEY
-unset TARS_SECRET_VALUE
+tars secret set KEY # asks for the value and hides it
 tars secret list
 tars secret remove KEY
 ```

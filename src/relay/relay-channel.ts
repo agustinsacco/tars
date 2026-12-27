@@ -127,7 +127,7 @@ export function createLaneRelayChannel(deps: LaneRelayDependencies): RelayChanne
     // Discord mirroring is what lets the owner see relay turns. Without it, the default-on relay
     // stays off; an owner who sets `enabled: true` explicitly accepts running without mirrors.
     if (!settings.explicit && !deps.channelManager.hasChannel('discord')) {
-        deps.warn?.(
+        deps.info?.(
             'Lane relay not started: no Discord channel to mirror relay turns. Set channels.laneRelay.enabled to true to run it anyway.'
         );
         return undefined;

@@ -53,9 +53,7 @@ Use `process.env.EXAMPLE_API_KEY` in code. Ask the operator to store the value f
 interactive shell; do not request it in chat or pass it through a model-visible tool call:
 
 ```bash
-read -rs TARS_SECRET_VALUE
-printf '%s' "$TARS_SECRET_VALUE" | tars secret set EXAMPLE_API_KEY
-unset TARS_SECRET_VALUE
+tars secret set EXAMPLE_API_KEY
 ```
 
 Never hardcode, log, or pass a credential as a command argument. Only variables named in

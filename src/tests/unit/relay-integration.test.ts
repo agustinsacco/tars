@@ -334,7 +334,7 @@ describe('RelayChannel as a channel', () => {
 });
 
 describe('createLaneRelayChannel without Discord', () => {
-    function deps(configFilePath: string, home: string, warn = vi.fn()) {
+    function deps(configFilePath: string, home: string) {
         return {
             home,
             configFilePath,
@@ -342,22 +342,21 @@ describe('createLaneRelayChannel without Discord', () => {
             sessionManager: { getStats: () => null },
             supervisor: new ScriptedHarness(),
             channelManager: new ChannelManager({ skipDiscord: true }),
-            tarsVersion: '9.9.9',
-            warn
+            tarsVersion: '9.9.9'
         };
     }
 
     it('keeps the default-on relay off when no Discord channel can mirror it', () => {
         // ARRANGE
         const { home, configFilePath } = tempHome();
-        const warn = vi.fn();
+        const info = vi.fn();
 
         // ACT
-        const relay = createLaneRelayChannel(deps(configFilePath, home, warn));
+        const relay = createLaneRelayChannel({ ...deps(configFilePath, home), info });
 
         // ASSERT
         expect(relay).toBeUndefined();
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('no Discord channel'));
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('no Discord channel'));
     });
 
     it('runs without Discord when the owner enables it explicitly', () => {

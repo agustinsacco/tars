@@ -246,7 +246,10 @@ test('default conversation starts only on a mic tap and returns to the same chat
     await expect.poll(() => host.stops.length).toBe(1);
     await button(page, 'Settings').click();
     await page.getByText('Updates', { exact: true }).click();
-    await expect(page.getByRole('link', { name: /Android downloads/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /tars\.apk/ })).toHaveAttribute(
+        'href',
+        'https://tars.saccolabs.com/tars.apk'
+    );
     await expect(page.getByRole('link', { name: /Latest release/ })).toBeVisible();
     expect(host.starts).toHaveLength(1);
 });
