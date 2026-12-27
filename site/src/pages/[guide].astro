@@ -1,0 +1,84 @@
+---
+import { getCollection, render, type CollectionEntry } from 'astro:content';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Footer from '../components/Footer.astro';
+import AndroidBuild from '../components/AndroidBuild.astro';
+
+export async function getStaticPaths() {
+    const pages = (await getCollection('guide')).sort((a, b) => a.data.order - b.data.order);
+    return pages.map((page) => ({ params: { guide: page.id }, props: { pages, page } }));
+}
+
+interface Props {
+    page: CollectionEntry<'guide'>;
+    pages: CollectionEntry<'guide'>[];
+}
+
+const { pages, page } = Astro.props;
+const { heading, description, steps } = page.data;
+const next = pages.find((entry) => entry.data.order > page.data.order);
+const { Content, headings } = await render(page);
+const sections = headings.filter(({ depth }) => depth === 2);
+---
+
+<BaseLayout title={`${heading} | TARS`} description={description}>
+    <div class="docs">
+        <header>
+            <a href="/" aria-label="TARS home">
+                <img src="/machine.webp" width="36" height="36" alt="" /> TARS
+            </a>
+            <button id="menu" aria-haspopup="dialog" hidden>
+                Guide <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </button>
+            <noscript><a class="menu" href="#guides">Guide</a></noscript>
+        </header>
+        <div class="layout">
+            <div class="rail">
+                <nav id="guides" aria-label="Guide pages">
+                    {['Set up', 'Use', 'Know'].map((group) => (
+                        <section aria-label={group}>
+                            <p>{group}</p>
+                            {pages.filter(({ data }) => data.group === group).map(({ data, id }) => (
+                                <a href={`/${id}/`} aria-current={page.id === id ? 'page' : undefined}>
+                                    {data.title}
+                                </a>
+                            ))}
+                        </section>
+                    ))}
+                </nav>
+            </div>
+            <div class="reading">
+                <main id="main" tabindex="-1">
+                    <article class:list={{ steps }}>
+                        <h1>{heading}</h1>
+                        {!steps && sections.length >= 5 && (
+                            <nav class="contents" aria-label="On this page">
+                                <strong>On this page</strong>
+                                <div>
+                                    {sections.map(({ slug, text }) => <a href={`#${slug}`}>{text}</a>)}
+                                </div>
+                            </nav>
+                        )}
+                        <Content />
+                        {page.id === 'phone' && <AndroidBuild />}
+                    </article>
+                    {next && (
+                        <a class="next" href={`/${next.id}/`} rel="next">
+                            <strong>Next:</strong> {next.data.title}
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7" /></svg>
+                        </a>
+                    )}
+                </main>
+                <Footer />
+            </div>
+        </div>
+    </div>
+    <dialog aria-label="Guide pages">
+        <form method="dialog">
+            <strong>Guide</strong>
+            <button aria-label="Close guide">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M5 19 19 5" /></svg>
+            </button>
+        </form>
+    </dialog>
+</BaseLayout>

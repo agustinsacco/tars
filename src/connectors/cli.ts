@@ -5,7 +5,7 @@ import { gwsConfigDir } from './transport.js';
 import { address, ConnectorError, connectorProvider } from './types.js';
 import { ConnectionStore, microsoftClientId } from './store.js';
 
-const usage = `tars connect status
+export const usage = `tars connect status
   tars connect setup <google|microsoft>
   tars connect register <google|microsoft>
   tars connect oauth <google|microsoft> <calendar|mail|both> <primary-email>

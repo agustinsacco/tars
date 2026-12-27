@@ -59,19 +59,29 @@ export const ThinkingLevelSchema = z.preprocess(
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export const RuntimeConfigSchema = z.object({
-    assistantName: z.string().trim().min(1).max(100).default('Tars'),
+    assistantName: z
+        .string()
+        .trim()
+        .min(1)
+        .max(100)
+        .default('Tars')
+        .describe('What it is called, until you choose a name in the app'),
     instanceName: z
         .string()
         .trim()
         .min(1)
         .max(100)
         .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
-        .default('tars-supervisor'),
+        .default('tars-supervisor')
+        .describe('Name of the process. Two copies need two names'),
     instanceRole: z.string().trim().min(1).max(200).default('General purpose'),
     geminiModel: z.string().trim().min(1).default('auto'),
-    piProvider: z.string().trim().min(1).default('google'),
-    piModel: z.string().trim().min(1).default('gemini-2.5-flash'),
-    piBaseUrl: z.union([z.literal(''), HttpUrlSchema]).default(''),
+    piProvider: z.string().trim().min(1).default('google').describe('Model provider'),
+    piModel: z.string().trim().min(1).default('gemini-2.5-flash').describe('Model'),
+    piBaseUrl: z
+        .union([z.literal(''), HttpUrlSchema])
+        .default('')
+        .describe('Address of your own model server'),
     piApi: z
         .preprocess(
             (value) => (typeof value === 'string' ? value.trim().toLowerCase() : value),
@@ -80,18 +90,27 @@ export const RuntimeConfigSchema = z.object({
                 z.enum(['openai-completions', 'anthropic-messages', 'google-generative-ai'])
             ])
         )
-        .default(''),
+        .default('')
+        .describe(
+            'How your own server talks: openai-completions, anthropic-messages or google-generative-ai'
+        ),
     // Declares image input for custom inference endpoints. Only valid when the
     // endpoint truly accepts multimodal payloads; Pi silently drops image
     // blocks for models that do not advertise `input: ['image']`.
-    piSupportsImages: BooleanLikeSchema.default(false),
+    piSupportsImages: BooleanLikeSchema.default(false).describe('Your own model can read pictures'),
     // Reasoning effort for the chat model. Ignored by models that do not
     // advertise reasoning support; `off` keeps the legacy no-reasoning request.
-    piThinkingLevel: ThinkingLevelSchema.default('off'),
+    piThinkingLevel: ThinkingLevelSchema.default('off').describe(
+        'off, minimal, low, medium, high, xhigh or max'
+    ),
     models: z
         .object({
-            background: ModelReferenceSchema.optional(),
-            summarizer: ModelReferenceSchema.optional()
+            background: ModelReferenceSchema.optional().describe(
+                'Model for scheduled work and Pulse'
+            ),
+            summarizer: ModelReferenceSchema.optional().describe(
+                'Model that shortens long conversations'
+            )
         })
         .default({}),
     inferenceBackend: z
@@ -110,7 +129,13 @@ export const RuntimeConfigSchema = z.object({
             llamacpp: BooleanLikeSchema.default(true)
         })
         .default({ tars: true, llamacpp: true }),
-    heartbeatIntervalSec: z.coerce.number().int().min(1).max(86_400).default(300),
+    heartbeatIntervalSec: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(86_400)
+        .default(300)
+        .describe('Seconds between housekeeping rounds'),
     heartbeatRunAgent: BooleanLikeSchema.default(true),
     heartbeatAgentPrompt: z
         .string()
@@ -120,12 +145,42 @@ export const RuntimeConfigSchema = z.object({
         .default(DEFAULT_HEARTBEAT_AGENT_PROMPT),
     pulse: z
         .object({
-            enabled: BooleanLikeSchema.default(true),
-            floorSec: z.coerce.number().int().min(60).max(86_400).default(300),
-            ceilingSec: z.coerce.number().int().min(60).max(86_400).default(3_600),
-            activeHoursStart: z.coerce.number().int().min(0).max(23).default(7),
-            activeHoursEnd: z.coerce.number().int().min(0).max(23).default(23),
-            maxWakesPerDay: z.coerce.number().int().min(1).max(1_000).default(60)
+            enabled: BooleanLikeSchema.default(true).describe('Check the list in HEARTBEAT.md'),
+            floorSec: z.coerce
+                .number()
+                .int()
+                .min(60)
+                .max(86_400)
+                .default(300)
+                .describe('Shortest wait between checks, in seconds'),
+            ceilingSec: z.coerce
+                .number()
+                .int()
+                .min(60)
+                .max(86_400)
+                .default(3_600)
+                .describe('Longest wait while nothing changes, in seconds'),
+            activeHoursStart: z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(23)
+                .default(7)
+                .describe('First hour of the day for checks'),
+            activeHoursEnd: z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(23)
+                .default(23)
+                .describe('Hour when checks stop'),
+            maxWakesPerDay: z.coerce
+                .number()
+                .int()
+                .min(1)
+                .max(1_000)
+                .default(60)
+                .describe('Most checks in one day')
         })
         .default({
             enabled: true,
@@ -139,12 +194,45 @@ export const RuntimeConfigSchema = z.object({
         .object({
             mode: z
                 .enum(['off', 'observe', 'propose', 'safe-auto', 'delegated'])
-                .default('observe'),
-            intervalSec: z.coerce.number().int().min(60).max(86_400).default(900),
-            maxNotificationsPerDay: z.coerce.number().int().min(0).max(50).default(3),
-            quietHoursStart: z.coerce.number().int().min(0).max(23).default(22),
-            quietHoursEnd: z.coerce.number().int().min(0).max(23).default(8),
-            repeatAfterHours: z.coerce.number().int().min(1).max(720).default(24)
+                .default('observe')
+                .describe(
+                    'Self-check of this host. off, observe (only record), propose (tell you) or safe-auto (also make safe repairs)'
+                ),
+            intervalSec: z.coerce
+                .number()
+                .int()
+                .min(60)
+                .max(86_400)
+                .default(900)
+                .describe('Seconds between self-checks'),
+            maxNotificationsPerDay: z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(50)
+                .default(3)
+                .describe('Most self-check alerts in one day'),
+            quietHoursStart: z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(23)
+                .default(22)
+                .describe('Hour when self-check alerts pause'),
+            quietHoursEnd: z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(23)
+                .default(8)
+                .describe('Hour when they start again'),
+            repeatAfterHours: z.coerce
+                .number()
+                .int()
+                .min(1)
+                .max(720)
+                .default(24)
+                .describe('Hours before the same finding is reported again')
         })
         .default({
             mode: 'observe',
@@ -154,16 +242,61 @@ export const RuntimeConfigSchema = z.object({
             quietHoursEnd: 8,
             repeatAfterHours: 24
         }),
-    contextWindowTokens: z.coerce.number().int().min(1).max(10_000_000).default(128_000),
-    compressionThreshold: z.coerce.number().min(0.1).max(0.9).default(0.6),
-    preflightCompressionThreshold: z.coerce.number().min(0.2).max(0.98).default(0.75),
+    contextWindowTokens: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(10_000_000)
+        .default(128_000)
+        .describe('Context size of your model, in tokens'),
+    compressionThreshold: z.coerce
+        .number()
+        .min(0.1)
+        .max(0.9)
+        .default(0.6)
+        .describe('How full the context gets before older messages are shortened'),
+    preflightCompressionThreshold: z.coerce
+        .number()
+        .min(0.2)
+        .max(0.98)
+        .default(0.75)
+        .describe('The same, checked before a request'),
     /** Unset: a safe default for remote providers and no limit for a model on this network. */
-    maxRPM: z.coerce.number().int().min(1).max(10_000).optional(),
-    maxTPM: z.coerce.number().int().min(1).max(100_000_000).optional(),
+    maxRPM: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(10_000)
+        .optional()
+        .describe(
+            'Most model requests in one minute. If unset: 14 for a provider, no limit on your own network'
+        ),
+    maxTPM: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(100_000_000)
+        .optional()
+        .describe(
+            'Most model tokens in one minute. If unset: 900,000 for a provider, no limit on your own network'
+        ),
     channels: z.record(z.string(), ChannelConfigSchema).default({}),
-    primaryChannel: z.string().trim().min(1).default('discord'),
+    primaryChannel: z
+        .string()
+        .trim()
+        .min(1)
+        .default('discord')
+        .describe(
+            'With discord, alerts also go to your Discord. Any other word keeps them in the app'
+        ),
     discordToken: z.string().default(''),
-    discordOwnerId: z.string().trim().min(1).nullable().default(null)
+    discordOwnerId: z
+        .string()
+        .trim()
+        .min(1)
+        .nullable()
+        .default(null)
+        .describe('Your Discord user ID. TARS answers only you')
 });
 
 export type RuntimeConfig = z.infer<typeof RuntimeConfigSchema>;

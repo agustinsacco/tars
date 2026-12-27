@@ -45,15 +45,15 @@ more or less ability.
 from how the turn arrived, never from a client field, a transcript or model output. One table in
 `src/harness/policy.ts` then decides at each call:
 
-| Turn                               | Look up | Files, tasks | Memory   | Accounts | Shell | Notify |
-| ---------------------------------- | ------- | ------------ | -------- | -------- | ----- | ------ |
-| Discord, app Chat, terminal, relay | runs    | runs         | runs     | runs     | runs  | runs   |
-| Live voice                         | runs    | asks         | suggests | asks     | no    | no     |
-| Scheduled tasks, Pulse             | runs    | runs         | no       | runs     | runs  | no     |
-| Private chat, Discord servers      | no      | no           | no       | no       | no    | no     |
+| Turn                               | Look up | Files, tasks | Memory   | Other services | Shell | Notify |
+| ---------------------------------- | ------- | ------------ | -------- | -------------- | ----- | ------ |
+| Discord, app Chat, terminal, relay | runs    | runs         | runs     | runs           | runs  | runs   |
+| Live voice                         | runs    | asks         | suggests | asks           | no    | no     |
+| Scheduled tasks, Pulse             | runs    | runs         | no       | runs           | runs  | no     |
+| Private chat, Discord servers      | no      | no           | no       | no             | no    | no     |
 
 "Asks" holds the exact call for ten minutes. The owner approves or declines it in the app or on
-Discord, and the first answer wins. A tool that nobody has reviewed counts as an account change.
+Discord, and the first answer wins. A tool that nobody has reviewed counts as a change to another service.
 A change too long to show in full can't be approved: Tars asks for it in Chat instead. By voice, files
 that can hold a login stay closed. Memory saves at once only what the owner's own typed message says
 or asks to keep, never a relay or voice message (`src/memory/grounding.ts`). After the reply, one short
@@ -214,5 +214,5 @@ refreshes stage and validate their inputs, then use an atomic swap with rollback
 - The optional dashboard is disabled by default, binds to loopback, and requires a non-default
   password of at least 16 characters. Its file endpoints use containment and credential-file checks.
 
-See the [security documentation](../site/src/pages/capabilities/security.md) for operational
+See the [security documentation](../site/src/guide/privacy.md) for operational
 guidance and explicit limitations.

@@ -1,0 +1,15 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Footer from '../components/Footer.astro';
+---
+
+<BaseLayout title="Page not found | TARS" description="Return to TARS or open the guide.">
+    <div class="missing frame">
+        <main id="main" tabindex="-1">
+            <img src="/machine.webp" width="240" height="240" alt="" />
+            <h1>Page not found</h1>
+            <a class="action primary" href="/">Back to TARS</a>
+        </main>
+        <Footer />
+    </div>
+</BaseLayout>

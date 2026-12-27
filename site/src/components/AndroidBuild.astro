@@ -1,0 +1,15 @@
+---
+import { build, published, size, sha256, signer } from '../release/android.json';
+---
+
+<section class="release" aria-label="Current Android build">
+    <strong>Android build {build}</strong>
+    <p><time datetime={published}>{published}</time> · {(size / 1e6).toFixed(1)} MB</p>
+    <dl>
+        <dt>File SHA-256</dt>
+        <dd><code>{sha256}</code></dd>
+        <dt>Signing certificate SHA-256</dt>
+        <dd><code>{signer}</code></dd>
+    </dl>
+    <a class="action" href="/tars.apk">Download Android app <small>.apk</small></a>
+</section>

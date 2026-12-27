@@ -8,7 +8,7 @@ const EFFECTS: Record<Effect, string> = {
     read: 'Look up',
     workspace: 'Files, tasks',
     memory: 'Memory',
-    remote: 'Accounts',
+    remote: 'Other services',
     shell: 'Shell',
     notify: 'Notify'
 };
