@@ -125,6 +125,13 @@ jobs:
             - run: npm ci --prefix site
             - run: npm run docs:check
             - run: npm run docs:build
+            - name: Build and ask the production container
+              run: |
+                  docker build --tag tars-docs site
+                  docker run --detach --name tars-docs --read-only --cap-drop ALL --publish 127.0.0.1:5252:5252 \
+                    --tmpfs /tmp:uid=101 --tmpfs /var/cache/nginx:uid=101 tars-docs
+                  curl --silent --output /dev/null --retry 10 --retry-delay 1 --retry-all-errors http://127.0.0.1:5252/
+                  node site/scripts/check-server.mjs http://127.0.0.1:5252
 
     package-smoke:
         name: npm package smoke check
