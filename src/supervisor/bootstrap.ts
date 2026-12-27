@@ -18,7 +18,7 @@ import logger, { configureDaemonLogging } from '../utils/logger.js';
 import { DLPService } from '../utils/dlp-service.js';
 import { writePrivateFileAtomic } from '../utils/private-file.js';
 import { WorkspaceStore } from '../memory/workspace-store.js';
-import { MemoryBridge } from '../memory/ledger-bridge.js';
+import { MemoryBridge, startLedgerWhenEmpty } from '../memory/ledger-bridge.js';
 import { LedgerError } from '../memory/ledger.js';
 import type { WorkerNotifier } from '../workers/event-dispatcher.js';
 import { WorkerRuntime } from '../workers/worker-runtime.js';
@@ -770,7 +770,13 @@ export async function bootstrap(options: BootstrapOptions = {}): Promise<Bootstr
     // Seed the curated memory workspace (SOUL/MEMORY/USER/HEARTBEAT/BOOTSTRAP)
     await new WorkspaceStore(config.homeDir).ensure();
 
-    // Select the durable memory writer once per process: legacy until an owner-approved cutover.
+    // Select the durable memory writer once per process. Only earlier memories wait for the owner.
+    try {
+        startLedgerWhenEmpty(config.homeDir);
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.warn(`Memory setup is not complete: ${message}`);
+    }
     const memory = MemoryBridge.open(config.homeDir);
     if (memory.mode.kind === 'blocked')
         logger.error(`❌ Memory unavailable: ${memory.mode.reason}`);

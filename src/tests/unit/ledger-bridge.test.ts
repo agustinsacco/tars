@@ -9,8 +9,10 @@ import {
     MemoryBridge,
     cutoverLegacyMemory,
     ledgerCutoverPath,
+    legacyMemoryWaits,
     legacyMemoryWriteFence,
-    resolveMemoryMode
+    resolveMemoryMode,
+    startLedgerWhenEmpty
 } from '../../memory/ledger-bridge.js';
 import {
     closeMemoryLedgers,
@@ -139,6 +141,44 @@ describe('cutoverLegacyMemory', () => {
         expect(resolveMemoryMode(home).kind).toBe('ledger');
         expect(cutoverLegacyMemory(home, { dryRun: false }).status).toBe('already');
         expect(openMemoryLedger(home).list().length).toBe(4);
+    });
+});
+
+describe('startLedgerWhenEmpty', () => {
+    it('gives a new home a working memory without the companion or a command', async () => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-ledger-bridge-'));
+        directories.push(home);
+        await new WorkspaceStore(home).ensure();
+        write(home, 'data/memory/facts.json', JSON.stringify({ facts: {} }));
+
+        startLedgerWhenEmpty(home);
+        startLedgerWhenEmpty(home);
+
+        const memory = MemoryBridge.open(home);
+        expect(memory.mode.kind).toBe('ledger');
+        const sections = (await memory.promptSections()).join('\n');
+        expect(sections).toContain('FIRST RUN');
+        expect(sections).toContain('## Keeping memory');
+        expect(legacyMemoryWaits(home)).toBe(false);
+    });
+
+    it.each([
+        ['data/memory/facts.json', '{"facts":{"tool":{"key":"tool","value":"Vim"}}}'],
+        ['data/memory/facts.json', 'not json'],
+        ['workspace/USER.md', 'Owner prefers metric units'],
+        ['data/memory/notes/2026-01-01.md', '# 2026-01-01\n\n- Moved the desk\n']
+    ])('waits for the owner when %s has something in it', async (file, content) => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tars-ledger-bridge-'));
+        directories.push(home);
+        await new WorkspaceStore(home).ensure();
+        write(home, file, content);
+
+        startLedgerWhenEmpty(home);
+
+        expect(resolveMemoryMode(home).kind).toBe('legacy');
+        expect(legacyMemoryWaits(home)).toBe(true);
+        expect(fs.existsSync(memoryLedgerPath(home))).toBe(false);
+        expect(readAll(home, [file])).toEqual([content]);
     });
 });
 

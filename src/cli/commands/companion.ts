@@ -46,10 +46,15 @@ async function setup(options: { url?: string; port?: string }) {
         console.log(
             `  Tailscale Serve example: tailscale serve --bg --https=${host.port || 443} http://127.0.0.1:${settings.port}`
         );
-    console.log('  Stop Tars before migrating. Run tars companion migrate to preview.');
-    console.log(
-        '  After reviewing the preview and your backup, run tars companion migrate --apply.'
-    );
+    const { legacyMemoryWaits } = await import('../../memory/ledger-bridge.js');
+    if (legacyMemoryWaits(home)) {
+        console.log(
+            '  This home has earlier memories. Stop Tars and run tars companion migrate to preview.'
+        );
+        console.log(
+            '  After reviewing the preview and your backup, run tars companion migrate --apply.'
+        );
+    }
     console.log('  Start Tars and run tars companion pair.');
 }
 

@@ -62,6 +62,7 @@ export {
 export { handleMemory, memoryErrorStatus } from './ledger-http.js';
 export {
     LEGACY_IMPORTER_VERSION,
+    hasLegacyMemory,
     importLegacyMemory,
     previewLegacyImport,
     type LegacyDeferredSource,

@@ -31,9 +31,7 @@ Provider OAuth tokens and API keys entered through these commands live in `~/.ta
 Use the secrets command for other credential values:
 
 ```bash
-read -rs TARS_SECRET_VALUE
-printf '%s' "$TARS_SECRET_VALUE" | tars secret set OPENAI_API_KEY
-unset TARS_SECRET_VALUE
+tars secret set OPENAI_API_KEY # asks for the value and hides it
 tars secret list
 tars secret remove OPENAI_API_KEY
 tars restart

@@ -1,10 +1,16 @@
 import chalk from 'chalk';
+import inquirer from 'inquirer';
 import { SecretsManager } from '../../utils/secrets-manager.js';
 import { Config } from '../../config/config.js';
 import { withTarsHomeMutationLease } from '../../utils/tars-home-lease.js';
 
-async function readSecretFromStdin(): Promise<string | undefined> {
-    if (process.stdin.isTTY) return undefined;
+async function readSecret(key: string): Promise<string | undefined> {
+    if (process.stdin.isTTY) {
+        const { value } = await inquirer.prompt<{ value: string }>([
+            { type: 'password', name: 'value', message: `Value of ${key} (hidden):`, mask: '*' }
+        ]);
+        return value.trim() || undefined;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of process.stdin) {
@@ -20,12 +26,15 @@ async function readSecretFromStdin(): Promise<string | undefined> {
 }
 
 /**
+ * tars secret set <KEY>, which asks for the value
  * printf '%s' "$VALUE" | tars secret set <KEY>
  * tars secret list
  * tars secret remove <KEY>
  */
 export async function secret(action: string, key?: string, value?: string): Promise<void> {
     const config = Config.getInstance();
+    // Read it first: the lease must not wait for someone to type.
+    if (action === 'set' && key) value ??= await readSecret(key);
     if (action === 'set' || action === 'remove') {
         await withTarsHomeMutationLease(config.homeDir, 'modify Tars secrets', () =>
             runSecretAction(config.homeDir, action, key, value)
@@ -45,11 +54,10 @@ async function runSecretAction(
 
     switch (action) {
         case 'set':
-            value = value ?? (await readSecretFromStdin());
             if (!key || !value) {
                 console.log(
                     chalk.red(
-                        `❌ Usage: printf '%s' "$VALUE" | tars secret set <KEY> (inline VALUE remains supported for compatibility)`
+                        '❌ Usage: tars secret set <KEY>. It asks for the value, or reads it from standard input.'
                     )
                 );
                 return;

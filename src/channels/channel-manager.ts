@@ -3,6 +3,7 @@ import { DiscordChannel } from './discord/discord-channel.js';
 import { VoiceRelayChannel } from './voice-relay/voice-relay-channel.js';
 import logger from '../utils/logger.js';
 import { Config } from '../config/config.js';
+import { listener } from '../companion/preferences.js';
 import { DLPService } from '../utils/dlp-service.js';
 
 export interface ChannelManagerOptions {
@@ -55,7 +56,10 @@ export class ChannelManager {
      */
     public async start(): Promise<void> {
         if (this.channels.size === 0) {
-            logger.warn('⚠️ No communication channels enabled. Tars will be unreachable.');
+            if (!listener(this.config.homeDir)?.enabled)
+                logger.warn(
+                    '⚠️ Nothing can reach Tars. Run tars companion setup, or enable Discord with tars setup.'
+                );
             return;
         }
 

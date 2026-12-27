@@ -333,7 +333,7 @@ export async function startCompanion(options: HostOptions) {
     if (!network?.enabled) return;
     if (resolveMemoryMode(home).kind !== 'ledger')
         throw new Error(
-            'Stop Tars. Preview tars companion migrate, then run tars companion migrate --apply before starting the companion.'
+            'This home has earlier memories. Stop Tars, preview tars companion migrate, then run tars companion migrate --apply before starting the companion.'
         );
     const diagnostics = new Diagnostics(home, () =>
         logger.warn('Companion diagnostics could not be recorded.')

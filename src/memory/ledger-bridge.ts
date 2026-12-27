@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { listener as companionListener } from '../companion/preferences.js';
 import {
     LEGACY_IMPORTER_VERSION,
+    hasLegacyMemory,
     importLegacyMemory,
     memoryLedgerPath,
     openMemoryLedger,
@@ -20,10 +21,11 @@ import { WorkspaceStore } from './workspace-store.js';
 /**
  * Memory bridge: selects the one durable memory writer for a Tars home (spec section 07).
  *
- * - `legacy`: no cutover yet. MEMORY.md/USER.md, the memory tool and the bundled `tars-memory`
- *   MCP tools behave exactly as before; the ledger is only previewed.
- * - `ledger`: the owner ran `cutoverLegacyMemory`. The ledger is the sole durable writer; legacy
- *   files are frozen originals and never re-enter the prompt. The marker is sticky: disabling the
+ * - `legacy`: earlier memories wait for the owner to import them. MEMORY.md/USER.md, the memory tool
+ *   and the bundled `tars-memory` MCP tools behave exactly as before; the ledger is only previewed.
+ * - `ledger`: the owner ran `cutoverLegacyMemory`, or the home had nothing to import when TARS
+ *   started. The ledger is the sole durable writer; legacy files are frozen originals and never
+ *   re-enter the prompt. The marker is sticky: disabling the
  *   companion later does not revert to legacy stores, which would resurrect forgotten or corrected
  *   memory.
  * - `blocked`: a marker exists but cannot be trusted (unreadable, or the ledger is missing). Fail
@@ -167,7 +169,8 @@ export function cutoverLegacyMemory(
             originalsUnchanged: true,
             cutoverAt: mode.cutover.cutoverAt
         };
-    if (!companionListener(home)?.enabled)
+    // Imported memories can wait for review, and the companion's Inbox is where that happens.
+    if (hasLegacyMemory(home) && !companionListener(home)?.enabled)
         throw new Error('Enable the companion (tars companion setup) before moving memory.');
 
     const before = legacyMemoryDigests(home);
@@ -212,6 +215,17 @@ export function cutoverLegacyMemory(
         originalsUnchanged: applied.originalsUnchanged,
         cutoverAt: marker.cutoverAt
     };
+}
+
+/** Whether the owner still has to review earlier memories with `tars companion migrate`. */
+export function legacyMemoryWaits(home: string): boolean {
+    return resolveMemoryMode(home).kind === 'legacy' && hasLegacyMemory(home);
+}
+
+/** Memory works from the first start: a home with nothing to import moves to the ledger by itself. */
+export function startLedgerWhenEmpty(home: string): void {
+    if (resolveMemoryMode(home).kind === 'legacy' && !hasLegacyMemory(home))
+        cutoverLegacyMemory(home, { dryRun: false });
 }
 
 function writeMarker(home: string, marker: LedgerCutoverMarker): void {

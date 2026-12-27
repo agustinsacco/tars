@@ -57,8 +57,6 @@ to the public internet. See [Companion setup and rollback](docs/companion.md).
 npm install -g @saccolabs/tars
 tars setup             # select a model, configure optional Discord and initialize the workspace
 tars companion setup   # enter your private HTTPS origin and configure your proxy
-tars companion migrate # inspect the memory preview before applying it
-tars companion migrate --apply  # only while stopped
 tars start             # launch the PM2-managed supervisor
 tars companion pair    # approve each device on the host
 ```
@@ -92,8 +90,9 @@ For a terminal-only session, stop the daemon and run
 - Type a lasting fact and Tars saves it, with an **Undo** under the reply. What it hears by voice,
   reads in a mail or works out itself becomes a suggestion that you review.
 - Facts live in a scoped SQLite ledger. Corrections keep source and revision history.
-- Preview legacy facts, workspace files and daily notes with `tars companion migrate`. Read the
-  [migration guide](docs/companion.md) before applying the import.
+- Memory works from the first start. If an older home already has facts, workspace files or daily
+  notes, preview the import with `tars companion migrate` and read the
+  [migration guide](docs/companion.md) before you apply it.
 
 ### Autonomy
 
@@ -194,7 +193,7 @@ anything sensitive.
 | `tars chat --no-discord`           | Foreground terminal chat without Discord or schedulers.      |
 | `tars model`                       | Sign in to a provider and pick a model and thinking level.   |
 | `tars auth login PROVIDER`         | Log in with OAuth or an API key.                             |
-| `tars secret set KEY`              | Store a secret read from standard input.                     |
+| `tars secret set KEY`              | Ask for a secret and store it.                               |
 | `tars doctor` / `tars repair plan` | Read-only diagnostics and registered safe repairs.           |
 | `tars extensions audit`            | Inspect custom MCP environment and working-directory policy. |
 | `tars memory search QUERY`         | Search the local knowledge index.                            |
@@ -202,13 +201,8 @@ anything sensitive.
 | `tars export` / `tars import FILE` | Back up or restore the workspace.                            |
 | `tars update`                      | Stage, validate, install, and restart an available update.   |
 
-Run `tars --help` for the full reference. Keep secret values out of shell history by piping them:
-
-```bash
-read -rs TARS_SECRET_VALUE
-printf '%s' "$TARS_SECRET_VALUE" | tars secret set KEY
-unset TARS_SECRET_VALUE
-```
+Run `tars --help` for the full reference. `tars secret set KEY` hides what you type and keeps it out of
+your shell history. A script can send the value on standard input instead.
 
 ## Documentation
 

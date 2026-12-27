@@ -82,24 +82,23 @@ export function Updates() {
                         </p>
                         <p>
                             In your phone’s browser, open{' '}
-                            <b className="mono">github.com/agustinsacco/tars/releases</b> and
-                            install tars.apk from the newest Android release. Pair it once, then
-                            remove this one.
+                            <b className="mono">tars.saccolabs.com/tars.apk</b> and install it. Pair
+                            it once, then remove this one.
                         </p>
                     </>
                 ) : (
                     <>
                         <p>
-                            On your phone, download tars.apk from the latest release and choose
-                            Update, not Uninstall.
+                            On your phone, download the newest version and choose Update, not
+                            Uninstall.
                         </p>
                         <a
                             className="chip"
-                            href="https://github.com/agustinsacco/tars/releases?q=android-&amp;expanded=true"
+                            href="https://tars.saccolabs.com/tars.apk"
                             target="_blank"
                             rel="noreferrer"
                         >
-                            Android downloads ↗
+                            tars.saccolabs.com/tars.apk ↗
                         </a>
                     </>
                 )}

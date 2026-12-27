@@ -415,6 +415,11 @@ function readLegacyUnits(home: string): {
     return { units, present, fingerprints };
 }
 
+/** Whether a home has earlier memories that an import would have to judge. */
+export function hasLegacyMemory(home: string): boolean {
+    return readLegacyUnits(home).units.length > 0;
+}
+
 type Disposition = 'imported' | 'merged' | 'quarantined' | 'excluded' | 'invalid' | 'unchanged';
 
 function applyUnits(context: LedgerImportContext, units: readonly LegacyUnit[]): Disposition[] {
