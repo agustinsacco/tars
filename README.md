@@ -17,9 +17,9 @@
 </p>
 
 <p align="center">
-  <a href="https://tars.saccolabs.com/">Documentation</a> ·
-  <a href="https://tars.saccolabs.com/getting-started/installation/">Install</a> ·
-  <a href="https://tars.saccolabs.com/capabilities/security/">Security model</a> ·
+  <a href="https://tars.saccolabs.com/">Website</a> ·
+  <a href="https://tars.saccolabs.com/start/">Get started</a> ·
+  <a href="https://tars.saccolabs.com/privacy/">Privacy and security</a> ·
   <a href="https://github.com/agustinsacco/tars/blob/main/CHANGELOG.md">Changelog</a>
 </p>
 
@@ -171,7 +171,7 @@ network sandbox, and model output is never treated as authorization. Run it as a
 least-privilege account, review every skill and extension you enable, keep the dashboard on
 loopback, and keep credentials out of prompts. Redaction reduces accidental leaks; it is not
 data-loss prevention. Read the full
-[security model](https://tars.saccolabs.com/capabilities/security/) before granting access to
+[privacy and security page](https://tars.saccolabs.com/privacy/) before granting access to
 anything sensitive.
 
 ## Scope
@@ -206,7 +206,7 @@ your shell history. A script can send the value on standard input instead.
 
 ## Documentation
 
-- [User documentation](https://tars.saccolabs.com/)
+- [Guide](https://tars.saccolabs.com/start/)
 - [Architecture](https://github.com/agustinsacco/tars/blob/main/docs/ARCHITECTURE.md)
 - [Development guide](https://github.com/agustinsacco/tars/blob/main/docs/DEVELOPMENT.md)
 - [Operations guide](https://github.com/agustinsacco/tars/blob/main/docs/OPERATIONS.md)

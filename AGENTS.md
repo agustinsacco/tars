@@ -44,13 +44,16 @@ Tars uses **Release Please** for automated versioning and publishing. **Never ma
 
 ### 📚 Documentation
 
-- **Stack**: Astro 7 + React + Tailwind CSS v4.
-- **Source**: `site/src/pages/` containing markdown (`.md`) content.
-- **Theme**: "Terminal Console" — Dark mode (#050505), JetBrains Mono, minimal.
+- **Stack**: Astro 7 and one stylesheet. No React, Tailwind or MDX.
+- **Source**: 13 guide pages in `site/src/guide/*.md`. Home is `site/src/pages/index.astro`. See `site/README.md`.
+- **Style**: Dark only. Space Grotesk to read, JetBrains Mono for commands, one orange thing per screen. Short, plain sentences.
+- **Tables from code**: permissions, commands and settings come from the program. After a change to one, run `UPDATE_GUIDE=1 npx vitest run src/tests/unit/guide.test.ts`. The same test refuses commands and app screens that don't exist.
+- **Pictures**: `site/scripts/screens.mjs` photographs the real web app with made-up data.
+- **Old addresses**: `site/scripts/moved.json`. Add a line when a page moves.
 - **Commands**:
     - `npm run docs:dev`: Start local dev server (http://localhost:4321).
     - `npm run docs:build`: Build static site to `site/dist/`.
-- **Deployment**: Automatic via GitHub Actions on push to `main`.
+- **Deployment**: Automatic via GitHub Actions on push to `main`, after a release and after a new Android build.
 
 ### 🛠️ Operational Skills
 

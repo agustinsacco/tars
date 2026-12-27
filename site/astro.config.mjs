@@ -1,17 +1,13 @@
 import { defineConfig } from 'astro/config';
-import react from '@astrojs/react';
-import tailwindcss from '@tailwindcss/vite';
-import mdx from '@astrojs/mdx';
+import { satteri, satteriHeadingIdsPlugin } from '@astrojs/markdown-satteri';
+import { guideMarkup } from './src/guide-markup.mjs';
 
 export default defineConfig({
     site: 'https://tars.saccolabs.com',
-    integrations: [react(), mdx()],
-    vite: {
-        plugins: [tailwindcss()]
-    },
+    image: { layout: 'constrained', responsiveStyles: false },
     markdown: {
-        shikiConfig: {
-            theme: 'github-dark'
-        }
+        syntaxHighlight: false,
+        // Resolve Astro's slugs before turning the headings into links.
+        processor: satteri({ hastPlugins: [satteriHeadingIdsPlugin(), guideMarkup] })
     }
 });

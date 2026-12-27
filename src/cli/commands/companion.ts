@@ -123,15 +123,15 @@ async function pair() {
 export function registerCompanion(program: Command) {
     program
         .command('pair')
-        .description('Pair a phone or browser (alias of companion pair)')
+        .description('Pair a phone or a browser. The same as companion pair')
         .action(pair);
     const group = program
         .command('companion')
-        .description('Manage the private web and phone gateway');
+        .description('Manage the address for your phone and browser');
     group
         .command('migrate')
-        .description('Preview legacy memory import; print counts only')
-        .option('--apply', 'Import after a successful preview. Preserve original files.')
+        .description('Show what an old memory import would do. Prints only counts')
+        .option('--apply', 'Import it. The old files stay as they are')
         .action(async (options: { apply?: boolean }) => {
             const { cutoverLegacyMemory } = await import('../../memory/ledger-bridge.js');
             const { closeMemoryLedgers } = await import('../../memory/ledger.js');
@@ -170,13 +170,11 @@ export function registerCompanion(program: Command) {
         });
     group
         .command('import-history')
-        .description(
-            'Preview importing the active Pi session into the shared timeline (counts only)'
-        )
-        .option('--apply', 'Write eligible historical messages to the shared timeline')
+        .description('Show what importing an old chat session would do. Prints only counts')
+        .option('--apply', 'Import it into the conversation that your devices show')
         .option(
             '--acknowledge-private-history',
-            'Consent to exposing potentially private historical chats to paired devices'
+            'Agree that your paired devices will show those old chats'
         )
         .addHelpText(
             'after',
@@ -196,19 +194,16 @@ export function registerCompanion(program: Command) {
         });
     group
         .command('setup')
-        .description('Set the private HTTPS address and local listener')
-        .option('--url <origin>', 'Private HTTPS origin')
-        .option('--port <number>', 'Loopback port')
+        .description('Set your private HTTPS address')
+        .option('--url <origin>', 'The address, for example https://studio.example.ts.net')
+        .option('--port <number>', 'Local port. 7820 if you name none')
         .action(setup);
-    group
-        .command('pair')
-        .description('Show a one-time QR code and approve a new device')
-        .action(pair);
+    group.command('pair').description('Show a code for a new device, then approve it').action(pair);
     group
         .command('logs')
-        .description('Show local Companion and Core events, newest first (no conversation content)')
-        .option('--trace <id>', 'Filter by session or turn ID')
-        .option('--limit <count>', 'Rows to return (1-50000)', '200')
+        .description('Show recent events and timings, without any messages')
+        .option('--trace <id>', 'Only one session or turn')
+        .option('--limit <count>', 'Number of rows, 1 to 50000', '200')
         .action(async (options: { trace?: string; limit: string }) => {
             const limit = Number(options.limit);
             if (!Number.isInteger(limit) || limit < 1 || limit > 50000)
@@ -221,7 +216,7 @@ export function registerCompanion(program: Command) {
         });
     group
         .command('status')
-        .description('List configuration and paired devices')
+        .description('Show the address and the paired devices')
         .action(() => {
             heading();
             const home = getTarsHome();
@@ -243,7 +238,7 @@ export function registerCompanion(program: Command) {
         });
     group
         .command('revoke <id>')
-        .description('End access for a paired device')
+        .description('End access for one device')
         .action((id: string) => {
             if (!revokeGatewayDevice(getTarsHome(), id))
                 throw new Error('No active device with that ID.');
@@ -251,7 +246,7 @@ export function registerCompanion(program: Command) {
         });
     group
         .command('disable')
-        .description('Disable the gateway on the next restart')
+        .description('Turn the address off at the next restart')
         .action(() => {
             const home = getTarsHome();
             const current = listener(home);

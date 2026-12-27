@@ -1,63 +1,52 @@
-# Tars documentation site
+# TARS public site
 
-The published documentation is an Astro 7 site with React islands and Tailwind CSS. Markdown routes
-live under `src/pages/`; shared navigation and search metadata live in `src/lib/navigation.ts`.
+Astro builds the home page, guide and 404 as static HTML. The site uses one stylesheet,
+local Latin fonts and small browser scripts. Use Node.js 22.23.4 or a supported newer release.
 
 ## Local development
 
-Use Node.js 22.23.4 or a supported newer release for Astro. From the repository root:
+From `site/`:
 
-```bash
-npm ci --prefix site
-npm run docs:dev
+```sh
+npm ci
+npm run dev
 ```
 
-The development server defaults to `http://localhost:4321`.
+The development server defaults to `http://localhost:4321`. Run `npm run preview` to serve a
+production build from `dist/`.
 
-## Production validation
+## Guide
 
-```bash
-npm run docs:check
-npm run docs:build
-npm run preview --prefix site
+Each page is a Markdown file in `src/guide/`. Its name determines the URL. The front matter
+(`src/content.config.ts`) supplies the navigation title, heading, description, group and order.
+Set `steps: true` for numbered sections with a progress row. Other pages with five or more
+second-level headings get a local contents list.
+
+Use one command per `sh` fence; other fences get a copy button without a prompt. Put screenshots
+with synthetic data in `src/assets/` and link them as `![Description](../assets/name.webp)`.
+The build reads `src/release/tars.json` for the footer and `src/release/android.json` for the
+Phone page. The deployment refreshes both files. Nginx sends `/tars.apk` and the addresses in
+`scripts/moved.json` to their new place, using `scripts/moved.mjs`.
+
+The tables between HTML comments in `privacy.md` and `reference.md` come from the program. After a
+change to a command, a setting or a permission, run this from the repository root:
+
+```sh
+UPDATE_GUIDE=1 npx vitest run src/tests/unit/guide.test.ts
 ```
 
-The static output is written to `site/dist/`. The CI validation workflow installs from the site
-lockfile, runs the Astro check, and performs the same production build.
+To take the screenshots again, build the web client first (`npm run build` in the root), then run
+`node scripts/screens.mjs`. Every name and message in them is made up.
 
-## Offline browser QA and screenshots
+## Validation
 
-After building the site, use the companion's Playwright installation (no new site dependencies).
-Install Playwright Chromium separately or set `CHROMIUM_EXECUTABLE_PATH` to a compatible executable.
-From the repository root:
-
-```bash
-npm ci --prefix apps/web --ignore-scripts
-node site/scripts/check-site.mjs
+```sh
+npm run check
+npm run build
+node scripts/check-site.mjs
 ```
 
-To regenerate the two landing images, build the private app first. This is not part of the public
-site build. All page requests are intercepted; the script loads only local assets and fixed synthetic
-responses. The phone view uses the real mobile-mode web UI, not a native APK capture.
-
-```bash
-npm run build --prefix apps/web
-node site/scripts/screens.mjs
-```
-
-Review `public/phone-talk.png` and `public/web-calendar.png` before committing them. Do not use
-screenshots from a paired host or real account.
-
-## Add a page
-
-1. Add a Markdown file under the appropriate `src/pages/` directory using `DocLayout.astro`.
-2. Add its title, route, summary, and optional search keywords once in `src/lib/navigation.ts`.
-3. Link to implemented behavior and state important limitations explicitly.
-4. Run the production build and check that the generated route appears in the build output.
-
-## Deployment
-
-Changes to `site/**`, `.infra/tars-docs/**`, or the deployment workflow build a container image tagged
-with the Git commit SHA and deploy its immutable registry digest to Kubernetes. The workflow waits
-for rollout completion. `latest` is also published for discovery but is not the deployed rollout
-identity.
+The last command uses the web client's Playwright installation. Install it with
+`npm ci --prefix ../apps/web --ignore-scripts` if needed. Install Playwright Chromium separately
+or set `CHROMIUM_EXECUTABLE_PATH` to a compatible executable. Browser requests are intercepted
+and served from the local build only.

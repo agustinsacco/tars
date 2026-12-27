@@ -5,6 +5,8 @@ on:
         branches: [main]
         paths:
             - 'site/**'
+            # A release changes the version in the footer.
+            - 'package.json'
             - '.infra/tars-docs/**'
             - '.github/workflows/deploy-docs.yml'
     # A new Android build moves the /tars.apk link.
@@ -40,6 +42,10 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: node site/scripts/android.mjs
+
+            - name: Set the current version
+              run: |
+                  node -p 'JSON.stringify({ version: require("./package.json").version })' > site/src/release/tars.json
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4

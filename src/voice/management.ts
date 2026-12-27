@@ -107,7 +107,22 @@ export async function handleVoiceManagement(
     return job;
 }
 
-const usage = 'tars voice [status | setup [--yes] | start | stop | restart | test]';
+export const usage = `tars voice status
+  tars voice setup [--yes]
+  tars voice start | stop | restart | test
+  tars voice realtime status | start | stop | restart | disable
+  tars voice realtime install --yes [cpu|vulkan]
+  tars voice realtime enable --yes [cpu|vulkan]
+  tars voice realtime configure <auto|en|es> <480-1500>
+  tars voice studio status | test
+  tars voice studio install <model> --yes
+  tars voice studio load <model>
+  tars voice studio use <model> [speaker or description] [seed]
+  tars voice intelligence status
+  tars voice intelligence preset <Fast|Balanced|Thoughtful>
+  tars voice intelligence test <scenario>
+  tars voice intelligence config <revision>   (settings JSON on standard input)
+  tars voice intelligence restore <revision>`;
 function describe(status: SpeechStatus) {
     const state = status.ready ? 'ready' : status.running ? 'running, not ready' : 'stopped';
     const auto =

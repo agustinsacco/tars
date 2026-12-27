@@ -33,6 +33,11 @@ spec:
                 - name: tars-docs
                   image: saccodigital/tars-docs:latest
                   imagePullPolicy: Always
+                  lifecycle:
+                      preStop:
+                          exec:
+                              # Keep answering until the proxy knows the new pod.
+                              command: ['sleep', '15']
                   ports:
                       - name: http
                         containerPort: 5252
