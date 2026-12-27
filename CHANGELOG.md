@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.70.0](https://github.com/agustinsacco/tars/compare/v1.69.1...v1.70.0) (2026-12-27)
+
+
+### Features
+
+* memory works from the first start ([#248](https://github.com/agustinsacco/tars/issues/248)) ([3997e63](https://github.com/agustinsacco/tars/commit/3997e6339c274fbbbd30f2b9584de8432851211d))
+
 ## [1.69.1](https://github.com/agustinsacco/tars/compare/v1.69.0...v1.69.1) (2026-12-26)
 
 
