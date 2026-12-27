@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const API = 'https://api.github.com/repos/agustinsacco/tars/releases';
-const file = new URL('../src/data/android.json', import.meta.url);
+const file = new URL('../src/release/android.json', import.meta.url);
 
 /** The details of one GitHub release, or undefined when it is not a build that people can install. */
 export function androidBuild(release, signer) {

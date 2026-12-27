@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 
 const origin = process.argv[2];
 const android = JSON.parse(
-    readFileSync(new URL('../src/data/android.json', import.meta.url), 'utf8')
+    readFileSync(new URL('../src/release/android.json', import.meta.url), 'utf8')
 );
 const get = (path) => fetch(origin + path, { redirect: 'manual' });
 
