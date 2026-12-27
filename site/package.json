@@ -7,7 +7,7 @@
         "dev": "astro dev",
         "start": "astro dev",
         "build": "astro build",
-        "check": "astro check",
+        "check": "astro check && node --test scripts/*.test.mjs",
         "preview": "astro preview",
         "format": "prettier --write ."
     },

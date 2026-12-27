@@ -7,14 +7,15 @@ on:
             - 'site/**'
             - '.infra/tars-docs/**'
             - '.github/workflows/deploy-docs.yml'
+    # A new Android build moves the /tars.apk link.
+    workflow_run:
+        workflows: ['Android APK']
+        types: [completed]
+        branches: [main]
     workflow_dispatch:
 
 permissions:
     contents: read
-
-concurrency:
-    group: tars-documentation-production
-    cancel-in-progress: true
 
 env:
     IMAGE_NAME: saccodigital/tars-docs
@@ -23,12 +24,22 @@ env:
 jobs:
     build-and-deploy:
         name: Build immutable image and deploy
+        if: >-
+            github.event_name != 'workflow_run' ||
+            (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
         runs-on: ubuntu-latest
         timeout-minutes: 20
         environment: documentation-production
+        # On the job, so a run that is skipped never cancels or replaces a real deployment.
+        concurrency: tars-documentation-production
         steps:
             - name: Checkout
               uses: actions/checkout@v6
+
+            - name: Find the newest Android build
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: node site/scripts/android.mjs
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v4
@@ -81,3 +92,6 @@ jobs:
                   grep -Fq "image: ${IMAGE_NAME}@${IMAGE_DIGEST}" "$RUNNER_TEMP/tars-docs.yaml"
                   kubectl apply -f "$RUNNER_TEMP/tars-docs.yaml"
                   kubectl rollout status deployment/tars-docs -n tars --timeout=180s
+
+            - name: Ask the live site
+              run: node site/scripts/check-server.mjs https://tars.saccolabs.com

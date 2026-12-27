@@ -19,12 +19,18 @@ APK, open your private HTTPS address in a supported browser.
 
 ## Install and update
 
-1. Find the newest **TARS Android** build in [GitHub Releases](https://github.com/agustinsacco/tars/releases).
-   Use a release tagged `android-<number>`, not a server release or CI artifact. If there is no
-   Android release yet, keep your existing app or use your private web address.
-2. Download `tars.apk` and `tars.apk.sha256`. On a trusted computer, run
-   `sha256sum -c tars.apk.sha256`. Verify the signing certificate with
-   `apksigner verify --print-certs tars.apk` against the fingerprint from your administrator.
+1. On your phone, open [tars.saccolabs.com/tars.apk](https://tars.saccolabs.com/tars.apk). It always
+   gives the newest signed build. Every build is also in
+   [GitHub Releases](https://github.com/agustinsacco/tars/releases?q=android-&expanded=true) as
+   `android-<number>`.
+2. To check the file first, open it on a trusted computer instead. Compare it with the
+   `tars.apk.sha256` file of the same release, then run `apksigner verify --print-certs tars.apk`.
+   The certificate SHA-256 must be:
+
+    ```text
+    6abed106173b1cfd84ffef0c1e85aa1377b3b7488b9663a4dadd602bb9d657ac
+    ```
+
 3. Open the APK on your phone. Android may ask you to allow installs from your browser.
    The stable app installs alongside the old preview. Pair the stable app once and check your
    history before revoking the old preview device. Drafts and notification settings do not
