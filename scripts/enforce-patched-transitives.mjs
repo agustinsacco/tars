@@ -13,7 +13,7 @@ const repairs = [
     { minimumVersion: [8, 12, 4], name: 'undici' },
     { minimumVersion: [11, 0, 13], name: 'minimatch' },
     { minimumVersion: [7, 1, 2], name: 'cross-spawn' },
-    { minimumVersion: [8, 23, 2], name: 'ws' }
+    { minimumVersion: [8, 23, 4], name: 'ws' }
 ];
 
 function readVersion(directory) {
