@@ -12,7 +12,7 @@ const versions = {
     undici: ['8.9.0', '8.12.4'],
     minimatch: ['10.2.5', '11.0.13'],
     'cross-spawn': ['7.0.6', '7.1.2'],
-    ws: ['8.21.0', '8.23.2']
+    ws: ['8.21.0', '8.23.4']
 };
 const script = pathToFileURL(path.resolve('scripts/enforce-patched-transitives.mjs')).href;
 
