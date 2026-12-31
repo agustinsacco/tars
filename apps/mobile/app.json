@@ -1,0 +1,66 @@
+{
+    "expo": {
+        "name": "Tars",
+        "slug": "tars-mobile",
+        "version": "2.0.0",
+        "platforms": ["android"],
+        "orientation": "default",
+        "userInterfaceStyle": "dark",
+        "backgroundColor": "#050505",
+        "icon": "./assets/icon.png",
+        "android": {
+            "package": "com.saccolabs.tars",
+            "allowBackup": false,
+            "adaptiveIcon": {
+                "foregroundImage": "./assets/adaptive-icon.png",
+                "backgroundColor": "#000000"
+            },
+            "blockedPermissions": [
+                "android.permission.READ_EXTERNAL_STORAGE",
+                "android.permission.SYSTEM_ALERT_WINDOW",
+                "android.permission.VIBRATE",
+                "android.permission.WRITE_EXTERNAL_STORAGE"
+            ]
+        },
+        "plugins": [
+            [
+                "expo-router",
+                {
+                    "sitemap": false
+                }
+            ],
+            [
+                "expo-status-bar",
+                {
+                    "style": "light"
+                }
+            ],
+            [
+                "expo-splash-screen",
+                {
+                    "backgroundColor": "#050505",
+                    "image": "./assets/tars.png",
+                    "imageWidth": 96
+                }
+            ],
+            [
+                "expo-dev-client",
+                {
+                    "addGeneratedScheme": false
+                }
+            ],
+            [
+                "expo-build-properties",
+                {
+                    "android": {
+                        "minSdkVersion": 26,
+                        "buildArchs": ["arm64-v8a", "x86_64"],
+                        "enableMinifyInReleaseBuilds": false,
+                        "usesCleartextTraffic": false
+                    }
+                }
+            ],
+            "./plugins/with-android-shell.cjs"
+        ]
+    }
+}

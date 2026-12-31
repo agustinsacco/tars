@@ -9,7 +9,7 @@ async function openAndroid(page: Page, short = false) {
     await page.addInitScript({
         content:
             `window.ReactNativeWebView = {postMessage: raw => window.nativePost(raw)};\n` +
-            readFileSync('../mobile/android/app/src/main/assets/transport.js', 'utf8')
+            readFileSync('../mobile/modules/tars-companion/assets/transport.js', 'utf8')
     });
     await page.addInitScript((short) => {
         let socket = 0,

@@ -1,24 +1,62 @@
 {
     "name": "tars-mobile",
     "private": true,
+    "version": "2.0.0",
+    "description": "TARS for Android (Expo).",
+    "main": "expo-router/entry",
     "scripts": {
+        "start": "expo start --dev-client",
+        "android": "expo run:android",
         "typecheck": "tsc --noEmit",
-        "test": "node --test test/*.test.mjs",
-        "bundle": "react-native bundle --entry-file index.js --platform android --dev false --max-workers 2 --bundle-output dist/index.android.bundle --assets-dest dist"
+        "test": "node --test test/*.test.mjs && jest",
+        "check:deps": "expo install --check",
+        "bundle": "expo export --platform android --output-dir dist --clear"
     },
     "dependencies": {
-        "react": "19.2.3",
-        "react-native": "0.86.3"
+        "expo": "~58.1.0",
+        "expo-build-properties": "~58.0.12",
+        "expo-constants": "~58.0.16",
+        "expo-dev-client": "~58.0.22",
+        "expo-linking": "~58.0.17",
+        "expo-router": "~58.1.2",
+        "expo-splash-screen": "~58.0.16",
+        "expo-status-bar": "~58.0.5",
+        "expo-system-ui": "~58.0.7",
+        "react": "19.3.0",
+        "react-native": "0.88.2",
+        "react-native-gesture-handler": "~3.3.0",
+        "react-native-reanimated": "4.7.1",
+        "react-native-safe-area-context": "~5.11.1",
+        "react-native-screens": "~4.31.0",
+        "react-native-worklets": "0.13.3"
+    },
+    "overrides": {
+        "react-dom": "19.3.0",
+        "parse5": "^8.1.1"
     },
     "devDependencies": {
-        "@babel/core": "7.29.21",
-        "@babel/runtime": "7.29.20",
-        "@react-native-community/cli": "20.2.0",
-        "@react-native-community/cli-platform-android": "20.2.0",
-        "@react-native/babel-preset": "0.86.3",
-        "@react-native/metro-config": "0.86.3",
-        "@react-native/typescript-config": "0.86.3",
-        "@types/react": "19.2.18",
-        "typescript": "5.9.3"
+        "@testing-library/react-native": "^14.0.0",
+        "@types/jest": "^30.0.0",
+        "@types/react": "^19.3.3",
+        "jest": "^30.5.2",
+        "jest-expo": "~58.0.16",
+        "test-renderer": "^1.0.0",
+        "typescript": "~6.0.3"
+    },
+    "jest": {
+        "preset": "jest-expo",
+        "testMatch": [
+            "<rootDir>/test/**/*.test.tsx"
+        ]
+    },
+    "expo": {
+        "autolinking": {
+            "exclude": [
+                "expo-file-system",
+                "react-native-gesture-handler",
+                "react-native-reanimated",
+                "react-native-worklets"
+            ]
+        }
     }
 }

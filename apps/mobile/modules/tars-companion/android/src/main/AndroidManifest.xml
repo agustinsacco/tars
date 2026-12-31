@@ -1,0 +1,25 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <application>
+        <provider android:name="com.saccolabs.tars.PickerProvider"
+            android:authorities="${applicationId}.picker"
+            android:exported="false" android:grantUriPermissions="true" />
+        <service android:name="com.saccolabs.tars.ReminderJobService" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <activity android:name="com.saccolabs.tars.InviteScanner" android:exported="false"
+            android:theme="@style/Theme.Tars.Companion"
+            android:screenOrientation="portrait" />
+        <activity android:name="com.saccolabs.tars.CompanionActivity" android:exported="false"
+            android:theme="@style/Theme.Tars.Companion"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
+</manifest>
