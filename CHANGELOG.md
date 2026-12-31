@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.71.0](https://github.com/agustinsacco/tars/compare/v1.70.0...v1.71.0) (2026-12-31)
+
+
+### Features
+
+* **android:** build the app with Expo ([#252](https://github.com/agustinsacco/tars/issues/252)) ([afbf4aa](https://github.com/agustinsacco/tars/commit/afbf4aa3f362672190b7215e9af9eb130ca3e628))
+
+
+### Bug Fixes
+
+* **deps:** patch ws and js-yaml ([#251](https://github.com/agustinsacco/tars/issues/251)) ([8018a7e](https://github.com/agustinsacco/tars/commit/8018a7e304827b29b0b2a7c8fc3e9666d74ba3ed))
+
 ## [1.70.0](https://github.com/agustinsacco/tars/compare/v1.69.1...v1.70.0) (2026-12-27)
 
 
