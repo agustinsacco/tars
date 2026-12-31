@@ -5,7 +5,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 
 const source = readFileSync(
-    new URL('../android/app/src/main/assets/transport.js', import.meta.url),
+    new URL('../modules/tars-companion/assets/transport.js', import.meta.url),
     'utf8'
 );
 const origin = 'https://stark.example';

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { recovery, readInvite } from '../recovery.ts';
+import { recovery, readInvite } from '../src/recovery.ts';
 
 test('a rejected request allows one fresh check, not an endless retry', () => {
     assert.equal(recovery('AUTH', 0).delay, 2500);

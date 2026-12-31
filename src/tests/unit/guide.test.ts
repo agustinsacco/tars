@@ -260,7 +260,11 @@ it('documents only commands and options that exist', () => {
 });
 
 it('names only screens and buttons that the app shows', () => {
-    const source = ['apps/web/src', 'apps/mobile/android/app/src/main/java/com/saccolabs/tars']
+    const source = [
+        'apps/web/src',
+        'apps/mobile/src',
+        'apps/mobile/modules/tars-companion/android/src/main/java/com/saccolabs/tars'
+    ]
         .flatMap((folder) =>
             fs
                 .readdirSync(path.join(root, folder))

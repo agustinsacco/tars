@@ -2,7 +2,7 @@ name: Android APK
 
 on:
     pull_request:
-        paths: ['apps/mobile/**', '.github/workflows/android.yml']
+        paths: ['apps/mobile/**', '.github/workflows/android.yml', 'tests/companion/phone-*']
     push:
         branches: [main]
         paths: ['apps/mobile/**', '.github/workflows/android.yml']
@@ -28,6 +28,8 @@ jobs:
             run:
                 working-directory: apps/mobile
         env:
+            CI: '1'
+            EXPO_NO_TELEMETRY: '1'
             TARS_BUILD_NUMBER: ${{ github.run_number }}
         steps:
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -44,30 +46,93 @@ jobs:
                   java-version: '17'
             - run: npm ci --ignore-scripts --no-audit --no-fund
             - run: npm run typecheck && npm test
+            - name: Check that every native package matches this Expo version
+              run: npm run check:deps
+            - name: Generate the Android project
+              run: npx --no-install expo prebuild --platform android --no-install
             - name: Build standalone APK and run native tests
+              env:
+                  NODE_ENV: production
               run: |
-                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+                  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'platforms;android-37.0' 'build-tools;36.0.0' 'build-tools;37.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
                   cd android
-                  ./gradlew --no-daemon --max-workers=2 -Pproduction :app:testReleaseUnitTest :app:assembleRelease
+                  ./gradlew --no-daemon --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' \
+                    :tars-companion:testDebugUnitTest :app:assembleRelease
             - name: Verify unsigned build identity
               run: |
                   set -euo pipefail
-                  package="com.saccolabs.tars"
-                  "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging android/app/build/outputs/apk/release/app-release-unsigned.apk \
-                    | grep -F "package: name='$package' versionCode='$TARS_BUILD_NUMBER' "
+                  apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+                  tools="$ANDROID_HOME/build-tools/37.0.0"
+                  "$tools/aapt" dump badging "$apk" > badging.txt
+                  grep -F "package: name='com.saccolabs.tars' versionCode='$TARS_BUILD_NUMBER' " badging.txt
+                  if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
+                    echo '::error::Gradle signed this build. Only the signing job may do that.'
+                    exit 1
+                  fi
+                  "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml | grep -E 'usesCleartextTraffic.*0x0$'
+                  # A new permission must be a decision, not a side effect of a package.
+                  sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" badging.txt | sort -u | diff -u e2e/permissions.txt -
             - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
-              if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
               with:
                   name: unsigned-release
                   path: apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
                   if-no-files-found: error
                   retention-days: 1
 
+    phone:
+        name: Update a paired phone
+        needs: build
+        runs-on: ubuntu-latest
+        timeout-minutes: 40
+        steps:
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+              with:
+                  node-version: '22.22.3'
+                  cache: npm
+            - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+              with:
+                  distribution: temurin
+                  java-version: '17'
+            - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+              with:
+                  name: unsigned-release
+                  path: builds/new
+            - name: Get the build that phones have now
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+              run: |
+                  set -euo pipefail
+                  tag="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and (.tag_name | test("^android-[0-9]+$"))) | .tag_name' | sort -V | tail -1)"
+                  gh release download "${tag:?}" --pattern 'tars.apk*' --dir builds/old
+                  cd builds/old && sha256sum -c tars.apk.sha256
+            - run: npm ci
+            - run: npm ci --prefix apps/web
+            - run: npm run build:web
+            - name: Allow hardware acceleration
+              run: |
+                  echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+                  sudo udevadm control --reload-rules
+                  sudo udevadm trigger --name-match=kvm
+            - name: Update the phone and check that nothing is lost
+              run: |
+                  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools 'build-tools;37.0.0' 'system-images;android-36;google_apis;x86_64' > /dev/null
+                  apps/mobile/e2e/run.sh builds/new/app-release-unsigned.apk builds/old/tars.apk phone-report
+            - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+              if: ${{ always() }}
+              with:
+                  name: phone-report
+                  path: phone-report
+                  retention-days: 7
+
     sign:
         concurrency: tars-android-production
         outputs:
             signer: ${{ steps.identity.outputs.signer }}
-        needs: build
+        needs: [build, phone]
         # PRs only build. Never release from a tag, unprotected ref or preview dispatch.
         if: ${{ github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.release)) }}
         environment: android-release

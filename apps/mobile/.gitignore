@@ -1,10 +1,15 @@
-android/.gradle/
-android/.kotlin/
-android/local.properties
-android/**/build/
-android/**/.cxx/
+# Expo generates the native projects from app.json and modules/.
+/android/
+/ios/
+.expo/
+dist/
+expo-env.d.ts
+modules/**/build/
 *.keystore
 *.jks
 *.apk
 *.aab
+*.ipa
 *.p12
+*.p8
+*.mobileprovision
